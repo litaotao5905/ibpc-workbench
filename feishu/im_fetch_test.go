@@ -7,6 +7,7 @@ import (
 	"sync"
 	"sync/atomic"
 	"testing"
+	"time"
 )
 
 // 拉话题消息时列表接口与单条接口都必须带 card_msg_content_type=user_card_content，卡片解析为完整 Markdown
@@ -112,5 +113,101 @@ func TestFetchThreadLatest_PageSizeOneDesc(t *testing.T) {
 	// 空话题直接返回
 	if id, _, err := s.FetchThreadLatest(""); err != nil || id != "" {
 		t.Fatalf("空话题应直接返回: %q %v", id, err)
+	}
+}
+
+func TestFetchThreadIncremental_OnePageOfFifty(t *testing.T) {
+	var listCalls int32
+	var rootCalls int32
+	mux := http.NewServeMux()
+	mux.HandleFunc("/open-apis/im/v1/messages/om_root", func(w http.ResponseWriter, r *http.Request) {
+		atomic.AddInt32(&rootCalls, 1)
+		t.Errorf("根消息已在缓存中时不应再请求单条接口")
+	})
+	mux.HandleFunc("/open-apis/im/v1/messages", func(w http.ResponseWriter, r *http.Request) {
+		if r.URL.Query().Get("page_token") != "" {
+			atomic.AddInt32(&listCalls, 100)
+		}
+		atomic.AddInt32(&listCalls, 1)
+		q := r.URL.Query()
+		if q.Get("container_id_type") != "thread" || q.Get("container_id") != "omt_9" ||
+			q.Get("sort_type") != "ByCreateTimeAsc" || q.Get("page_size") != "50" ||
+			q.Get("start_time") != "1700000001" || q.Get("card_msg_content_type") != "user_card_content" {
+			t.Errorf("unexpected query: %s", r.URL.RawQuery)
+		}
+		// has_more 仍只许打一页：增量不翻历史
+		writeJSON(w, 200, map[string]any{"code": 0, "data": map[string]any{
+			"has_more": true, "page_token": "p2",
+			"items": []any{
+				map[string]any{"message_id": "om_1", "msg_type": "text", "create_time": "1700000001000",
+					"sender": map[string]any{"id": "ou_x", "sender_type": "user"}, "body": map[string]any{"content": `{"text":"旧"}`}},
+				map[string]any{"message_id": "om_1", "msg_type": "text", "create_time": "1700000001000",
+					"sender": map[string]any{"id": "ou_x", "sender_type": "user"}, "body": map[string]any{"content": `{"text":"重复"}`}},
+				map[string]any{"message_id": "om_2", "msg_type": "text", "create_time": "1700000002000",
+					"sender": map[string]any{"id": "ou_x", "sender_type": "user"}, "body": map[string]any{"content": `{"text":"新"}`}},
+			},
+		}})
+	})
+	srv := httptest.NewServer(mux)
+	defer srv.Close()
+
+	cfg := newTestConfig(srv.URL)
+	s := NewIMService(newUserAuthedClient(cfg), cfg)
+	since := time.Unix(1700000001, 0)
+	msgs, err := s.FetchThreadIncremental("omt_9", "om_1", since, true)
+	if err != nil {
+		t.Fatalf("FetchThreadIncremental: %v", err)
+	}
+	if atomic.LoadInt32(&listCalls) != 1 {
+		t.Fatalf("增量只应请求一页，listCalls=%d", listCalls)
+	}
+	if atomic.LoadInt32(&rootCalls) != 0 {
+		t.Fatalf("根消息已在本页中，不应再拉单条，rootCalls=%d", rootCalls)
+	}
+	if len(msgs) != 2 || msgs[0].ID != "om_1" || msgs[1].Content != "新" {
+		t.Fatalf("应去重为 2 条: %+v", msgs)
+	}
+
+	if _, err := s.FetchThreadIncremental("omt_9", "om_1", time.Time{}, false); err == nil {
+		t.Fatal("缺少起始时间时应返回错误")
+	}
+	if msgs, err := s.FetchThreadIncremental("", "", since, false); err != nil || msgs != nil {
+		t.Fatalf("空话题应直接返回: %v %v", msgs, err)
+	}
+}
+
+func TestFetchThreadIncremental_FetchesMissingRoot(t *testing.T) {
+	var rootCalls int32
+	mux := http.NewServeMux()
+	mux.HandleFunc("/open-apis/im/v1/messages/om_root", func(w http.ResponseWriter, r *http.Request) {
+		atomic.AddInt32(&rootCalls, 1)
+		if !strings.Contains(r.URL.RawQuery, "card_msg_content_type=user_card_content") {
+			t.Errorf("根消息请求缺少卡片参数: %s", r.URL.RawQuery)
+		}
+		writeJSON(w, 200, map[string]any{"code": 0, "data": map[string]any{"items": []any{
+			map[string]any{"message_id": "om_root", "thread_id": "omt_9", "msg_type": "text", "create_time": "1700000000000",
+				"sender": map[string]any{"id": "ou_x", "sender_type": "user"}, "body": map[string]any{"content": `{"text":"根"}`}},
+		}}})
+	})
+	mux.HandleFunc("/open-apis/im/v1/messages", func(w http.ResponseWriter, r *http.Request) {
+		writeJSON(w, 200, map[string]any{"code": 0, "data": map[string]any{"has_more": false, "items": []any{
+			map[string]any{"message_id": "om_2", "msg_type": "text", "create_time": "1700000002000",
+				"sender": map[string]any{"id": "ou_x", "sender_type": "user"}, "body": map[string]any{"content": `{"text":"回复"}`}},
+		}}})
+	})
+	srv := httptest.NewServer(mux)
+	defer srv.Close()
+
+	cfg := newTestConfig(srv.URL)
+	s := NewIMService(newUserAuthedClient(cfg), cfg)
+	msgs, err := s.FetchThreadIncremental("omt_9", "om_root", time.Unix(1700000001, 0), true)
+	if err != nil {
+		t.Fatalf("FetchThreadIncremental: %v", err)
+	}
+	if atomic.LoadInt32(&rootCalls) != 1 {
+		t.Fatalf("缺少根消息时应补拉一次，rootCalls=%d", rootCalls)
+	}
+	if len(msgs) != 2 || msgs[0].ID != "om_2" || msgs[1].ID != "om_root" {
+		t.Fatalf("应同时包含回复和根消息: %+v", msgs)
 	}
 }

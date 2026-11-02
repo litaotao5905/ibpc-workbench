@@ -28,6 +28,9 @@ func (s *WorkbenchService) WithActor(openID string, fn func()) {
 	s.actorMu.Lock()
 	defer s.actorMu.Unlock()
 	s.activateLocked(openID)
+	prev := s.actorOpenID
+	s.actorOpenID = openID
+	defer func() { s.actorOpenID = prev }()
 	fn()
 }
 

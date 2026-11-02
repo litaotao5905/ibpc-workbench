@@ -15,6 +15,9 @@ const state = {
   isDetailSidebarOpen: true, // 最右侧开发项详情面板显示开关
   selectedConvId: null,
   messages: [],
+  messageCache: {}, // convId -> 最近一次消息列表。切换会话时先画出来，不等飞书
+  incrementalTimer: null, // 打开会话后补拉增量结果
+  incrementalTimer2: null,
   sendQueue: [], // 消息发送队列
   isProcessingQueue: false,
   filterScope: 'mine', // 'mine' | 'all'
@@ -723,7 +726,7 @@ async function init() {
   loadDevDoc();
   await loadAllConversations();
 
-  // 只对当前打开的会话每 5 秒拉一次完整消息；会话列表每 30 秒拉一次（后端低频检查其他会话的新消息并返回 has_new）
+  // 只对当前打开的会话每 5 秒拉一次消息（服务端先回本地缓存，再按最多 50 条增量同步飞书）；会话列表每 30 秒拉一次（后端低频检查其他会话的新消息并返回 has_new）
   state.msgPollTimer = setInterval(pollActiveConversation, MSG_POLL_INTERVAL);
   state.convListPollTimer = setInterval(pollConversationList, CONV_LIST_POLL_INTERVAL);
 
@@ -2008,13 +2011,48 @@ function updateUnreadBadges() {
 }
 
 // 选中某个会话 (支持自动同步顶部任务下拉与右侧详情面板)
+function paintConversationMessages(convId) {
+  const cached = state.messageCache[convId];
+  if (Array.isArray(cached)) {
+    state.messages = cached;
+    renderMessages();
+    if (el.messageStream) {
+      el.messageStream.scrollTop = el.messageStream.scrollHeight;
+    }
+    return;
+  }
+  state.messages = [];
+  state.msgRenderSig = '';
+  if (el.messageStream) {
+    el.messageStream.innerHTML = `
+      <div class="chat-empty">
+        <p class="empty-desc">正在读取本地消息…</p>
+      </div>
+    `;
+  }
+}
+
+// 后台增量同步完成后补拉一次本地结果。两次覆盖「飞书一页 50 条」常见耗时，不额外打飞书（4 秒节流内只读缓存）。
+function scheduleIncrementalRefresh(convId) {
+  clearTimeout(state.incrementalTimer);
+  clearTimeout(state.incrementalTimer2);
+  const fire = () => {
+    if (state.selectedConvId === convId && !document.hidden) {
+      loadConversationMessages(convId, true);
+    }
+  };
+  state.incrementalTimer = setTimeout(fire, 800);
+  state.incrementalTimer2 = setTimeout(fire, 2200);
+}
+
 async function selectConversation(convId) {
   if (!convId) return;
   const switched = state.selectedConvId !== convId;
   state.selectedConvId = convId;
   if (switched) {
-    state.messages = [];
-    state.msgRenderSig = '';
+    clearTimeout(state.incrementalTimer);
+    clearTimeout(state.incrementalTimer2);
+    paintConversationMessages(convId);
   }
   setChatInputEnabled(true);
   const conv = (state.allConversations || []).find(c => c.id === convId) || (state.conversations || []).find(c => c.id === convId);
@@ -2239,6 +2277,7 @@ function renderMessageLoadError(text) {
 }
 
 // 加载会话消息 (集成未读清除、无变化跳过重绘与智能滚动保护)
+// 服务端先返回本地缓存；syncing 为 true 时后台正在增量同步，稍后补拉合并结果。
 async function loadConversationMessages(convId, isPolling = false) {
   if (!convId) return;
   let resp;
@@ -2246,7 +2285,7 @@ async function loadConversationMessages(convId, isPolling = false) {
     resp = await apiFetch(`/api/conversations/${encodeURIComponent(convId)}/messages`);
   } catch (err) {
     console.error('获取消息失败:', err);
-    if (!isPolling && state.selectedConvId === convId) renderMessageLoadError(err.message);
+    if (!isPolling && state.selectedConvId === convId && state.messages.length === 0) renderMessageLoadError(err.message);
     return;
   }
   // 请求返回前用户已切换到其他会话：丢弃
@@ -2255,7 +2294,11 @@ async function loadConversationMessages(convId, isPolling = false) {
   const { ok, status, json } = resp;
   if (!ok || json.code !== 0 || !Array.isArray(json.data)) {
     const reason = status === 404 ? '该会话不存在或已被删除，请选择其他会话' : (json.msg || '消息数据格式异常');
-    renderMessageLoadError(reason);
+    if (state.messages.length === 0) {
+      renderMessageLoadError(reason);
+    } else if (!isPolling) {
+      showToast(reason, 'error');
+    }
     if (status === 404) setChatInputEnabled(false, '该会话不存在，请选择或新建会话');
     return;
   }
@@ -2277,12 +2320,17 @@ async function loadConversationMessages(convId, isPolling = false) {
   }
 
   state.messages = msgs;
+  state.messageCache[convId] = msgs;
   renderMessages();
 
   if (!isPolling || isNearBottom) {
     el.messageStream.scrollTop = el.messageStream.scrollHeight;
     // 代码块/图片排版完成后再补一次，避免最后一条消息被输入区遮住半截
     requestAnimationFrame(() => { el.messageStream.scrollTop = el.messageStream.scrollHeight; });
+  }
+
+  if (!isPolling && json.syncing) {
+    scheduleIncrementalRefresh(convId);
   }
 
   updateUnreadBadges();
