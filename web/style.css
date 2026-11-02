@@ -911,17 +911,7 @@ input[type="checkbox"] { width: 14px; height: 14px; margin: 0; accent-color: var
 
 .chat-body-wrapper { flex: 1; min-height: 0; display: flex; flex-direction: column; }
 .message-stream { flex: 1; min-height: 0; overflow-y: auto; padding: 24px 24px 8px; }
-.msg-earlier { display: flex; justify-content: center; margin: 0 0 12px; }
-.msg-earlier button {
-  border: 1px solid var(--border);
-  background: var(--surface);
-  color: var(--text-2);
-  border-radius: 999px;
-  padding: 4px 12px;
-  font-size: var(--fs-small);
-  cursor: pointer;
-}
-.msg-earlier button:hover { background: var(--bg-hover); color: var(--text); }
+.msg-sentinel { height: 1px; margin: 0; pointer-events: none; }
 
 .msg-row { display: flex; align-items: flex-start; gap: 10px; margin-bottom: 20px; }
 .msg-user { flex-direction: row-reverse; }
