@@ -18,10 +18,14 @@ const state = {
   messageCache: {}, // convId -> 最近一次消息列表。切换会话时先画出来，不等飞书
   incrementalTimer: null, // 打开会话后补拉增量结果
   incrementalTimer2: null,
-  msgWindow: 60, // 当前会话从末尾渲染的条数。长话题先画最近一页，避免一次排版几百条
-  msgWindowConv: '',
-  msgWindowFull: false,
-  msgWindowBusy: false,
+  renderedConvId: '', // 当前 DOM 里画的是哪个会话
+  renderedStart: 0, // state.messages 中已画出来的第一条下标
+  renderedEnd: 0, // 不含。已画到的下标
+  renderedIds: [],
+  renderedContent: [],
+  historyArmed: false, // 首屏滚到底之前，不因顶部哨兵在视口里就把历史补出来
+  msgPrependLock: false,
+  msgObserver: null,
   sendQueue: [], // 消息发送队列
   isProcessingQueue: false,
   filterScope: 'mine', // 'mine' | 'all'
@@ -629,9 +633,7 @@ function installDelegatedHandlers() {
     const actionEl = e.target.closest('[data-action]');
     if (actionEl) {
       const action = actionEl.dataset.action;
-      if (action === 'load-earlier') {
-        revealEarlierMessages();
-      } else if (action === 'open-dispatch') {
+      if (action === 'open-dispatch') {
         openDispatchModal();
       } else if (action === 'unbind-topic') {
         setTopicBinding('');
@@ -646,15 +648,6 @@ function installDelegatedHandlers() {
       }
     }
   });
-  if (el.messageStream) {
-    el.messageStream.addEventListener('scroll', () => {
-      const stream = el.messageStream;
-      if (!stream || state.msgWindowFull || state.msgWindowBusy) return;
-      // 没有溢出时不要自动往上补，否则短列表会把整页都渲染出来
-      if (stream.scrollHeight <= stream.clientHeight + 8) return;
-      if (stream.scrollTop < 48) revealEarlierMessages();
-    });
-  }
   document.addEventListener('change', (e) => {
     const statusSel = e.target.closest('[data-status-task]');
     if (statusSel) {
@@ -2030,21 +2023,21 @@ function paintConversationMessages(convId) {
   const cached = state.messageCache[convId];
   if (Array.isArray(cached)) {
     state.messages = cached;
-    renderMessages();
-    if (el.messageStream) {
-      el.messageStream.scrollTop = el.messageStream.scrollHeight;
-    }
+    renderMessages({ stickToBottom: true });
     return;
   }
+  // 没有内存缓存时不要先画「正在读取本地消息」再换成消息，那一下空白最明显。
   state.messages = [];
   state.msgRenderSig = '';
-  if (el.messageStream) {
-    el.messageStream.innerHTML = `
-      <div class="chat-empty">
-        <p class="empty-desc">正在读取本地消息…</p>
-      </div>
-    `;
+  state.renderedConvId = '';
+  state.renderedStart = 0;
+  state.renderedEnd = 0;
+  state.historyArmed = false;
+  if (state.msgObserver) {
+    state.msgObserver.disconnect();
+    state.msgObserver = null;
   }
+  if (el.messageStream) el.messageStream.replaceChildren();
 }
 
 // 后台增量同步完成后补拉一次本地结果。两次覆盖「飞书一页 50 条」常见耗时，不额外打飞书（4 秒节流内只读缓存）。
@@ -2321,10 +2314,6 @@ async function loadConversationMessages(convId, isPolling = false) {
   const msgs = json.data;
   const sig = messagesSignature(convId, msgs);
 
-  if (isPolling && sig === state.msgRenderSig) {
-    updateUnreadBadges();
-    return;
-  }
   // 用户正在选择消息文字时跳过本次重绘，下次轮询再刷新
   if (isPolling && hasSelectionIn(el.messageStream)) return;
 
@@ -2334,18 +2323,11 @@ async function loadConversationMessages(convId, isPolling = false) {
     isNearBottom = (el.messageStream.scrollHeight - el.messageStream.scrollTop - el.messageStream.clientHeight) < 100;
   }
 
-  const prevHeight = el.messageStream ? el.messageStream.scrollHeight : 0;
-  const prevTop = el.messageStream ? el.messageStream.scrollTop : 0;
   state.messages = msgs;
   state.messageCache[convId] = msgs;
-  renderMessages();
-
-  if (!isPolling || isNearBottom) {
-    el.messageStream.scrollTop = el.messageStream.scrollHeight;
-    // 代码块/图片排版完成后再补一次，避免最后一条消息被输入区遮住半截
-    requestAnimationFrame(() => { el.messageStream.scrollTop = el.messageStream.scrollHeight; });
-  } else if (el.messageStream) {
-    el.messageStream.scrollTop = el.messageStream.scrollHeight - prevHeight + prevTop;
+  // 内容没变时 renderMessages 不会重画已有气泡，避免缓存画完又整页闪一次。
+  if (!(isPolling && sig === state.msgRenderSig)) {
+    renderMessages({ stickToBottom: !isPolling || isNearBottom });
   }
 
   if (!isPolling && json.syncing) {
@@ -2486,128 +2468,36 @@ function parseStructuredDispatchCard(content) {
   `;
 }
 
-// 长话题先渲染末尾一页。280 条消息一次性做 Markdown 会把主线程堵住，加载文案就一直停在屏幕上。
-const MESSAGE_RENDER_PAGE = 60;
+// 首屏只画最近一页，避免一次排版几百条时闪一下。往上滚到顶再逐页补更早的消息。
+const MESSAGE_FIRST_PAGE = 30;
+const MESSAGE_OLDER_PAGE = 20;
 
-function resetMessageWindow(convId) {
-  state.msgWindowConv = convId || '';
-  state.msgWindow = MESSAGE_RENDER_PAGE;
-  state.msgWindowFull = false;
+function messageKey(m) {
+  if (!m) return '';
+  return m.id || m.feishu_msg_id || '';
 }
 
-function visibleMessageCount() {
-  const len = state.messages.length;
-  if (state.msgWindowConv !== state.selectedConvId) {
-    resetMessageWindow(state.selectedConvId);
-  }
-  if (len <= 0) return 0;
-  if (state.msgWindowFull) return len;
-  const count = Math.min(len, Math.max(MESSAGE_RENDER_PAGE, state.msgWindow || MESSAGE_RENDER_PAGE));
-  if (count >= len) state.msgWindowFull = true;
-  return count;
-}
-
-function revealEarlierMessages() {
-  if (state.msgWindowBusy || state.msgWindowFull) return;
-  const len = state.messages.length;
-  const count = visibleMessageCount();
-  if (count >= len) return;
-  state.msgWindowBusy = true;
-  const stream = el.messageStream;
-  const prevHeight = stream ? stream.scrollHeight : 0;
-  const prevTop = stream ? stream.scrollTop : 0;
-  state.msgWindow = Math.min(len, count + MESSAGE_RENDER_PAGE);
-  if (state.msgWindow >= len) state.msgWindowFull = true;
-  renderMessages();
-  if (stream) stream.scrollTop = stream.scrollHeight - prevHeight + prevTop;
-  state.msgWindowBusy = false;
-}
-
-// 渲染对话流 (类似网页呆呆鸟：支持代码高亮与复制、悬浮复制、排队态展示；所有内容直接展开，不折叠)
-function renderMessages() {
-  const convId = state.selectedConvId;
-  // 发送队列只展示当前会话的气泡
-  const queue = state.sendQueue.filter(q => q.convId === convId);
-  state.msgRenderSig = messagesSignature(convId, state.messages);
-
-  if (state.messages.length === 0 && queue.length === 0) {
-    el.messageStream.innerHTML = `
-      <div class="chat-empty">
-        <p class="empty-desc">会话已连接。在下方输入消息，将以你本人身份发送到飞书群话题。</p>
+function messageRowHTML(m, idx) {
+  const timeStr = escapeHTML(formatTime(m.created_at));
+  if (m.sender_type === 'system') {
+    return `
+      <div class="msg-row msg-system">
+        <div class="msg-bubble">
+          ${formatMessageContent(m.content, 'system')}
+        </div>
       </div>
     `;
-    return;
   }
-
-  // 本批次重建代码片段缓存
-  codeSnippets = {};
-
-  const myName = getMyName();
-  const total = state.messages.length;
-  const count = visibleMessageCount();
-  const start = Math.max(0, total - count);
-  let html = '';
-  if (start > 0) {
-    html += `<div class="msg-earlier"><button type="button" data-action="load-earlier">更早的 ${start} 条</button></div>`;
-  }
-  html += state.messages.slice(start).map((m, i) => {
-    const idx = start + i;
-    const timeStr = escapeHTML(formatTime(m.created_at));
-    if (m.sender_type === 'system') {
-      return `
-        <div class="msg-row msg-system">
-          <div class="msg-bubble">
-            ${formatMessageContent(m.content, 'system')}
-          </div>
-        </div>
-      `;
-    }
-
-    if (m.sender_type === 'user') {
-      const senderName = m.sender_name || '我';
-      const avatarUrl = m.sender_avatar || getUserAvatar(senderName) || (senderName === myName ? (state.userAuth?.avatar_url || '') : '');
-      return `
-        <div class="msg-row msg-user">
-          ${avatarImgHTML(avatarUrl, senderName, 'msg-avatar-img', 'msg-avatar avatar-user', 'div')}
-          <div class="msg-body">
-            <div class="msg-meta">
-              <span>${escapeHTML(senderName)}</span>
-              <span>${timeStr}</span>
-            </div>
-            <div class="msg-bubble">
-              <div class="msg-bubble-toolbar">
-                <button class="btn-bubble-copy" type="button" data-copy="msg" data-msg-idx="${idx}" title="复制完整消息">
-                  ${ICONS.copy}<span>复制</span>
-                </button>
-              </div>
-              ${replyQuoteHTML(m)}
-              ${formatMessageContent(m.content, 'user')}
-            </div>
-          </div>
-        </div>
-      `;
-    }
-
-    // 呆呆鸟回复消息（思考过程若有，直接展开显示，不折叠）
-    let thinkingHTML = '';
-    if (m.thinking) {
-      thinkingHTML = `
-        <div class="thinking-box">
-          <div class="thinking-title">呆呆鸟思考过程</div>
-          <div class="thinking-content">${escapeHTML(m.thinking)}</div>
-        </div>
-      `;
-    }
-
-    const botName = m.sender_name || '呆呆鸟';
-    const botAvatar = m.sender_avatar || getUserAvatar('呆呆鸟');
-
+  if (m.sender_type === 'user') {
+    const myName = getMyName();
+    const senderName = m.sender_name || '我';
+    const avatarUrl = m.sender_avatar || getUserAvatar(senderName) || (senderName === myName ? (state.userAuth?.avatar_url || '') : '');
     return `
-      <div class="msg-row msg-bot">
-        ${avatarImgHTML(botAvatar, botName, 'msg-avatar-img', 'msg-avatar avatar-bot', 'div', '呆')}
+      <div class="msg-row msg-user">
+        ${avatarImgHTML(avatarUrl, senderName, 'msg-avatar-img', 'msg-avatar avatar-user', 'div')}
         <div class="msg-body">
           <div class="msg-meta">
-            <span>${escapeHTML(botName)}</span>
+            <span>${escapeHTML(senderName)}</span>
             <span>${timeStr}</span>
           </div>
           <div class="msg-bubble">
@@ -2617,52 +2507,240 @@ function renderMessages() {
               </button>
             </div>
             ${replyQuoteHTML(m)}
-            ${thinkingHTML}
-            ${formatMessageContent(m.content, 'bot')}
+            ${formatMessageContent(m.content, 'user')}
+          </div>
+        </div>
+      </div>
+    `;
+  }
+  let thinkingHTML = '';
+  if (m.thinking) {
+    thinkingHTML = `
+      <div class="thinking-box">
+        <div class="thinking-title">呆呆鸟思考过程</div>
+        <div class="thinking-content">${escapeHTML(m.thinking)}</div>
+      </div>
+    `;
+  }
+  const botName = m.sender_name || '呆呆鸟';
+  const botAvatar = m.sender_avatar || getUserAvatar('呆呆鸟');
+  return `
+    <div class="msg-row msg-bot">
+      ${avatarImgHTML(botAvatar, botName, 'msg-avatar-img', 'msg-avatar avatar-bot', 'div', '呆')}
+      <div class="msg-body">
+        <div class="msg-meta">
+          <span>${escapeHTML(botName)}</span>
+          <span>${timeStr}</span>
+        </div>
+        <div class="msg-bubble">
+          <div class="msg-bubble-toolbar">
+            <button class="btn-bubble-copy" type="button" data-copy="msg" data-msg-idx="${idx}" title="复制完整消息">
+              ${ICONS.copy}<span>复制</span>
+            </button>
+          </div>
+          ${replyQuoteHTML(m)}
+          ${thinkingHTML}
+          ${formatMessageContent(m.content, 'bot')}
+        </div>
+      </div>
+    </div>
+  `;
+}
+
+function rowsHTML(messages, startIdx) {
+  return messages.map((m, i) => messageRowHTML(m, startIdx + i)).join('');
+}
+
+function snapshotRendered() {
+  const slice = state.messages.slice(state.renderedStart, state.renderedEnd);
+  state.renderedIds = slice.map(messageKey);
+  state.renderedContent = slice.map(m => (m && m.content) || '');
+}
+
+function renderedRangeStable() {
+  const start = state.renderedStart;
+  const end = state.renderedEnd;
+  if (!Array.isArray(state.renderedIds) || state.renderedIds.length !== end - start) return false;
+  for (let i = 0; i < state.renderedIds.length; i++) {
+    const m = state.messages[start + i];
+    if (!m || messageKey(m) !== state.renderedIds[i]) return false;
+    if ((m.content || '') !== state.renderedContent[i]) return false;
+  }
+  return true;
+}
+
+function bindHistoryObserver(stream, sentinel) {
+  if (state.msgObserver) {
+    state.msgObserver.disconnect();
+    state.msgObserver = null;
+  }
+  if (!stream || !sentinel || typeof IntersectionObserver !== 'function') return;
+  state.msgObserver = new IntersectionObserver((entries) => {
+    if (!entries.some(e => e.isIntersecting)) return;
+    prependOlderPage();
+  }, { root: stream, rootMargin: '80px 0px 0px 0px', threshold: 0 });
+  state.msgObserver.observe(sentinel);
+}
+
+function ensureMessageShell() {
+  const stream = el.messageStream;
+  if (!stream) return null;
+  let list = stream.querySelector('#msgList');
+  if (!list) {
+    if (state.msgObserver) {
+      state.msgObserver.disconnect();
+      state.msgObserver = null;
+    }
+    stream.innerHTML = markedMissingBannerHTML()
+      + '<div id="msgSentinel" class="msg-sentinel" aria-hidden="true"></div>'
+      + '<div id="msgList"></div><div id="msgQueue"></div>';
+    list = stream.querySelector('#msgList');
+    bindHistoryObserver(stream, stream.querySelector('#msgSentinel'));
+  }
+  return {
+    stream,
+    sentinel: stream.querySelector('#msgSentinel'),
+    list,
+    queue: stream.querySelector('#msgQueue'),
+  };
+}
+
+function syncSentinel(shell) {
+  if (!shell || !shell.sentinel) return;
+  shell.sentinel.style.display = state.renderedStart > 0 ? 'block' : 'none';
+}
+
+function renderQueue(queueEl, convId) {
+  if (!queueEl) return;
+  const queue = state.sendQueue.filter(q => q.convId === convId);
+  if (queue.length === 0) {
+    queueEl.innerHTML = '';
+    return;
+  }
+  const myAvatar = state.userAuth?.avatar_url || '';
+  const queueHTML = queue.map((q, idx) => {
+    const statusText = q.status === 'sending' ? '正在发送至飞书群...' : `排队中（第 ${idx + 1} 位）`;
+    const senderName = q.senderName || '我';
+    return `
+      <div class="msg-row msg-user is-queued">
+        ${avatarImgHTML(myAvatar, senderName, 'msg-avatar-img', 'msg-avatar avatar-user', 'div')}
+        <div class="msg-body">
+          <div class="msg-meta">
+            <span>${escapeHTML(senderName)}</span>
+            <span>刚刚</span>
+          </div>
+          <div class="msg-bubble">
+            ${formatMessageContent(q.content, 'user')}
+            <div class="msg-queue-badge">${statusText}</div>
           </div>
         </div>
       </div>
     `;
   }).join('');
+  queueEl.innerHTML = queueHTML + `
+    <div class="queue-status-card" id="chatQueueStatusCard">
+      <div class="queue-spinner"></div>
+      <div class="queue-text">
+        <span class="queue-title">正在按顺序以你本人身份发送到飞书群话题...</span>
+        <span class="queue-sub">当前等待队列：${queue.length} 条消息待发送</span>
+      </div>
+    </div>
+  `;
+}
 
-  // 渲染当前会话排队中的消息
-  if (queue.length > 0) {
-    const myAvatar = state.userAuth?.avatar_url || '';
-    const queueHTML = queue.map((q, idx) => {
-      const statusText = q.status === 'sending' ? '正在发送至飞书群...' : `排队中（第 ${idx + 1} 位）`;
-      const senderName = q.senderName || '我';
-      return `
-        <div class="msg-row msg-user is-queued">
-          ${avatarImgHTML(myAvatar, senderName, 'msg-avatar-img', 'msg-avatar avatar-user', 'div')}
-          <div class="msg-body">
-            <div class="msg-meta">
-              <span>${escapeHTML(senderName)}</span>
-              <span>刚刚</span>
-            </div>
-            <div class="msg-bubble">
-              ${formatMessageContent(q.content, 'user')}
-              <div class="msg-queue-badge">${statusText}</div>
-            </div>
-          </div>
-        </div>
-      `;
-    }).join('');
+function paintWindow(shell, count, stick) {
+  const len = state.messages.length;
+  const n = Math.min(len, Math.max(0, count));
+  const start = len - n;
+  codeSnippets = {};
+  state.historyArmed = false;
+  shell.list.innerHTML = rowsHTML(state.messages.slice(start), start);
+  state.renderedConvId = state.selectedConvId;
+  state.renderedStart = start;
+  state.renderedEnd = len;
+  snapshotRendered();
+  syncSentinel(shell);
+  if (stick) shell.stream.scrollTop = shell.stream.scrollHeight;
+  state.historyArmed = true;
+}
 
-    html += queueHTML;
+// 向上滚到顶部时，只往前补一页，并用高度差把视口锚住，避免整页重绘和跳动。
+function prependOlderPage() {
+  if (state.msgPrependLock || !state.historyArmed) return;
+  if (state.renderedConvId !== state.selectedConvId || state.renderedStart <= 0) return;
+  const shell = ensureMessageShell();
+  if (!shell) return;
+  const stream = shell.stream;
+  if (stream.scrollHeight <= stream.clientHeight + 8) return;
+  if (stream.scrollTop > 96) return;
+  const newStart = Math.max(0, state.renderedStart - MESSAGE_OLDER_PAGE);
+  if (newStart === state.renderedStart) return;
+  state.msgPrependLock = true;
+  const prevHeight = stream.scrollHeight;
+  const prevTop = stream.scrollTop;
+  shell.list.insertAdjacentHTML('afterbegin', rowsHTML(state.messages.slice(newStart, state.renderedStart), newStart));
+  state.renderedStart = newStart;
+  snapshotRendered();
+  syncSentinel(shell);
+  stream.scrollTop = prevTop + (stream.scrollHeight - prevHeight);
+  requestAnimationFrame(() => { state.msgPrependLock = false; });
+}
 
-    // 呆呆鸟正在接收排队卡片
-    html += `
-      <div class="queue-status-card" id="chatQueueStatusCard">
-        <div class="queue-spinner"></div>
-        <div class="queue-text">
-          <span class="queue-title">正在按顺序以你本人身份发送到飞书群话题...</span>
-          <span class="queue-sub">当前等待队列：${queue.length} 条消息待发送</span>
-        </div>
+// 渲染对话流。已在屏幕上的消息不整页重画：新消息接到末尾，更早的消息只在向上滚动时逐页插入。
+function renderMessages(opts) {
+  const stick = !opts || opts.stickToBottom !== false;
+  const convId = state.selectedConvId;
+  const queue = state.sendQueue.filter(q => q.convId === convId);
+  state.msgRenderSig = messagesSignature(convId, state.messages);
+
+  if (!el.messageStream) return;
+  if (state.messages.length === 0 && queue.length === 0) {
+    if (state.msgObserver) {
+      state.msgObserver.disconnect();
+      state.msgObserver = null;
+    }
+    state.renderedConvId = '';
+    state.renderedStart = 0;
+    state.renderedEnd = 0;
+    state.renderedIds = [];
+    state.renderedContent = [];
+    state.historyArmed = false;
+    el.messageStream.innerHTML = `
+      <div class="chat-empty">
+        <p class="empty-desc">会话已连接。在下方输入消息，将以你本人身份发送到飞书群话题。</p>
       </div>
     `;
+    return;
   }
 
-  el.messageStream.innerHTML = markedMissingBannerHTML() + html;
+  const shell = ensureMessageShell();
+  if (!shell) return;
+  renderQueue(shell.queue, convId);
+
+  const len = state.messages.length;
+  const sameConv = state.renderedConvId === convId && shell.list.childElementCount > 0;
+  if (!sameConv) {
+    paintWindow(shell, Math.min(len, MESSAGE_FIRST_PAGE), stick);
+    return;
+  }
+  if (!renderedRangeStable() || state.renderedEnd > len) {
+    const keep = Math.min(len, Math.max(MESSAGE_FIRST_PAGE, state.renderedEnd - state.renderedStart));
+    const prevHeight = shell.stream.scrollHeight;
+    const prevTop = shell.stream.scrollTop;
+    paintWindow(shell, keep, false);
+    if (stick) shell.stream.scrollTop = shell.stream.scrollHeight;
+    else shell.stream.scrollTop = prevTop + (shell.stream.scrollHeight - prevHeight);
+    return;
+  }
+  const prevEnd = state.renderedEnd;
+  if (len > prevEnd) {
+    shell.list.insertAdjacentHTML('beforeend', rowsHTML(state.messages.slice(prevEnd), prevEnd));
+    state.renderedEnd = len;
+    snapshotRendered();
+    if (stick) shell.stream.scrollTop = shell.stream.scrollHeight;
+  } else if (stick && queue.length > 0) {
+    shell.stream.scrollTop = shell.stream.scrollHeight;
+  }
 }
 
 function renderEmptyConversation() {
