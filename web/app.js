@@ -1,0 +1,3649 @@
+// ========================================================
+// iBPC 开发工作台 - 前端核心交互 (Light SaaS UI & 动态多维表格)
+// ========================================================
+
+const state = {
+  currentView: 'tasks', // 'tasks' | 'conversations' | 'settings'
+  config: null,
+  bitableFields: [],
+  tasks: [],
+  selectedTaskId: null,
+  selectedTask: null,
+  conversations: [], // 当前过滤后的会话列表
+  allConversations: [], // 全量会话缓存 (包含通用自由问答及各个任务的会话)
+  convFilter: 'all', // 'all' (全部会话) | 'current' (当前项) | 'general' (通用问答)
+  isDetailSidebarOpen: true, // 最右侧开发项详情面板显示开关
+  selectedConvId: null,
+  messages: [],
+  sendQueue: [], // 消息发送队列
+  isProcessingQueue: false,
+  filterScope: 'mine', // 'mine' | 'all'
+  filterStatus: 'all',
+  searchQuery: '',
+  msgPollTimer: null, // 当前打开会话的消息轮询（5 秒，只拉当前会话）
+  convListPollTimer: null, // 会话列表轮询（30 秒，只拿含新消息标记的列表，不拉内容）
+  lastSyncTime: null,
+  userAvatars: {}, // 飞书通讯录人员头像字典 { [name/id]: avatar_url }
+  userAuth: null, // 当前飞书个人授权用户（不含令牌）
+  feishuAuth: null, // /api/feishu/auth/status 的完整 data
+  statusOptions: [], // 多维表格「开发状态」列真实选项（/api/bitable/status-options）
+  statusField: '', // 状态列名（来自 /api/bitable/status-options 的 field）
+  devDoc: null, // 本人私密云文档状态 { exists, url, created_at }
+  msgRenderSig: '', // 上次渲染消息区的签名（轮询时未变化则跳过重绘）
+  convListSig: '', // 上次渲染会话列表的签名
+  sessionUser: null, // 工作台登录身份 { open_id, name, role, avatar_url }
+  topicBindBusy: false,
+  taskListReady: false,
+  openBindSig: '',
+};
+
+// 当前登录开发者姓名（会话身份 > 个人令牌 > 配置），不再写死任何人名
+function getMyName() {
+  return state.sessionUser?.name || state.userAuth?.name || state.config?.feishu?.my_user_name || state.config?.developer?.developer_name || '';
+}
+
+// 统一 API 请求：默认 JSON 头、15 秒超时、校验 HTTP 状态与 JSON 响应
+// 返回 { ok, status, json }；网络/超时/非 JSON 时抛出带友好信息的 Error
+async function apiFetch(url, opts = {}) {
+  const { timeout = 15000, headers = {}, ...rest } = opts;
+  const method = (rest.method || 'GET').toUpperCase();
+  const finalHeaders = { Accept: 'application/json', ...headers };
+  if (method !== 'GET' && method !== 'HEAD' && !finalHeaders['Content-Type']) {
+    finalHeaders['Content-Type'] = 'application/json';
+  }
+  if (method !== 'GET' && method !== 'HEAD' && rest.body === undefined) {
+    rest.body = '{}';
+  }
+  const ctrl = new AbortController();
+  const timer = setTimeout(() => ctrl.abort(), timeout);
+  let res;
+  try {
+    res = await fetch(url, { ...rest, method, headers: finalHeaders, signal: ctrl.signal });
+  } catch (err) {
+    if (err && err.name === 'AbortError') throw new Error('请求超时，请检查工作台服务状态');
+    throw new Error('网络连接失败，请检查工作台服务是否运行');
+  } finally {
+    clearTimeout(timer);
+  }
+  const ctype = res.headers.get('Content-Type') || '';
+  if (!ctype.includes('application/json')) {
+    throw new Error(`服务返回了非 JSON 响应（HTTP ${res.status}）`);
+  }
+  let json;
+  try {
+    json = await res.json();
+  } catch (_) {
+    throw new Error(`服务响应解析失败（HTTP ${res.status}）`);
+  }
+  if (!res.ok && json && typeof json === 'object' && !json.msg) {
+    json.msg = `HTTP ${res.status}`;
+  }
+  if (json && json.need_login) {
+    window.location.replace('/login');
+  }
+  return { ok: res.ok, status: res.status, json: json || {} };
+}
+
+// 安全 URL：仅允许 http/https/mailto 与相对路径（javascript:、data:、vbscript: 等一律丢弃）
+function isSafeUrl(raw) {
+  if (raw === null || raw === undefined) return false;
+  const s = String(raw).replace(/[\u0000-\u0020\u007f-\u009f]/g, '');
+  if (!s) return false;
+  const m = s.match(/^([a-zA-Z][a-zA-Z0-9+.-]*):/);
+  if (!m) return true; // 相对路径 / 锚点 / 查询串
+  return ['http', 'https', 'mailto'].includes(m[1].toLowerCase());
+}
+
+// 头像图片：加载失败时由全局 error 监听替换为首字母占位（不再使用内联 onerror 拼接）
+function avatarImgHTML(url, name, imgClass, fallbackClass, fallbackTag = 'span', fallbackText) {
+  const initial = fallbackText !== undefined ? fallbackText : String(name || '').slice(-1);
+  if (!url || !isSafeUrl(url)) {
+    return `<${fallbackTag} class="${fallbackClass}">${escapeHTML(initial)}</${fallbackTag}>`;
+  }
+  return `<img class="${imgClass}" src="${escapeHTML(url)}" alt="${escapeHTML(name || '')}" data-fallback-class="${escapeHTML(fallbackClass)}" data-fallback-tag="${fallbackTag}" data-fallback-text="${escapeHTML(initial)}"/>`;
+}
+
+function installImageFallback() {
+  document.addEventListener('error', (e) => {
+    const img = e.target;
+    if (!(img instanceof HTMLImageElement)) return;
+    // 消息中的图片（含飞书卡片图片）：加载失败显示文字占位
+    if (img.classList.contains('md-img')) {
+      const ph = document.createElement('span');
+      ph.className = 'md-img-failed';
+      ph.textContent = '[图片加载失败]';
+      img.replaceWith(ph);
+      return;
+    }
+    if (!img.dataset.fallbackClass) return;
+    const tag = img.dataset.fallbackTag === 'div' ? 'div' : 'span';
+    const ph = document.createElement(tag);
+    ph.className = img.dataset.fallbackClass;
+    ph.textContent = img.dataset.fallbackText || '';
+    img.replaceWith(ph);
+  }, true);
+}
+
+// 获取指定人员的飞书头像 URL
+function getUserAvatar(nameOrId) {
+  if (!nameOrId) return '';
+  const clean = String(nameOrId).trim();
+  if (state.userAvatars && state.userAvatars[clean]) return state.userAvatars[clean];
+  if (state.userAvatars) {
+    for (const [k, v] of Object.entries(state.userAvatars)) {
+      if (clean.includes(k) || k.includes(clean)) return v;
+    }
+  }
+  if (clean === '呆呆鸟' || clean === 'bot') {
+    return 'https://s1-imfile.feishucdn.com/static-resource/v1/v3_0013i_62c3c241-fd87-4e38-be56-05b699bf1b2g~?image_size=100x100&cut_type=&quality=&format=jpeg&sticker_format=.webp';
+  }
+  if (clean === '我' || (state.userAuth?.name && clean === state.userAuth.name)) {
+    return state.userAuth?.avatar_url || '';
+  }
+  return '';
+}
+
+// 异步拉取后台团队人员头像字典
+async function fetchUserAvatars() {
+  try {
+    const { json } = await apiFetch('/api/user-avatars');
+    if (json.code === 0 && json.data) {
+      state.userAvatars = { ...state.userAvatars, ...json.data };
+      if (state.config) {
+        updateSidebarProfile(state.config);
+      }
+    }
+  } catch (err) {
+    console.warn('获取人员头像字典异常:', err);
+  }
+}
+
+// DOM 元素引用缓存
+const el = {
+  // 侧边栏
+  navItems: document.querySelectorAll('.sidebar-menu .nav-item'),
+  navConvBadge: document.getElementById('navConvBadge'),
+  sidebarDevCard: document.getElementById('sidebarDevCard'),
+  sbHostText: document.getElementById('sbHostText'),
+  sbBranchText: document.getElementById('sbBranchText'),
+  sbUserAvatar: document.getElementById('sbUserAvatar'),
+  sbUserName: document.getElementById('sbUserName'),
+
+  // 视图容器
+  viewTasks: document.getElementById('viewTasks'),
+  viewConversations: document.getElementById('viewConversations'),
+  viewSettings: document.getElementById('viewSettings'),
+
+  // 开发清单视图
+  taskSearchInput: document.getElementById('taskSearchInput'),
+  taskStatusFilter: document.getElementById('taskStatusFilter'),
+  btnRefreshBitable: document.getElementById('btnRefreshBitable'),
+  tableCountText: document.getElementById('tableCountText'),
+  lastSyncTimeText: document.getElementById('lastSyncTimeText'),
+  tasksTableHead: document.getElementById('tasksTableHead'),
+  tasksTableBody: document.getElementById('tasksTableBody'),
+
+  // 会话视图 (4 列架构)
+  topicBindBar: document.getElementById('topicBindBar'),
+  topicBindChip: document.getElementById('topicBindChip'),
+  topicBindMenu: document.getElementById('topicBindMenu'),
+  topicBindCurrent: document.getElementById('topicBindCurrent'),
+  btnUnbindTopic: document.getElementById('btnUnbindTopic'),
+  topicBindSelect: document.getElementById('topicBindSelect'),
+  tabFilterAll: document.getElementById('tabFilterAll'),
+  tabFilterCurrent: document.getElementById('tabFilterCurrent'),
+  tabFilterGeneral: document.getElementById('tabFilterGeneral'),
+  convListCountBadge: document.getElementById('convListCountBadge'),
+  btnNewConvThread: document.getElementById('btnNewConvThread'),
+  convThreadsList: document.getElementById('convThreadsList'),
+
+  chatTaskCode: document.getElementById('chatTaskCode'),
+  chatTaskTitle: document.getElementById('chatTaskTitle'),
+  chatTaskModule: document.getElementById('chatTaskModule'),
+  chatTaskStatusBadge: document.getElementById('chatTaskStatusBadge'),
+  chatConvTitle: document.getElementById('chatConvTitle'),
+  chatTaskAssignee: document.getElementById('chatTaskAssignee'),
+  chatDevHost: document.getElementById('chatDevHost'),
+  chatAutoSyncIndicator: document.getElementById('chatAutoSyncIndicator'),
+  btnToggleDetailSidebar: document.getElementById('btnToggleDetailSidebar'),
+  convTaskDetailSidebar: document.getElementById('convTaskDetailSidebar'),
+  detailPanelBody: document.getElementById('detailPanelBody'),
+  detailTaskStatusBadge: document.getElementById('detailTaskStatusBadge'),
+  chatStatusSelect: document.getElementById('chatStatusSelect'),
+  messageStream: document.getElementById('messageStream'),
+  chatInput: document.getElementById('chatInput'),
+  btnSendMessage: document.getElementById('btnSendMessage'),
+
+  // 配置视图
+  btnSaveAllSettings: document.getElementById('btnSaveAllSettings'),
+  cfgServerHost: document.getElementById('cfgServerHost'),
+  cfgServerPort: document.getElementById('cfgServerPort'),
+  cfgServerUsername: document.getElementById('cfgServerUsername'),
+  cfgServerPassword: document.getElementById('cfgServerPassword'),
+  cfgServerWorkDir: document.getElementById('cfgServerWorkDir'),
+  cfgGitRepo: document.getElementById('cfgGitRepo'),
+  cfgGitBranch: document.getElementById('cfgGitBranch'),
+  cfgGitUsername: document.getElementById('cfgGitUsername'),
+  cfgGitToken: document.getElementById('cfgGitToken'),
+  cfgBitableAppToken: document.getElementById('cfgBitableAppToken'),
+  cfgBitableTableId: document.getElementById('cfgBitableTableId'),
+  btnDetectTables: document.getElementById('btnDetectTables'),
+  detectedTablesContainer: document.getElementById('detectedTablesContainer'),
+  cfgCurrentUser: document.getElementById('cfgCurrentUser'),
+  cfgAppId: document.getElementById('cfgAppId'),
+  cfgAppSecret: document.getElementById('cfgAppSecret'),
+  cfgGroupChatId: document.getElementById('cfgGroupChatId'),
+  cfgBotUserId: document.getElementById('cfgBotUserId'),
+  mapCode: document.getElementById('mapCode'),
+  mapTitle: document.getElementById('mapTitle'),
+  mapStatus: document.getElementById('mapStatus'),
+  mapPriority: document.getElementById('mapPriority'),
+  mapAssignee: document.getElementById('mapAssignee'),
+  mapModule: document.getElementById('mapModule'),
+  mapDescription: document.getElementById('mapDescription'),
+  mapDeadline: document.getElementById('mapDeadline'),
+  btnReauth: document.getElementById('btnReauth'),
+  sbUserProfile: document.getElementById('sbUserProfile'),
+  sbAuthDot: document.getElementById('sbAuthDot'),
+  sbAuthText: document.getElementById('sbAuthText'),
+
+  // 发起群话题弹窗
+  dispatchModal: document.getElementById('dispatchModal'),
+  btnCloseDispatchModal: document.getElementById('btnCloseDispatchModal'),
+  btnCancelDispatch: document.getElementById('btnCancelDispatch'),
+  btnConfirmDispatch: document.getElementById('btnConfirmDispatch'),
+  dispTaskSelect: document.getElementById('dispTaskSelect'),
+  dispBindHint: document.getElementById('dispBindHint'),
+  dispTaskCode: document.getElementById('dispTaskCode'),
+  dispConvTitle: document.getElementById('dispConvTitle'),
+  dispTitleCounter: document.getElementById('dispTitleCounter'),
+  dispPrompt: document.getElementById('dispPrompt'),
+  dispPromptLabel: document.getElementById('dispPromptLabel'),
+  dispDevDocStatus: document.getElementById('dispDevDocStatus'),
+  sendIdentityHint: document.getElementById('sendIdentityHint'),
+  settingsDevDocStatus: document.getElementById('settingsDevDocStatus'),
+  dispAttachProfile: document.getElementById('dispAttachProfile'),
+
+  // 飞书个人身份授权元素
+  authProfileCard: document.getElementById('authProfileCard'),
+  authAvatarImg: document.getElementById('authAvatarImg'),
+  authAvatarFallback: document.getElementById('authAvatarFallback'),
+  authUserName: document.getElementById('authUserName'),
+  authStatusPill: document.getElementById('authStatusPill'),
+  authStatusText: document.getElementById('authStatusText'),
+  authOpenIdText: document.getElementById('authOpenIdText'),
+  authTypeText: document.getElementById('authTypeText'),
+  authExpireText: document.getElementById('authExpireText'),
+  authCardActions: document.getElementById('authCardActions'),
+  authAlert: document.getElementById('authAlert'),
+  authAlertText: document.getElementById('authAlertText'),
+  authRenewRow: document.getElementById('authRenewRow'),
+  authNextRenewText: document.getElementById('authNextRenewText'),
+  authDeadlineText: document.getElementById('authDeadlineText'),
+  btnTestBitableAuth: document.getElementById('btnTestBitableAuth'),
+  btnSyncNowAuth: document.getElementById('btnSyncNowAuth'),
+  btnClearAuth: document.getElementById('btnClearAuth'),
+  btnStartOAuth: document.getElementById('btnStartOAuth'),
+  oauthCallbackUrlText: document.getElementById('oauthCallbackUrlText'),
+  inputManualToken: document.getElementById('inputManualToken'),
+  btnSaveManualToken: document.getElementById('btnSaveManualToken'),
+  btnLogout: document.getElementById('btnLogout'),
+  memberAddForm: document.getElementById('memberAddForm'),
+  memberOpenID: document.getElementById('memberOpenID'),
+  memberName: document.getElementById('memberName'),
+  memberRole: document.getElementById('memberRole'),
+  memberTable: document.getElementById('memberTable'),
+};
+
+// 线性图标（stroke 1.75，与 index.html 保持一致）
+const ICONS = {
+  copy: '<svg class="i" width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round"><rect x="9" y="9" width="12" height="12" rx="2"/><path d="M5 15H4a2 2 0 0 1-2-2V4a2 2 0 0 1 2-2h9a2 2 0 0 1 2 2v1"/></svg>',
+  check: '<svg class="i" width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round"><polyline points="20 6 9 17 4 12"/></svg>',
+  refresh: '<svg class="i" width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round"><polyline points="23 4 23 10 17 10"/><polyline points="1 20 1 14 7 14"/><path d="M3.51 9a9 9 0 0 1 14.85-3.36L23 10M1 14l4.64 4.36A9 9 0 0 0 20.49 15"/></svg>',
+  send: '<svg class="i" width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round"><line x1="22" y1="2" x2="11" y2="13"/><polygon points="22 2 15 22 11 13 2 9 22 2"/></svg>',
+  save: '<svg class="i" width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round"><path d="M19 21H5a2 2 0 0 1-2-2V5a2 2 0 0 1 2-2h11l5 5v11a2 2 0 0 1-2 2z"/><polyline points="17 21 17 13 7 13 7 21"/><polyline points="7 3 7 8 15 8"/></svg>',
+  clip: '<svg class="i" width="12" height="12" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round"><path d="M21.44 11.05l-9.19 9.19a6 6 0 0 1-8.49-8.49l9.19-9.19a4 4 0 0 1 5.66 5.66l-9.2 9.19a2 2 0 0 1-2.83-2.83l8.49-8.48"/></svg>',
+  doc: '<svg class="i" width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round"><path d="M14 2H6a2 2 0 0 0-2 2v16a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2V8z"/><polyline points="14 2 14 8 20 8"/></svg>',
+  chat: '<svg class="i" width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round"><path d="M21 15a2 2 0 0 1-2 2H7l-4 4V5a2 2 0 0 1 2-2h14a2 2 0 0 1 2 2z"/></svg>',
+  inbox: '<svg class="i" width="28" height="28" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round"><polyline points="22 12 16 12 14 15 10 15 8 12 2 12"/><path d="M5.45 5.11 2 12v6a2 2 0 0 0 2 2h16a2 2 0 0 0 2-2v-6l-3.45-6.89A2 2 0 0 0 16.76 4H7.24a2 2 0 0 0-1.79 1.11z"/></svg>',
+  spark: '<svg class="i" width="28" height="28" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round"><path d="M9 18h6"/><path d="M10 22h4"/><path d="M12 2a7 7 0 0 0-4 12.7V17h8v-2.3A7 7 0 0 0 12 2z"/></svg>',
+  ext: '<svg class="i" width="12" height="12" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round"><path d="M18 13v6a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2V8a2 2 0 0 1 2-2h6"/><polyline points="15 3 21 3 21 9"/><line x1="10" y1="14" x2="21" y2="3"/></svg>',
+};
+const SPINNER = '<span class="spinner" aria-hidden="true"></span>';
+
+// 右上角轻提示：type = 'success' | 'error' | 'info'，默认 3 秒自动消失（悬停时暂停）
+// action（可选）：{ label, onClick }，在提示内显示一个操作按钮（如「去授权」）
+function showToast(msg, type = 'info', duration = 3000, action = null) {
+  let wrap = document.getElementById('toastContainer');
+  if (!wrap) {
+    wrap = document.createElement('div');
+    wrap.id = 'toastContainer';
+    wrap.className = 'toast-container';
+    wrap.setAttribute('role', 'status');
+    wrap.setAttribute('aria-live', 'polite');
+    document.body.appendChild(wrap);
+  }
+  const kind = ['success', 'error', 'info', 'warning'].includes(type) ? type : 'info';
+  const iconPath = {
+    success: '<circle cx="12" cy="12" r="10"/><polyline points="16 9 10.5 15 8 12.5"/>',
+    error: '<circle cx="12" cy="12" r="10"/><line x1="15" y1="9" x2="9" y2="15"/><line x1="9" y1="9" x2="15" y2="15"/>',
+    info: '<circle cx="12" cy="12" r="10"/><line x1="12" y1="16" x2="12" y2="11"/><line x1="12" y1="8" x2="12.01" y2="8"/>',
+    warning: '<path d="M10.29 3.86 1.82 18a2 2 0 0 0 1.71 3h16.94a2 2 0 0 0 1.71-3L13.71 3.86a2 2 0 0 0-3.42 0z"/><line x1="12" y1="9" x2="12" y2="13"/><line x1="12" y1="17" x2="12.01" y2="17"/>',
+  }[kind];
+  const toast = document.createElement('div');
+  toast.className = `toast toast-${kind}`;
+  toast.innerHTML = `
+    <svg class="toast-icon" width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round">${iconPath}</svg>
+    <div class="toast-msg"></div>
+    <button type="button" class="toast-close" aria-label="关闭">&times;</button>
+  `;
+  toast.querySelector('.toast-msg').textContent = String(msg ?? '');
+  if (action && action.label && typeof action.onClick === 'function') {
+    const btn = document.createElement('button');
+    btn.type = 'button';
+    btn.className = 'toast-action';
+    btn.textContent = action.label;
+    btn.addEventListener('click', () => {
+      action.onClick();
+      dismiss();
+    });
+    toast.querySelector('.toast-msg').after(btn);
+  }
+  wrap.appendChild(toast);
+  requestAnimationFrame(() => toast.classList.add('show'));
+
+  let timer = null;
+  const dismiss = () => {
+    clearTimeout(timer);
+    toast.classList.remove('show');
+    setTimeout(() => toast.remove(), 200);
+  };
+  const arm = () => { timer = setTimeout(dismiss, duration); };
+  toast.querySelector('.toast-close').addEventListener('click', dismiss);
+  toast.addEventListener('mouseenter', () => clearTimeout(timer));
+  toast.addEventListener('mouseleave', arm);
+  arm();
+}
+window.showToast = showToast;
+
+// 代码块与复制功能（按渲染批次重建，避免无限增长）
+let codeSnippets = {};
+let codeSnippetIdCounter = 0;
+let markedReady = false;
+
+function tokenText(t) {
+  if (t && typeof t === 'object') return String(t.text ?? t.raw ?? '');
+  return String(t ?? '');
+}
+
+// 配置 marked：禁止原始 HTML、过滤危险链接/图片地址；兼容 v13+ token 对象签名与旧位置参数签名
+function setupMarkedRenderer() {
+  if (typeof marked === 'undefined' || typeof marked.use !== 'function') {
+    console.error('Markdown 渲染组件加载失败（/vendor/marked.min.js 未加载或版本不兼容），消息将以纯文本显示');
+    return;
+  }
+  marked.use({
+    gfm: true,
+    breaks: true,
+    renderer: {
+      // 原始 HTML（块级与行内）一律按文本转义输出
+      html(tokenOrHtml) {
+        return escapeHTML(tokenText(tokenOrHtml));
+      },
+      link(tokenOrHref, title, text) {
+        const isTok = tokenOrHref && typeof tokenOrHref === 'object';
+        const href = isTok ? tokenOrHref.href : tokenOrHref;
+        const ttl = isTok ? tokenOrHref.title : title;
+        let inner;
+        if (isTok) {
+          inner = (this && this.parser && Array.isArray(tokenOrHref.tokens))
+            ? this.parser.parseInline(tokenOrHref.tokens)
+            : escapeHTML(tokenOrHref.text || '');
+        } else {
+          inner = text || escapeHTML(href || '');
+        }
+        if (!isSafeUrl(href)) {
+          return `<span class="md-unsafe-link">${inner}</span>`;
+        }
+        const titleAttr = ttl ? ` title="${escapeHTML(ttl)}"` : '';
+        return `<a href="${escapeHTML(href)}"${titleAttr} target="_blank" rel="noopener noreferrer">${inner}</a>`;
+      },
+      image(tokenOrHref, title, text) {
+        const isTok = tokenOrHref && typeof tokenOrHref === 'object';
+        const src = isTok ? tokenOrHref.href : tokenOrHref;
+        const ttl = isTok ? tokenOrHref.title : title;
+        const alt = isTok ? (tokenOrHref.text || '') : (text || '');
+        if (!isSafeUrl(src)) {
+          return escapeHTML(alt);
+        }
+        const titleAttr = ttl ? ` title="${escapeHTML(ttl)}"` : '';
+        // md-img：点击在页面内弹层预览、加载失败显示占位（均由全局事件委托处理，不写内联事件）
+        return `<img class="md-img" src="${escapeHTML(src)}" alt="${escapeHTML(alt)}"${titleAttr} loading="lazy" referrerpolicy="no-referrer"/>`;
+      },
+      code(codeOrToken, infostring) {
+        let code = codeOrToken;
+        let info = infostring;
+        if (codeOrToken && typeof codeOrToken === 'object') {
+          code = codeOrToken.text || '';
+          info = codeOrToken.lang || '';
+        }
+        code = String(code ?? '');
+        const lang = String(info || '').match(/\S*/)?.[0] || 'text';
+        const snippetId = 'code_' + (++codeSnippetIdCounter);
+        codeSnippets[snippetId] = code;
+        return `
+      <div class="code-block-wrapper">
+        <div class="code-block-header">
+          <span class="code-lang-tag">${escapeHTML(lang.toUpperCase())}</span>
+          <button class="btn-copy-code" type="button" data-copy="code" data-snippet-id="${snippetId}">
+            ${ICONS.copy}<span>复制</span>
+          </button>
+        </div>
+        <pre><code class="language-${escapeHTML(lang)}">${escapeHTML(code)}</code></pre>
+      </div>
+    `;
+      },
+    },
+  });
+  markedReady = true;
+}
+
+// 规范化 Markdown 源文：修复飞书/助手常见的「行中 ```fence」写法。
+// 若不处理，后面那一行单独的闭合 ``` 会被当成新的开口 fence，后续正文（含 GFM 表格）会整段掉进 TEXT 代码块。
+function normalizeMarkdownSource(src) {
+  let s = String(src ?? '');
+  // 行中开口 fence（如「重新编译：```plain_text」）拆到下一行
+  s = s.replace(/([^\n`])```([\w+-]*)[ \t]*(?:\n|$)/g, '$1\n\n```$2\n');
+  // GFM 表格前补空行，避免粘在上一段落后无法识别
+  s = s.replace(/([^\n])\n(\|[^\n]*\|)\n(\|?\s*:?-{3,}[-| :]*\|?\s*)\n/g, '$1\n\n$2\n$3\n');
+  return s;
+}
+
+// 安全 Markdown 渲染：marked 不可用或解析异常时降级为转义文本 + 换行
+function wrapMarkdownTables(html) {
+  return String(html ?? '').replace(/<table\b[\s\S]*?<\/table>/gi, (m) => {
+    if (/class=["'][^"']*md-table-wrap/.test(m)) return m;
+    return `<div class="md-table-wrap">${m}</div>`;
+  });
+}
+
+function renderMarkdown(text) {
+  const src = normalizeMarkdownSource(text);
+  if (markedReady) {
+    try {
+      return wrapMarkdownTables(marked.parse(src));
+    } catch (err) {
+      console.warn('Markdown 渲染失败，降级为纯文本:', err);
+    }
+  }
+  return escapeHTML(src).replace(/\n/g, '<br/>');
+}
+
+// 复制按钮统一事件委托：只从 state 中取原文，不把内容拼进 HTML 属性
+function handleCopyClick(btn) {
+  const kind = btn.dataset.copy;
+  let text = '';
+  if (kind === 'code') {
+    text = codeSnippets[btn.dataset.snippetId] || '';
+  } else if (kind === 'msg') {
+    const m = state.messages[Number(btn.dataset.msgIdx)];
+    if (m) text = m.sender_type === 'user' ? (m.content || '') : sanitizeMessageContent(m.content || '');
+  } else if (kind === 'task-code') {
+    text = state.selectedTask?.code || '';
+  } else if (kind === 'task-desc') {
+    const t = state.selectedTask;
+    text = t ? (t.description || t.title || '') : '';
+  }
+  if (!text) {
+    showToast('没有可复制的内容', 'info');
+    return;
+  }
+  copyTextToClipboard(text, btn, btn.dataset.copyLabel || '复制');
+}
+
+// ---------- 图片预览弹层 ----------
+// 在页面内预览消息图片：适应窗口显示，点击图片切换原始尺寸，←/→ 切换同一会话内的图片，Esc/点空白处/× 关闭。
+// 图片列表在打开时快照，期间会话轮询重绘消息不影响预览。
+const imageViewer = { root: null, img: null, counter: null, download: null, list: [], index: 0, lastFocus: null };
+
+function ensureImageViewer() {
+  if (imageViewer.root) return imageViewer.root;
+  const root = document.createElement('div');
+  root.className = 'img-viewer';
+  root.hidden = true;
+  root.setAttribute('role', 'dialog');
+  root.setAttribute('aria-modal', 'true');
+  root.setAttribute('aria-label', '图片预览');
+  root.innerHTML = `
+    <div class="img-viewer-toolbar">
+      <span class="img-viewer-counter"></span>
+      <a class="img-viewer-btn img-viewer-download" download title="下载图片">下载</a>
+      <button type="button" class="img-viewer-btn img-viewer-close" title="关闭（Esc）" aria-label="关闭">&times;</button>
+    </div>
+    <button type="button" class="img-viewer-nav img-viewer-prev" title="上一张（←）" aria-label="上一张">&#8249;</button>
+    <div class="img-viewer-stage"><img class="img-viewer-img" alt=""/></div>
+    <button type="button" class="img-viewer-nav img-viewer-next" title="下一张（→）" aria-label="下一张">&#8250;</button>
+  `;
+  document.body.appendChild(root);
+  imageViewer.root = root;
+  imageViewer.img = root.querySelector('.img-viewer-img');
+  imageViewer.counter = root.querySelector('.img-viewer-counter');
+  imageViewer.download = root.querySelector('.img-viewer-download');
+
+  root.addEventListener('click', (e) => {
+    if (e.target.closest('.img-viewer-close')) { closeImageViewer(); return; }
+    if (e.target.closest('.img-viewer-prev')) { stepImageViewer(-1); return; }
+    if (e.target.closest('.img-viewer-next')) { stepImageViewer(1); return; }
+    if (e.target === imageViewer.img) { root.classList.toggle('is-actual'); return; }
+    if (e.target.closest('.img-viewer-toolbar')) return;
+    closeImageViewer(); // 点空白处关闭
+  });
+  imageViewer.img.addEventListener('error', () => {
+    imageViewer.root.classList.add('is-failed');
+  });
+  document.addEventListener('keydown', (e) => {
+    if (imageViewer.root.hidden) return;
+    if (e.key === 'Escape') { e.preventDefault(); e.stopImmediatePropagation(); closeImageViewer(); }
+    else if (e.key === 'ArrowLeft') { e.preventDefault(); stepImageViewer(-1); }
+    else if (e.key === 'ArrowRight') { e.preventDefault(); stepImageViewer(1); }
+  }, true);
+  return root;
+}
+
+function openImageViewer(imgEl) {
+  ensureImageViewer();
+  const scope = imgEl.closest('#messageStream') || document;
+  const imgs = Array.from(scope.querySelectorAll('img.md-img'))
+    .filter(i => !i.closest('a') && isSafeUrl(i.getAttribute('src')));
+  imageViewer.list = imgs.map(i => ({ src: i.getAttribute('src'), alt: i.getAttribute('alt') || '' }));
+  imageViewer.index = Math.max(0, imgs.indexOf(imgEl));
+  if (!imageViewer.list.length) imageViewer.list = [{ src: imgEl.getAttribute('src'), alt: imgEl.getAttribute('alt') || '' }];
+  imageViewer.lastFocus = document.activeElement;
+  imageViewer.root.hidden = false;
+  document.body.classList.add('img-viewer-open');
+  showImageViewerItem();
+  imageViewer.root.querySelector('.img-viewer-close').focus();
+}
+
+function showImageViewerItem() {
+  const { root, img, counter, download, list, index } = imageViewer;
+  const item = list[index];
+  root.classList.remove('is-actual', 'is-failed');
+  img.src = item.src;
+  img.alt = item.alt;
+  download.href = item.src;
+  counter.textContent = list.length > 1 ? `${index + 1} / ${list.length}` : '';
+  root.classList.toggle('is-single', list.length <= 1);
+}
+
+function stepImageViewer(delta) {
+  const n = imageViewer.list.length;
+  if (n <= 1) return;
+  imageViewer.index = (imageViewer.index + delta + n) % n;
+  showImageViewerItem();
+}
+
+function closeImageViewer() {
+  if (!imageViewer.root || imageViewer.root.hidden) return;
+  imageViewer.root.hidden = true;
+  imageViewer.img.removeAttribute('src');
+  document.body.classList.remove('img-viewer-open');
+  const f = imageViewer.lastFocus;
+  imageViewer.lastFocus = null;
+  if (f && typeof f.focus === 'function' && document.contains(f)) f.focus();
+}
+
+// 全局点击委托：复制、跳转会话、选择会话、新建会话、选择探测到的数据表
+function installDelegatedHandlers() {
+  document.addEventListener('click', (e) => {
+    // 消息图片：点击在页面内弹层预览（图片本身已在链接内时交给链接处理）
+    const mdImg = e.target.closest('img.md-img');
+    if (mdImg && !mdImg.closest('a') && isSafeUrl(mdImg.getAttribute('src'))) {
+      e.preventDefault();
+      openImageViewer(mdImg);
+      return;
+    }
+    const copyBtn = e.target.closest('[data-copy]');
+    if (copyBtn) {
+      e.preventDefault();
+      handleCopyClick(copyBtn);
+      return;
+    }
+    const taskEl = e.target.closest('[data-open-task]');
+    if (taskEl) {
+      openTaskConversations(taskEl.dataset.openTask);
+      return;
+    }
+    const convEl = e.target.closest('[data-conv-id]');
+    if (convEl) {
+      selectConversation(convEl.dataset.convId);
+      return;
+    }
+    const actionEl = e.target.closest('[data-action]');
+    if (actionEl) {
+      const action = actionEl.dataset.action;
+      if (action === 'open-dispatch') {
+        openDispatchModal();
+      } else if (action === 'unbind-topic') {
+        setTopicBinding('');
+      } else if (action === 'rotate-dev-doc') {
+        rotateDevDoc(actionEl);
+      } else if (action === 'go-auth') {
+        goToAuthPanel();
+      } else if (action === 'select-table') {
+        const idx = Number(actionEl.dataset.tableIdx);
+        const t = state.detectedTables?.[idx];
+        if (t) selectDetectedTable(t.table_id, t.name);
+      }
+    }
+  });
+  document.addEventListener('change', (e) => {
+    const statusSel = e.target.closest('[data-status-task]');
+    if (statusSel) {
+      changeTaskStatusOption(statusSel.dataset.statusTask, statusSel.value, statusSel);
+      return;
+    }
+    const sel = e.target.closest('[data-bind-task]');
+    if (sel) {
+      selectTask(sel.value, { openLatestConv: true });
+      return;
+    }
+    const rebind = e.target.closest('[data-rebind-topic]');
+    if (rebind) {
+      if (!rebind.value) {
+        renderTopicBinding();
+        return;
+      }
+      setTopicBinding(rebind.value);
+    }
+  });
+}
+
+function copyTextToClipboard(text, btn, label) {
+  if (navigator.clipboard && window.isSecureContext) {
+    navigator.clipboard.writeText(text).then(() => {
+      showCopiedFeedback(btn, label);
+    }).catch(() => {
+      copyTextFallback(text, btn, label);
+    });
+  } else {
+    copyTextFallback(text, btn, label);
+  }
+}
+
+function copyTextFallback(text, btn, label) {
+  const textarea = document.createElement('textarea');
+  textarea.value = text;
+  textarea.style.position = 'fixed';
+  textarea.style.opacity = '0';
+  document.body.appendChild(textarea);
+  textarea.select();
+  try {
+    document.execCommand('copy');
+    showCopiedFeedback(btn, label);
+  } catch (e) {
+    showToast('复制失败，请手动选择复制', 'error');
+  }
+  document.body.removeChild(textarea);
+}
+
+function showCopiedFeedback(btn, label) {
+  if (!btn) return;
+  if (btn.dataset.copying === '1') return;
+  btn.dataset.copying = '1';
+  const originalHTML = btn.innerHTML;
+  btn.innerHTML = btn.classList.contains('detail-btn-copy') ? '已复制' : `${ICONS.check}<span>已复制</span>`;
+  btn.classList.add('is-copied');
+  setTimeout(() => {
+    btn.innerHTML = originalHTML;
+    btn.classList.remove('is-copied');
+    delete btn.dataset.copying;
+  }, 2000);
+}
+
+// 轮询间隔：当前会话消息 5 秒；会话列表（新消息标记）30 秒
+const MSG_POLL_INTERVAL = 5000;
+const CONV_LIST_POLL_INTERVAL = 30000;
+
+// 应用入口
+async function init() {
+  setupMarkedRenderer();
+  installImageFallback();
+  installDelegatedHandlers();
+  bindEvents();
+  const authed = await loadSession();
+  if (!authed) return;
+  setChatInputEnabled(false, '请先在左侧选择或新建会话');
+  await loadConfig();
+  await loadFeishuAuthStatus();
+  await fetchUserAvatars();
+  await loadBitableFields();
+  await loadStatusOptions();
+  await loadTasks();
+  loadDevDoc();
+  await loadAllConversations();
+
+  // 只对当前打开的会话每 5 秒拉一次完整消息；会话列表每 30 秒拉一次（后端低频检查其他会话的新消息并返回 has_new）
+  state.msgPollTimer = setInterval(pollActiveConversation, MSG_POLL_INTERVAL);
+  state.convListPollTimer = setInterval(pollConversationList, CONV_LIST_POLL_INTERVAL);
+
+  // 监听 OAuth 授权完成消息
+  window.addEventListener('message', async (e) => {
+    if (e.data?.type === 'FEISHU_AUTH_SUCCESS') {
+      await loadFeishuAuthStatus();
+      await refreshBitableData();
+      showToast(`飞书个人身份授权成功！已绑定用户【${e.data.name || '开发者'}】，已自动以个人权限重新同步多维表格开发清单。`, 'success');
+    }
+  });
+
+  // 处理全页面重定向授权回调
+  if (window.location.search.includes('auth_success=1')) {
+    history.replaceState(null, '', window.location.pathname);
+    await loadFeishuAuthStatus();
+    await refreshBitableData();
+    showToast('飞书个人身份授权成功！已自动为您切换为个人身份并重新同步多维表格开发清单。', 'success');
+  }
+
+  // 动态更新重定向 URL 示例展示
+  // 回调地址以服务端配置为准（loadFeishuAuthStatus 中回填）
+}
+
+// 事件绑定
+function bindEvents() {
+  // 左侧主菜单切换
+  el.navItems.forEach(item => {
+    item.addEventListener('click', () => {
+      switchView(item.dataset.view);
+    });
+  });
+
+  // 侧边栏开发机卡片快捷前往个人配置
+  el.sidebarDevCard.addEventListener('click', () => {
+    switchView('settings');
+  });
+
+  // 开发清单：和我相关 / 全部任务切换
+  document.querySelectorAll('.scope-btn').forEach(btn => {
+    btn.addEventListener('click', () => {
+      document.querySelectorAll('.scope-btn').forEach(b => b.classList.remove('active'));
+      btn.classList.add('active');
+      state.filterScope = btn.dataset.scope;
+      renderTasksTable();
+    });
+  });
+
+  // 任务搜索与状态筛选
+  el.taskSearchInput.addEventListener('input', (e) => {
+    state.searchQuery = e.target.value.trim().toLowerCase();
+    renderTasksTable();
+  });
+
+  el.taskStatusFilter.addEventListener('change', (e) => {
+    state.filterStatus = e.target.value;
+    renderTasksTable();
+  });
+
+  // 刷新多维表格
+  el.btnRefreshBitable.addEventListener('click', refreshBitableData);
+
+  // 会话页面列 2 分类 Tab (全部会话 / 当前项 / 通用问答)
+  document.querySelectorAll('.conv-filter-tabs .conv-tab-btn').forEach(btn => {
+    btn.addEventListener('click', () => {
+      document.querySelectorAll('.conv-filter-tabs .conv-tab-btn').forEach(b => b.classList.remove('active'));
+      btn.classList.add('active');
+      state.convFilter = btn.dataset.filter || 'all';
+      filterAndRenderConversations();
+    });
+  });
+
+  // 会话页面列 4 开发项详情面板展开/折叠
+  if (el.btnToggleDetailSidebar && el.convTaskDetailSidebar) {
+    el.btnToggleDetailSidebar.addEventListener('click', () => {
+      state.isDetailSidebarOpen = !state.isDetailSidebarOpen;
+      el.convTaskDetailSidebar.classList.toggle('collapsed', !state.isDetailSidebarOpen);
+      el.btnToggleDetailSidebar.classList.toggle('active', state.isDetailSidebarOpen);
+    });
+  }
+
+  // 新建会话弹窗：关闭按钮 / 取消 / 点击遮罩 / Esc 关闭
+  el.btnNewConvThread.addEventListener('click', openDispatchModal);
+  el.btnCloseDispatchModal.addEventListener('click', closeDispatchModal);
+  el.btnCancelDispatch.addEventListener('click', closeDispatchModal);
+  el.dispatchModal.addEventListener('mousedown', (e) => {
+    if (e.target === el.dispatchModal) closeDispatchModal();
+  });
+  document.addEventListener('keydown', (e) => {
+    if (e.key === 'Escape' && el.dispatchModal.style.display !== 'none') {
+      closeDispatchModal();
+    }
+    if (e.key === 'Escape') setTopicBindMenu(false);
+  });
+  if (el.topicBindChip) {
+    el.topicBindChip.addEventListener('click', (e) => {
+      e.stopPropagation();
+      setTopicBindMenu(!!(el.topicBindMenu && el.topicBindMenu.hidden));
+    });
+  }
+  document.addEventListener('click', (e) => {
+    if (!el.topicBindBar || el.topicBindBar.hidden || el.topicBindBar.contains(e.target)) return;
+    setTopicBindMenu(false);
+  });
+  el.btnConfirmDispatch.addEventListener('click', handleConfirmDispatch);
+  if (el.dispTaskSelect) {
+    el.dispTaskSelect.addEventListener('change', (e) => {
+      updateModalPromptForTask(e.target.value);
+    });
+  }
+  if (el.dispConvTitle) {
+    el.dispConvTitle.addEventListener('input', updateDispTitleCounter);
+  }
+
+  // 聊天对话操作
+  el.btnSendMessage.addEventListener('click', sendMessage);
+  el.chatInput.addEventListener('keydown', (e) => {
+    if (e.key === 'Enter' && !e.shiftKey) {
+      e.preventDefault();
+      sendMessage();
+    }
+  });
+
+  // 会话详情侧栏状态选择（真实「开发状态」选项）
+  if (el.chatStatusSelect) {
+    el.chatStatusSelect.addEventListener('change', (e) => {
+      if (!state.selectedTaskId) return;
+      changeTaskStatusOption(state.selectedTaskId, e.target.value, el.chatStatusSelect);
+    });
+  }
+
+  // 侧栏用户区：点击查看授权状态
+  if (el.sbUserProfile) {
+    el.sbUserProfile.addEventListener('click', goToAuthPanel);
+    el.sbUserProfile.addEventListener('keydown', (e) => {
+      if (e.key === 'Enter' || e.key === ' ') {
+        e.preventDefault();
+        goToAuthPanel();
+      }
+    });
+  }
+
+  // 配置页面 Tab 切换
+  document.querySelectorAll('.settings-tab-btn').forEach(tab => {
+    tab.addEventListener('click', () => {
+      document.querySelectorAll('.settings-tab-btn').forEach(t => t.classList.remove('active'));
+      document.querySelectorAll('.pane').forEach(p => p.classList.remove('active'));
+      tab.classList.add('active');
+      const targetPane = document.getElementById('settingsPane' + tab.dataset.tab.charAt(0).toUpperCase() + tab.dataset.tab.slice(1));
+      if (targetPane) targetPane.classList.add('active');
+      if (tab.dataset.tab === 'members') loadMembers();
+    });
+  });
+
+  // 保存所有配置
+  el.btnSaveAllSettings.addEventListener('click', saveAllSettings);
+  if (el.btnDetectTables) el.btnDetectTables.addEventListener('click', detectAvailableTables);
+
+  // 飞书个人身份授权相关事件绑定
+  if (el.btnStartOAuth) el.btnStartOAuth.addEventListener('click', () => startFeishuOAuth(el.btnStartOAuth));
+  if (el.btnReauth) el.btnReauth.addEventListener('click', () => startFeishuOAuth(el.btnReauth));
+  if (el.btnSaveManualToken) el.btnSaveManualToken.addEventListener('click', saveManualToken);
+  if (el.btnClearAuth) el.btnClearAuth.addEventListener('click', clearFeishuAuth);
+  if (el.btnTestBitableAuth) el.btnTestBitableAuth.addEventListener('click', testBitableAuth);
+  if (el.btnSyncNowAuth) el.btnSyncNowAuth.addEventListener('click', refreshBitableData);
+  if (el.btnLogout) el.btnLogout.addEventListener('click', logoutWorkbench);
+  if (el.memberAddForm) el.memberAddForm.addEventListener('submit', addMember);
+  if (el.memberTable) {
+    el.memberTable.addEventListener('change', onMemberRoleChange);
+    el.memberTable.addEventListener('click', onMemberRemoveClick);
+  }
+}
+
+// 视图切换控制器
+function switchView(viewName) {
+  state.currentView = viewName;
+  el.navItems.forEach(item => {
+    item.classList.toggle('active', item.dataset.view === viewName);
+  });
+
+  el.viewTasks.classList.toggle('active', viewName === 'tasks');
+  el.viewConversations.classList.toggle('active', viewName === 'conversations');
+  el.viewSettings.classList.toggle('active', viewName === 'settings');
+
+  if (viewName === 'tasks') {
+    renderTasksTable();
+  } else if (viewName === 'conversations') {
+    loadAllConversations();
+    renderTaskDetailSidebar();
+  }
+}
+
+// 加载后台配置
+async function loadConfig() {
+  try {
+    const { json } = await apiFetch('/api/config');
+    if (json.code === 0 && json.data) {
+      state.config = json.data;
+      updateSidebarProfile(json.data);
+      populateSettingsForm(json.data);
+    }
+  } catch (err) {
+    console.error('加载后台配置异常:', err);
+  }
+}
+
+function updateSidebarProfile(cfg) {
+  if (cfg && cfg.developer) {
+    const host = cfg.developer.server?.host || '未配置';
+    const branch = cfg.developer.git?.branch || '未配置';
+    el.sbHostText.textContent = host;
+    el.sbBranchText.textContent = branch;
+    el.chatDevHost.textContent = host;
+  }
+  const name = state.sessionUser?.name || state.userAuth?.name || cfg?.developer?.developer_name || cfg?.feishu?.my_user_name || '未设置';
+  if (el.sbUserName) el.sbUserName.textContent = name;
+  const myAvatar = state.sessionUser?.avatar_url || state.userAuth?.avatar_url || getUserAvatar(name);
+  if (myAvatar && el.sbUserAvatar) {
+    el.sbUserAvatar.innerHTML = avatarImgHTML(myAvatar, name, 'sidebar-avatar-img', 'sb-user-avatar');
+  } else if (el.sbUserAvatar) {
+    el.sbUserAvatar.textContent = name.slice(-1);
+  }
+  if (window.ibpcMobile) window.ibpcMobile.syncSession();
+}
+
+// 动态拉取飞书多维表格字段列定义
+async function loadBitableFields() {
+  try {
+    const { json } = await apiFetch('/api/bitable/fields');
+    if (json.code === 0 && Array.isArray(json.data)) {
+      state.bitableFields = json.data;
+    }
+  } catch (err) {
+    console.error('加载多维表格列结构异常:', err);
+  }
+}
+
+// 加载任务数据
+async function loadTasks() {
+  try {
+    const { json } = await apiFetch('/api/tasks?only_mine=false');
+    if (json.code === 0 && Array.isArray(json.data)) {
+      state.tasks = json.data;
+      state.lastSyncTime = new Date();
+      updateTaskCountBadges();
+      populateConvTaskDropdown();
+      renderTasksTable();
+
+      if (!state.taskListReady && !state.selectedTaskId && state.tasks.length > 0) {
+        state.selectedTaskId = state.tasks[0].id;
+        state.selectedTask = state.tasks[0];
+      } else if (state.selectedTaskId) {
+        state.selectedTask = state.tasks.find(t => t.id === state.selectedTaskId) || null;
+        if (!state.selectedTask) state.selectedTaskId = '';
+      }
+      state.taskListReady = true;
+    } else {
+      throw new Error(json.msg || '返回数据格式异常');
+    }
+  } catch (err) {
+    console.error('获取开发清单失败:', err);
+    el.tableCountText.textContent = '加载失败，请检查服务状态';
+    el.tasksTableBody.innerHTML = `<tr class="table-empty-row"><td colspan="8"><div class="empty-state">${ICONS.inbox}<div class="empty-title">开发清单加载失败</div><div class="empty-desc">请检查工作台服务状态后点击「刷新多维表格」重试</div></div></td></tr>`;
+  }
+}
+
+// 手动刷新多维表格 (调用服务端强刷新)
+async function refreshBitableData() {
+  el.btnRefreshBitable.disabled = true;
+  el.btnRefreshBitable.classList.add('is-loading');
+  el.btnRefreshBitable.innerHTML = `${SPINNER}<span>正在同步...</span>`;
+
+  try {
+    const { json } = await apiFetch('/api/tasks-sync?force=true', { method: 'POST', timeout: 60000 });
+    if (json.code === 0) {
+      if (json.data?.fields) {
+        state.bitableFields = json.data.fields;
+      }
+      await loadTasks();
+      showToast(`飞书多维表格刷新成功！已加载 ${json.data?.synced_count || state.tasks.length} 项开发项及最新字段。`, 'success');
+    } else {
+      if (json.msg && json.msg.includes('99991672')) {
+        showToast('【飞书多维表格权限待开通】\n当前应用尚未开通多维表格读取权限。\n\n请在飞书开放平台为该应用申请并开通 [bitable:app:readonly] 权限，并确保将机器人添加为多维表格协作者。\n直达开通链接已在交接手册与文档中提供。', 'error', 8000);
+      } else {
+        showToast('同步失败: ' + json.msg, 'error');
+      }
+    }
+  } catch (err) {
+    showToast('请求异常: ' + err.message, 'error');
+  } finally {
+    el.btnRefreshBitable.disabled = false;
+    el.btnRefreshBitable.classList.remove('is-loading');
+    el.btnRefreshBitable.innerHTML = `${ICONS.refresh}<span>刷新多维表格</span>`;
+  }
+}
+
+// 渲染多维表格任务数据列表 (动态表头与单元格)
+function renderTasksTable() {
+  // 1. 筛选过滤
+  const filtered = state.tasks.filter(t => {
+    if (state.filterScope === 'mine') {
+      const myName = (state.sessionUser?.name || getMyName()).toLowerCase();
+      const myId = (state.sessionUser?.open_id || '').toLowerCase();
+      if (!myName && !myId) return true; // 未配置本人身份时不做过滤
+      const assignee = (t.assignee || '').toLowerCase();
+      const assigneeId = (t.assignee_id || '').toLowerCase();
+      
+      let matched = (myName && assignee.includes(myName)) || (myId && assigneeId.includes(myId));
+      if (!matched && t.fields) {
+        for (const k of ['创建人', 'FS顾问', '测试顾问', '开发人员', '最后更新人']) {
+          const valStr = JSON.stringify(t.fields[k] || '').toLowerCase();
+          if ((myName && valStr.includes(myName)) || (myId && valStr.includes(myId))) {
+            matched = true;
+            break;
+          }
+        }
+      }
+      if (!matched) {
+        return false;
+      }
+    }
+
+    if (state.filterStatus !== 'all' && taskStatusCategory(t) !== state.filterStatus) {
+      return false;
+    }
+
+    if (state.searchQuery) {
+      const q = state.searchQuery;
+      const matchCode = (t.code || '').toLowerCase().includes(q);
+      const matchTitle = (t.title || '').toLowerCase().includes(q);
+      const matchModule = (t.module || '').toLowerCase().includes(q);
+      const matchAssignee = (t.assignee || '').toLowerCase().includes(q);
+      if (!matchCode && !matchTitle && !matchModule && !matchAssignee) {
+        return false;
+      }
+    }
+
+    return true;
+  });
+
+  el.tableCountText.textContent = `显示 ${filtered.length} / ${state.tasks.length} 项`;
+  if (state.lastSyncTime) {
+    el.lastSyncTimeText.textContent = `上次同步: ${state.lastSyncTime.toLocaleTimeString()}`;
+  }
+
+  // 2. 渲染固定的精简研发核心表头 (编号、描述、开始日期、结束日期、状态、进度、责任人、操作)
+  const headHTML = `
+    <tr>
+      <th class="th-code">编号</th>
+      <th class="th-desc">描述</th>
+      <th class="th-date">开始日期</th>
+      <th class="th-date">结束日期</th>
+      <th class="th-status">状态</th>
+      <th class="th-progress">进度</th>
+      <th class="th-assignee">责任人</th>
+      <th class="th-action">操作</th>
+    </tr>
+  `;
+  el.tasksTableHead.innerHTML = headHTML;
+
+  // 3. 渲染数据行
+  if (filtered.length === 0) {
+    const who = state.config?.bitable?.current_user || getMyName();
+    const hint = state.filterScope === 'mine' ? `当前以“${who || '本人'}”过滤，可切换至「全部任务」查看所有开发项` : '';
+    el.tasksTableBody.innerHTML = `<tr class="table-empty-row"><td colspan="8"><div class="empty-state">${ICONS.inbox}<div class="empty-title">暂无符合条件的开发项</div><div class="empty-desc">${escapeHTML(hint || '可调整搜索关键词或状态筛选')}</div></div></td></tr>`;
+    return;
+  }
+
+  const rowsHTML = filtered.map(task => {
+    // 1. 编号
+    const code = task.code || '-';
+
+    // 2. 描述
+    const title = task.title || '未命名开发项';
+    const moduleTag = task.module && task.module !== '默认模块' 
+      ? `<span class="badge-phase" title="${escapeHTML(task.module)}">${escapeHTML(task.module)}</span>` 
+      : '';
+    // 列表「描述」列只展示主标题一行（对齐飞书多维表主字段）；备注/说明进 tooltip，避免灰字叠在标题/模块徽标下造成错位
+    const descTipParts = [title];
+    if (task.description && task.description !== title) descTipParts.push(task.description);
+    const descTip = escapeHTML(descTipParts.join('\n'));
+
+    // 3. 开始日期
+    const startDate = task.start_date || formatFieldValue(task.fields?.['开发开始时间'] || task.fields?.['开始时间'] || task.fields?.['开始日期'] || task.fields?.['FS开始时间']);
+
+    // 4. 结束日期
+    const endDate = task.deadline || formatFieldValue(task.fields?.['开发完成时间'] || task.fields?.['截止日期'] || task.fields?.['完成时间']);
+
+    // 5. 状态（多维表格真实选项文字；胶囊内覆盖一个透明下拉，点击即可切换）
+    const statusCellHTML = statusPillSelectHTML(task);
+
+    // 6. 进度
+    const progress = taskProgress(task);
+    const progressFillClass = progress >= 100 ? 'done' : '';
+
+    // 7. 责任人
+    const rawAssignee = task.assignee || formatFieldValue(task.fields?.['开发人员'] || task.fields?.['负责人']) || '未分配';
+    const assignees = rawAssignee.split(',').map(s => s.trim()).filter(Boolean);
+    const assigneeHTML = assignees.length > 0 
+      ? assignees.map(name => {
+          let avatarUrl = '';
+          if (Array.isArray(task.assignee_users)) {
+            const match = task.assignee_users.find(u => u.name === name || name.includes(u.name));
+            if (match && match.avatar_url) avatarUrl = match.avatar_url;
+          }
+          if (!avatarUrl) {
+            avatarUrl = getUserAvatar(name);
+          }
+          return `
+            <span class="assignee-pill" title="${escapeHTML(name)}">
+              ${avatarImgHTML(avatarUrl, name, 'assignee-avatar-img', 'assignee-avatar')}
+              <span class="assignee-name">${escapeHTML(name)}</span>
+            </span>
+          `;
+        }).join('')
+      : '<span class="unassigned-text">未分配</span>';
+
+    return `
+      <tr class="task-row">
+        <td class="td-code" data-label="编号">
+          <span class="cell-code" data-open-task="${escapeHTML(task.id)}" title="进入【${escapeHTML(code)}】协同会话">
+            <span class="code-pill">${escapeHTML(code)}</span>
+          </span>
+        </td>
+        <td class="td-desc cell-title-wrap" data-label="描述">
+          <div class="cell-title" data-open-task="${escapeHTML(task.id)}" title="${descTip}">
+            <span class="title-text">${escapeHTML(title)}</span>
+            ${moduleTag}
+          </div>
+        </td>
+        <td class="td-date date-cell" data-label="开始">${escapeHTML(startDate || '-')}</td>
+        <td class="td-date date-cell" data-label="结束">${escapeHTML(endDate || '-')}</td>
+        <td class="td-status" data-label="状态">
+          ${statusCellHTML}
+        </td>
+        <td class="td-progress" data-label="进度">
+          <div class="progress-cell">
+            <div class="progress-track">
+              <div class="progress-fill ${progressFillClass}" style="width: ${progress}%"></div>
+            </div>
+            <span class="progress-text">${progress}%</span>
+          </div>
+        </td>
+        <td class="td-assignee" data-label="责任人">
+          <div class="assignee-group">
+            ${assigneeHTML}
+          </div>
+        </td>
+        <td class="td-action" data-label="操作">
+          <button class="btn-table-action" data-open-task="${escapeHTML(task.id)}" title="进入【${escapeHTML(code)}】协同会话">
+            ${ICONS.chat}
+            <span>会话</span>
+            ${Number(task.conversation_count) > 0 ? `<span class="action-count">${Number(task.conversation_count)}</span>` : ''}
+          </button>
+        </td>
+      </tr>
+    `;
+  }).join('');
+
+  el.tasksTableBody.innerHTML = rowsHTML;
+}
+
+function getNormalizedValue(t, col) {
+  switch (col) {
+    case '任务名称': return t.title || '';
+    case '状态': return taskStatusText(t);
+    case '优先级': return t.priority || 'P1';
+    case '负责人': return t.assignee || '-';
+    case '截止日期': return t.deadline || '-';
+    case '所属模块': return t.module || '-';
+    case '需求描述': return t.description || '';
+    default: return '';
+  }
+}
+
+// ---------- 开发状态（多维表格「开发状态」单选列真实选项） ----------
+
+// 状态列名：接口返回值 > 配置的字段映射 > 默认「开发状态」
+function statusFieldName() {
+  return state.statusField || state.config?.bitable?.field_mapping?.status || FIELD_MAPPING_DEFAULTS.status;
+}
+
+async function loadStatusOptions() {
+  try {
+    const { json } = await apiFetch('/api/bitable/status-options');
+    if (json.code === 0 && json.data) {
+      state.statusOptions = Array.isArray(json.data.options) ? json.data.options.filter(o => typeof o === 'string' && o.trim()) : [];
+      state.statusField = json.data.field || '';
+      return;
+    }
+    console.warn('获取开发状态选项失败:', json.msg);
+  } catch (err) {
+    console.warn('获取开发状态选项异常:', err);
+  }
+}
+
+// 任务当前状态的真实选项文字（取 Fields[状态列]，缺失时按内部状态兜底）
+function taskStatusText(task) {
+  if (!task) return '';
+  const raw = task.fields ? task.fields[statusFieldName()] : undefined;
+  const text = formatFieldValue(raw);
+  if (text && text !== '-') return text;
+  return mapStatusLabel(task.status);
+}
+
+// 选项文字 → 类别（与后端 ParseStatus 口径一致）：
+// todo 未开始 / doing 进行中 / done 已完成 / delayed 已延迟 / paused 暂缓 / cancelled 已取消 / na 不涉及
+function statusCategoryOf(text, fallbackStatus) {
+  const t = String(text || '').trim();
+  if (t) {
+    if (t.includes('不涉及')) return 'na';
+    if (t.includes('取消')) return 'cancelled';
+    if (t.includes('延迟') || t.includes('延期')) return 'delayed';
+    if (t.includes('暂缓') || t.includes('挂起') || t.includes('暂停')) return 'paused';
+    if (t.includes('完成')) return 'done';
+    if (t.includes('进行中') || /\d+\s*%/.test(t)) return 'doing';
+    if (t.includes('未开始') || t.includes('待')) return 'todo';
+  }
+  switch (fallbackStatus) {
+    case 'done': return 'done';
+    case 'in_progress':
+    case 'review': return 'doing';
+    case 'blocked': return 'paused';
+    default: return 'todo';
+  }
+}
+
+function taskStatusCategory(task) {
+  return statusCategoryOf(taskStatusText(task), task?.status);
+}
+
+const STATUS_CATEGORIES = ['todo', 'doing', 'done', 'delayed', 'paused', 'cancelled', 'na'];
+function statusCatClass(cat) {
+  return `sc-${STATUS_CATEGORIES.includes(cat) ? cat : 'todo'}`;
+}
+
+// 下拉选项：真实选项列表；当前值不在列表里时（如列表未加载）补在最前，保证显示正确
+function statusOptionsHTML(current) {
+  const opts = [...state.statusOptions];
+  if (current && !opts.includes(current)) opts.unshift(current);
+  return opts.map(o => `<option value="${escapeHTML(o)}"${o === current ? ' selected' : ''}>${escapeHTML(o)}</option>`).join('');
+}
+
+// 开发清单状态胶囊：显示真实选项文字，颜色按类别；胶囊上覆盖透明下拉用于切换
+function statusPillSelectHTML(task) {
+  const text = taskStatusText(task);
+  const cls = statusCatClass(taskStatusCategory(task));
+  const canEdit = state.statusOptions.length > 0;
+  return `
+    <span class="badge-status status-pill ${cls}${canEdit ? ' is-editable' : ''}" title="${canEdit ? '点击修改开发状态（回写多维表格）' : escapeHTML(text)}">
+      <i class="dot"></i><span class="status-pill-text">${escapeHTML(text)}</span>
+      ${canEdit ? `<svg class="status-pill-caret" width="10" height="10" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round"><polyline points="6 9 12 15 18 9"/></svg>
+      <select class="status-pill-select" data-status-task="${escapeHTML(task.id)}"${statusUpdating.has(task.id) ? ' disabled' : ''} aria-label="修改 ${escapeHTML(task.code || '')} 的开发状态">${statusOptionsHTML(text)}</select>` : ''}
+    </span>
+  `;
+}
+
+const statusUpdating = new Set(); // 正在提交状态的任务，避免重复提交
+
+// 修改开发状态（真实选项）：先回写多维表格，成功后才更新本地；失败回滚并提示
+async function changeTaskStatusOption(taskId, option, selectEl) {
+  const task = state.tasks.find(t => t.id === taskId);
+  const prev = task ? taskStatusText(task) : '';
+  const rollback = () => {
+    if (selectEl && prev) selectEl.value = prev;
+  };
+  if (!task || !option || option === prev) {
+    rollback();
+    return;
+  }
+  if (statusUpdating.has(taskId)) {
+    rollback();
+    return;
+  }
+  statusUpdating.add(taskId);
+  if (selectEl) selectEl.disabled = true;
+  try {
+    const { status, json } = await apiFetch(`/api/tasks/${encodeURIComponent(taskId)}/status`, {
+      method: 'PUT',
+      timeout: 30000,
+      body: JSON.stringify({ status_option: option, sync_to_bitable: true })
+    });
+    if (json.code === 0) {
+      applyUpdatedTask(taskId, json.data, option);
+      showToast(`开发状态已更新为「${option}」，并已回写多维表格`, 'success');
+      if (state.selectedConvId) await loadConversationMessages(state.selectedConvId);
+    } else if (handleNeedAuth(status, json, '修改开发状态')) {
+      rollback();
+    } else {
+      rollback();
+      const reason = json.msg || '未知错误';
+      showToast(status === 502 ? `状态未修改：${reason}` : `状态更新失败：${reason}`, 'error', 6000);
+    }
+  } catch (err) {
+    console.error('更新状态异常:', err);
+    rollback();
+    showToast('状态更新失败：' + err.message, 'error');
+  } finally {
+    statusUpdating.delete(taskId);
+    if (selectEl && selectEl.isConnected && selectEl !== el.chatStatusSelect) selectEl.disabled = false;
+    if (el.chatStatusSelect && state.selectedTaskId === taskId) {
+      el.chatStatusSelect.disabled = state.statusOptions.length === 0;
+    }
+  }
+}
+
+// 用服务端返回的任务替换本地缓存；返回体缺失时只改状态列文字
+function applyUpdatedTask(taskId, updated, option) {
+  const idx = state.tasks.findIndex(t => t.id === taskId);
+  if (idx < 0) return;
+  let next;
+  if (updated && typeof updated === 'object' && updated.id === taskId) {
+    next = { ...state.tasks[idx], ...updated };
+  } else {
+    next = { ...state.tasks[idx] };
+  }
+  next.fields = { ...(next.fields || {}) };
+  if (!updated || !updated.fields || updated.fields[statusFieldName()] === undefined) {
+    next.fields[statusFieldName()] = option;
+  }
+  state.tasks[idx] = next;
+  if (state.selectedTask && state.selectedTask.id === taskId) state.selectedTask = next;
+  if (state.selectedTaskId === taskId) {
+    syncChatTopTaskInfo(next);
+    renderTaskDetailSidebar();
+  }
+  renderTasksTable();
+}
+
+// 优先级 class：仅 P0-P3 生成，其余不加 class
+function priorityClass(p) {
+  return /^P[0-3]$/.test(String(p || '')) ? `priority-${p}` : '';
+}
+
+function taskProgress(task) {
+  const text = taskStatusText(task);
+  const m = String(text || '').match(/(\d{1,3})\s*%/);
+  if (m) return Math.max(0, Math.min(100, Number(m[1])));
+  if (taskStatusCategory(task) === 'done') return 100;
+  let progress = Number(task.progress);
+  if (task.progress === undefined || task.progress === null || Number.isNaN(progress)) {
+    if (task.status === 'done') progress = 100;
+    else if (task.status === 'review') progress = 80;
+    else if (task.status === 'in_progress') progress = 40;
+    else progress = 0;
+  }
+  return Math.max(0, Math.min(100, Math.round(progress)));
+}
+
+function formatFieldValue(v) {
+  if (v === null || v === undefined) return '-';
+  if (typeof v === 'number') {
+    // 飞书时间戳毫秒 (13位)
+    if (v > 1000000000000 && v < 3000000000000) {
+      const d = new Date(v);
+      const y = d.getFullYear();
+      const m = String(d.getMonth() + 1).padStart(2, '0');
+      const day = String(d.getDate()).padStart(2, '0');
+      return `${y}-${m}-${day}`;
+    }
+    return String(v);
+  }
+  if (typeof v === 'object') {
+    if (Array.isArray(v)) {
+      const items = v.map(item => {
+        if (!item) return '';
+        if (typeof item === 'object') {
+          if (item.text) return item.text;
+          if (item.name) return item.name;
+          if (Array.isArray(item.text_arr) && item.text_arr.length > 0) {
+            return item.text_arr.filter(s => s && s.trim() !== '').join(', ');
+          }
+          return '';
+        }
+        return String(item);
+      }).filter(s => s && s.trim() !== '');
+      return items.length > 0 ? items.join(', ') : '-';
+    }
+    if (v.text) return v.text;
+    if (v.name) return v.name;
+    if (Array.isArray(v.text_arr) && v.text_arr.length > 0) {
+      return v.text_arr.filter(s => s && s.trim() !== '').join(', ');
+    }
+    return '-';
+  }
+  const s = String(v).trim();
+  return s === '' ? '-' : s;
+}
+
+// 从开发清单进入某个开发项：左侧话题列表切到「当前项」，只显示绑定到该项的会话。
+// 默认筛选是「全部」，若不切换，中间会显示「当前开发项暂无会话」，左侧却仍是整份群话题。
+window.openTaskConversations = function(taskId) {
+  setConvFilter('current');
+  selectTask(taskId, { openLatestConv: true });
+  switchView('conversations');
+};
+
+// 按时间倒序排列（最新在上）。时间字段优先最后消息时间，其次更新时间，再回退创建时间。
+// 不再把 has_new 红点会话置顶，避免打乱时间序；红点仍由列表 UI 单独展示。
+function convActivityTime(c) {
+  if (!c) return 0;
+  return new Date(c.last_message_at || c.updated_at || c.created_at || 0).getTime() || 0;
+}
+
+function sortConvsDesc(list) {
+  return [...list].sort((a, b) => convActivityTime(b) - convActivityTime(a));
+}
+
+function hasTaskIdConv(c) {
+  return !!c.task_id && c.task_id !== 'general' && c.task_id !== 'none';
+}
+
+// 通用协同会话：既没有关联开发项 ID，也没有识别出开发编号（只带编号的群话题归该开发项，不算通用）
+function isGeneralConv(c) {
+  return !hasTaskIdConv(c) && !c.task_code;
+}
+
+// 按活动时间倒序（不考虑新消息标记），用于「切到某开发项后打开最新会话」
+function latestConvOf(list) {
+  return [...list].sort((a, b) => convActivityTime(b) - convActivityTime(a))[0] || null;
+}
+
+// 会话所属开发项：先按 task_id，找不到再按开发编号（同步来的群话题可能只识别出编号）
+function taskOfConv(conv) {
+  if (!conv || isGeneralConv(conv)) return null;
+  if (hasTaskIdConv(conv)) {
+    const byId = state.tasks.find(t => t.id === conv.task_id);
+    if (byId) return byId;
+  }
+  if (conv.task_code) {
+    return state.tasks.find(t => t.code && t.code === conv.task_code) || null;
+  }
+  return null;
+}
+
+function convsOfTask(task) {
+  if (!task) return sortConvsDesc((state.allConversations || []).filter(isGeneralConv));
+  return sortConvsDesc((state.allConversations || []).filter(c => c.task_id === task.id || (task.code && c.task_code === task.code)));
+}
+
+function currentConv() {
+  if (!state.selectedConvId) return null;
+  return (state.allConversations || []).find(c => c.id === state.selectedConvId)
+    || (state.conversations || []).find(c => c.id === state.selectedConvId)
+    || null;
+}
+
+function convIsBound(conv) {
+  return !!(conv && (hasTaskIdConv(conv) || String(conv.task_code || '').trim()));
+}
+
+function bindOptionHTML(placeholder, selectedId) {
+  const opts = [`<option value="">${escapeHTML(placeholder)}</option>`];
+  (state.tasks || []).forEach(t => {
+    const sel = selectedId && t.id === selectedId ? ' selected' : '';
+    opts.push(`<option value="${escapeHTML(t.id)}"${sel}>[${escapeHTML(t.code)}] ${escapeHTML(t.title)}</option>`);
+  });
+  if (selectedId && !(state.tasks || []).some(t => t.id === selectedId)) {
+    opts.push(`<option value="${escapeHTML(selectedId)}" selected>${escapeHTML(selectedId)}</option>`);
+  }
+  return opts.join('');
+}
+
+function setConvFilter(filter) {
+  state.convFilter = filter || 'all';
+  document.querySelectorAll('.conv-filter-tabs .conv-tab-btn').forEach(b => {
+    b.classList.toggle('active', (b.dataset.filter || 'all') === state.convFilter);
+  });
+}
+
+function refreshLocalConversationCounts() {
+  (state.tasks || []).forEach(t => {
+    t.conversation_count = convsOfTask(t).length;
+  });
+}
+
+function setTopicBindMenu(open) {
+  if (!el.topicBindMenu || !el.topicBindChip) return;
+  el.topicBindMenu.hidden = !open;
+  el.topicBindChip.setAttribute('aria-expanded', open ? 'true' : 'false');
+}
+
+// 话题标题旁的小胶囊：平时只显示编号或「未绑定」，点开才换绑 / 去掉绑定
+function renderTopicBinding() {
+  const bar = el.topicBindBar;
+  if (!bar) return;
+  const conv = currentConv();
+  if (!conv) {
+    bar.hidden = true;
+    state.openBindSig = '';
+    state.topicBindConvId = '';
+    setTopicBindMenu(false);
+    return;
+  }
+  if (state.topicBindConvId !== conv.id) {
+    state.topicBindConvId = conv.id;
+    setTopicBindMenu(false);
+  }
+  bar.hidden = false;
+  const bound = convIsBound(conv);
+  const task = taskOfConv(conv);
+  const full = task
+    ? `[${task.code}] ${task.title || ''}`.trim()
+    : (conv.task_code ? String(conv.task_code) : '');
+  const short = bound ? (task && task.code ? task.code : (conv.task_code || '已绑定')) : '未绑定';
+  if (el.topicBindCurrent) el.topicBindCurrent.textContent = short;
+  if (el.topicBindChip) {
+    el.topicBindChip.classList.toggle('is-bound', bound);
+    el.topicBindChip.title = bound ? `本话题绑定 ${full}。点击可更换或去掉` : '本话题未绑定开发项。点击可绑定';
+  }
+  if (el.btnUnbindTopic) el.btnUnbindTopic.hidden = !bound;
+  const selectedId = task ? task.id : (hasTaskIdConv(conv) ? conv.task_id : '');
+  const sig = [conv.id, conv.task_id || '', conv.task_code || '', selectedId, (state.tasks || []).length].join('|');
+  state.openBindSig = (conv.task_id || '') + '|' + (conv.task_code || '');
+  if (el.topicBindSelect && document.activeElement !== el.topicBindSelect && sig !== state.topicBindSig) {
+    state.topicBindSig = sig;
+    const placeholder = bound ? '更换开发项' : '选择开发项';
+    el.topicBindSelect.innerHTML = bindOptionHTML(placeholder, selectedId);
+    el.topicBindSelect.value = selectedId || '';
+  }
+}
+
+function rememberConversation(conv) {
+  if (!conv || !conv.id) return conv;
+  const list = state.allConversations || [];
+  const i = list.findIndex(c => c.id === conv.id);
+  const prev = i >= 0 ? list[i] : null;
+  const merged = {
+    ...(prev || {}),
+    ...conv,
+    has_new: conv.id === state.selectedConvId ? false : !!(prev ? prev.has_new : conv.has_new),
+  };
+  if (i >= 0) list[i] = merged;
+  else list.unshift(merged);
+  state.allConversations = list;
+  return merged;
+}
+
+// 绑定变化后，顶栏查看范围与话题归属对齐：去掉绑定就不再停在「当前项」里把话题藏起来
+function syncFocusToBinding(conv) {
+  const task = taskOfConv(conv);
+  if (task) {
+    state.selectedTaskId = task.id;
+    state.selectedTask = task;
+    if (state.convFilter === 'general') setConvFilter('current');
+  } else if (!convIsBound(conv)) {
+    state.selectedTaskId = '';
+    state.selectedTask = null;
+    if (state.convFilter === 'current') setConvFilter('all');
+  }
+  syncChatTopTaskInfo(state.selectedTask);
+}
+
+async function setTopicBinding(taskId) {
+  const conv = currentConv();
+  if (!conv || state.topicBindBusy) return;
+  const next = String(taskId || '').trim();
+  const task = taskOfConv(conv);
+  if (next === '') {
+    if (!convIsBound(conv)) return;
+  } else if (task && task.id === next && conv.task_id === next && (conv.task_code || '') === (task.code || '')) {
+    return;
+  }
+  state.topicBindBusy = true;
+  document.querySelectorAll('[data-action="unbind-topic"], [data-rebind-topic]').forEach(node => {
+    node.disabled = true;
+  });
+  try {
+    const { ok, json } = await apiFetch(`/api/conversations/${encodeURIComponent(conv.id)}/binding`, {
+      method: 'POST',
+      body: JSON.stringify({ task_id: next }),
+    });
+    if (!ok || json.code !== 0 || !json.data) {
+      showToast(json.msg || '更新绑定失败', 'error');
+      return;
+    }
+    const updated = rememberConversation(json.data);
+    if (document.activeElement && document.activeElement.matches && document.activeElement.matches('[data-rebind-topic]')) {
+      document.activeElement.blur();
+    }
+    state.topicBindSig = '';
+    syncFocusToBinding(updated);
+    refreshLocalConversationCounts();
+    filterAndRenderConversations();
+    renderTaskDetailSidebar();
+    const boundTask = taskOfConv(updated);
+    if (boundTask) {
+      showToast(`已绑定到 ${boundTask.code}`, 'success');
+    } else {
+      showToast('已去掉绑定。话题仍可发消息，不再计入该开发项。', 'success');
+    }
+  } catch (err) {
+    showToast(err.message || '更新绑定失败', 'error');
+  } finally {
+    state.topicBindBusy = false;
+    document.querySelectorAll('[data-action="unbind-topic"], [data-rebind-topic]').forEach(node => {
+      node.disabled = false;
+    });
+    setTopicBindMenu(false);
+    renderTopicBinding();
+    renderTaskDetailSidebar();
+  }
+}
+
+// 输入区可用性：无会话时禁用并提示先新建会话
+const CHAT_INPUT_PLACEHOLDER = el.chatInput ? el.chatInput.placeholder : '';
+function setChatInputEnabled(enabled, hint) {
+  if (!el.chatInput) return;
+  el.chatInput.disabled = !enabled;
+  el.chatInput.placeholder = enabled ? CHAT_INPUT_PLACEHOLDER : (hint || '请先新建会话');
+  if (el.btnSendMessage && !state.isProcessingQueue) {
+    el.btnSendMessage.disabled = !enabled;
+  }
+}
+
+// 清空当前会话并显示空态（当前开发项尚无会话）
+function showNoConversationState() {
+  state.selectedConvId = null;
+  state.messages = [];
+  state.msgRenderSig = '';
+  if (el.chatConvTitle) {
+    el.chatConvTitle.textContent = '暂无会话';
+    el.chatConvTitle.title = '';
+  }
+  renderEmptyConversation();
+  setChatInputEnabled(false, '当前开发项暂无会话，请先点击「新建会话」');
+  renderConversationsList();
+  renderTopicBinding();
+  renderTaskDetailSidebar();
+  if (window.ibpcMobile) window.ibpcMobile.showList();
+}
+
+// 选定任务：同步顶部/详情，并切换到该任务最新会话；无会话时显示空态
+function selectTask(taskId, opts = {}) {
+  const task = taskId ? state.tasks.find(t => t.id === taskId) : null;
+  if (taskId && !task) return;
+
+  state.selectedTaskId = task ? task.id : '';
+  state.selectedTask = task;
+  syncChatTopTaskInfo(task);
+  renderTaskDetailSidebar();
+  filterAndRenderConversations();
+
+  if (opts.openLatestConv !== false) {
+    const latest = latestConvOf(convsOfTask(task));
+    if (latest) {
+      if (latest.id !== state.selectedConvId) selectConversation(latest.id);
+      else if (window.ibpcMobile) window.ibpcMobile.showChat();
+    } else {
+      showNoConversationState();
+    }
+  }
+}
+
+// 同步顶部对话栏任务信息 (极简置顶 bar，避免重叠挤压)
+function syncChatTopTaskInfo(task) {
+  if (task) {
+    if (el.chatTaskCode) {
+      el.chatTaskCode.textContent = task.code || '-';
+      el.chatTaskCode.style.display = 'inline-flex';
+    }
+    if (el.chatTaskTitle) el.chatTaskTitle.textContent = task.title || '';
+    if (el.chatTaskModule) {
+      el.chatTaskModule.textContent = task.module || '通用模块';
+      el.chatTaskModule.style.display = 'inline-flex';
+    }
+    if (el.chatTaskAssignee) {
+      const rawAssignee = task.assignee || '未分配';
+      const assignees = rawAssignee.split(',').map(s => s.trim()).filter(Boolean);
+      if (assignees.length > 0) {
+        el.chatTaskAssignee.innerHTML = assignees.map(name => {
+          let avatarUrl = '';
+          if (Array.isArray(task.assignee_users)) {
+            const match = task.assignee_users.find(u => u.name === name || name.includes(u.name));
+            if (match && match.avatar_url) avatarUrl = match.avatar_url;
+          }
+          if (!avatarUrl) avatarUrl = getUserAvatar(name);
+          return `
+            <span class="chat-assignee-pill" title="${escapeHTML(name)}">
+              ${avatarImgHTML(avatarUrl, name, 'chat-assignee-avatar-img', 'chat-assignee-fallback')}
+              <span class="chat-assignee-name">${escapeHTML(name)}</span>
+            </span>
+          `;
+        }).join(' ');
+      } else {
+        el.chatTaskAssignee.textContent = '未分配';
+      }
+    }
+    const stText = taskStatusText(task);
+    const stCls = statusCatClass(taskStatusCategory(task));
+    if (el.chatTaskStatusBadge) {
+      el.chatTaskStatusBadge.textContent = stText;
+      el.chatTaskStatusBadge.className = `status-badge-sm ${stCls}`;
+    }
+    if (el.detailTaskStatusBadge) {
+      el.detailTaskStatusBadge.textContent = stText;
+      el.detailTaskStatusBadge.className = `status-badge-sm ${stCls}`;
+    }
+    if (el.chatStatusSelect) {
+      el.chatStatusSelect.innerHTML = statusOptionsHTML(stText);
+      el.chatStatusSelect.value = stText;
+      el.chatStatusSelect.disabled = state.statusOptions.length === 0 || statusUpdating.has(task.id);
+      el.chatStatusSelect.title = state.statusOptions.length === 0
+        ? '未能获取多维表格「开发状态」选项，暂不可修改'
+        : '修改开发状态并回写多维表格「开发清单」';
+    }
+  } else {
+    // 通用协同模式 (无关联开发项)
+    if (el.chatTaskCode) {
+      el.chatTaskCode.textContent = '通用协同';
+      el.chatTaskCode.style.display = 'inline-flex';
+    }
+    if (el.chatTaskModule) {
+      el.chatTaskModule.textContent = '自由问答';
+      el.chatTaskModule.style.display = 'inline-flex';
+    }
+    if (el.chatTaskAssignee) {
+      el.chatTaskAssignee.textContent = '全体研发团队';
+    }
+    if (el.chatTaskStatusBadge) {
+      el.chatTaskStatusBadge.textContent = '自由交流';
+      el.chatTaskStatusBadge.className = 'status-badge-sm st-in_progress';
+    }
+    if (el.detailTaskStatusBadge) {
+      el.detailTaskStatusBadge.textContent = '自由交流';
+      el.detailTaskStatusBadge.className = 'status-badge-sm st-in_progress';
+    }
+    if (el.chatStatusSelect) {
+      el.chatStatusSelect.innerHTML = '<option value="">—</option>';
+      el.chatStatusSelect.disabled = true;
+    }
+  }
+}
+
+function focusTaskOptionsHTML() {
+  return `
+    <option value="">通用协同 · 不关联开发项（自由问答）</option>
+    ${(state.tasks || []).map(t => `<option value="${escapeHTML(t.id)}">[${escapeHTML(t.code)}] ${escapeHTML(t.title)}</option>`).join('')}
+  `;
+}
+
+function focusTaskSelectHTML() {
+  return `
+    <div class="detail-bind-wrap">
+      <label class="detail-bind-label" for="detailFocusSelect">切换聚焦至开发项</label>
+      <select id="detailFocusSelect" class="detail-bind-select" data-bind-task="1" title="切换当前查看的开发项，不改变本话题的绑定">
+        ${focusTaskOptionsHTML()}
+      </select>
+    </div>`;
+}
+
+function syncFocusTaskSelect() {
+  const focus = document.getElementById('detailFocusSelect');
+  if (!focus || document.activeElement === focus) return;
+  focus.innerHTML = focusTaskOptionsHTML();
+  focus.value = state.selectedTaskId || '';
+}
+
+// 填充新建会话弹窗与右侧「切换聚焦」下拉（首项：不关联开发项）
+function populateConvTaskDropdown() {
+  syncFocusTaskSelect();
+  if (el.dispTaskSelect) {
+    el.dispTaskSelect.innerHTML = `
+      <option value="">不关联开发项（通用协同 / 自由问答）</option>
+      ${state.tasks.map(t => `<option value="${escapeHTML(t.id)}">[${escapeHTML(t.code)}] ${escapeHTML(t.title)}</option>`).join('')}
+    `;
+    el.dispTaskSelect.value = state.selectedTaskId || '';
+  }
+}
+
+// 加载全量群话题会话列表
+async function loadAllConversations() {
+  try {
+    const { json } = await apiFetch('/api/conversations');
+    if (json.code === 0 && Array.isArray(json.data)) {
+      state.allConversations = json.data.map(c => (c.id === state.selectedConvId ? { ...c, has_new: false } : c));
+      filterAndRenderConversations();
+      updateUnreadBadges();
+
+      // 已选会话被删除：清空
+      if (state.selectedConvId && !state.allConversations.some(c => c.id === state.selectedConvId)) {
+        showNoConversationState();
+      }
+
+      // 首次进入：自动选中最新会话（后端按最后发言时间倒序，取 [0]）
+      if (!state.initialConvChosen) {
+        state.initialConvChosen = true;
+        if (!state.selectedConvId) {
+          if (state.conversations.length > 0) {
+            // 按最后发言时间取最新的会话（不因新消息标记优先，避免一进来就清掉标记）
+            const latest = [...state.conversations].sort((a, b) =>
+              convActivityTime(b) - convActivityTime(a))[0];
+            selectConversation(latest.id);
+          } else {
+            showNoConversationState();
+          }
+        }
+      }
+    }
+  } catch (err) {
+    console.error('加载会话失败:', err);
+  }
+}
+
+// 根据当前 Filter Tab 与选定任务筛选会话
+function filterAndRenderConversations() {
+  const filter = state.convFilter || 'all';
+
+  if (filter === 'all') {
+    state.conversations = [...state.allConversations];
+  } else if (filter === 'current') {
+    if (state.selectedTaskId) {
+      state.conversations = state.allConversations.filter(c => 
+        c.task_id === state.selectedTaskId || (state.selectedTask && c.task_code === state.selectedTask.code)
+      );
+    } else {
+      state.conversations = [];
+    }
+  } else if (filter === 'general') {
+    state.conversations = state.allConversations.filter(isGeneralConv);
+  }
+
+  state.conversations = sortConvsDesc(state.conversations);
+
+  if (el.convListCountBadge) {
+    el.convListCountBadge.textContent = state.conversations.length;
+  }
+
+  renderConversationsList();
+  const open = currentConv();
+  const bindSig = open ? `${open.task_id || ''}|${open.task_code || ''}` : '';
+  if (bindSig !== state.openBindSig) renderTaskDetailSidebar();
+  renderTopicBinding();
+}
+
+// 渲染会话页面左侧列表 (严格对齐飞书原生群话题列表样式：头像/红点/新回复/回复数/附件/群聊标签)
+function renderConversationsList(force = false) {
+  // 轮询时列表无变化或用户正在选择列表文字，跳过重绘
+  const sig = JSON.stringify([
+    state.convFilter, state.selectedConvId, state.selectedTaskId, state.tasks.length,
+    Object.keys(state.userAvatars || {}).length, state.userAuth?.avatar_url || '',
+    state.conversations.map(c => [c.id, c.title, c.message_count, c.last_message_at, !!c.has_new, c.task_id || '', c.task_code || '']),
+  ]);
+  if (!force && sig === state.convListSig) return;
+  if (!force && hasSelectionIn(el.convThreadsList)) return;
+  state.convListSig = sig;
+
+  if (state.conversations.length === 0) {
+    let emptyTip = '暂无关联群话题';
+    if (state.convFilter === 'current') {
+      const code = state.selectedTask?.code || '当前开发项';
+      emptyTip = `【${code}】暂无关联群话题`;
+    } else if (state.convFilter === 'general') {
+      emptyTip = '暂无通用问答会话';
+    }
+    el.convThreadsList.innerHTML = `
+      <div class="empty-state-sm">
+        ${ICONS.inbox}
+        <div class="empty-title">${escapeHTML(emptyTip)}</div>
+        <div class="empty-desc">点击上方「新建会话」即可发起飞书协同讨论</div>
+      </div>
+    `;
+    return;
+  }
+
+  el.convThreadsList.innerHTML = state.conversations.map(c => {
+    const isActive = c.id === state.selectedConvId ? 'active' : '';
+    const timeStr = escapeHTML(formatTime(c.last_message_at || c.updated_at || c.created_at));
+    // 新消息标记：后端低频检查（只比对话题最新一条消息）得出；当前打开的会话不显示
+    const hasNew = !!c.has_new && c.id !== state.selectedConvId;
+
+    // 话题归属人判定逻辑 (优先顺序):
+    // 1. 如果绑定了开发任务 (c.task_id 或 c.task_code)，归属人即为该开发项的主责任人 (Assignee)
+    // 2. 如果话题对象本身下发了创建人/归属人信息 (c.creator_name, c.creator_avatar)，使用创建人
+    // 3. 如果当前处于选中会话且已载入消息，从首条用户消息发送人 (sender_name) 反推
+    // 4. 从全局团队人员头像字典 (state.userAvatars / getUserAvatar) 中反查
+    // 5. 兜底为当前登录开发者
+    let ownerName = '';
+    let ownerAvatar = '';
+
+    // 1. 任务责任人优先
+    if (c.task_id || c.task_code) {
+      const task = (state.tasks || []).find(t => (c.task_id && t.id === c.task_id) || (c.task_code && t.code === c.task_code));
+      if (task && task.assignee) {
+        const primary = task.assignee.split(/[,，]/)[0].trim();
+        if (primary) {
+          ownerName = primary;
+          if (Array.isArray(task.assignee_users) && task.assignee_users.length > 0) {
+            const u = task.assignee_users.find(u => u.name === primary || primary.includes(u.name)) || task.assignee_users[0];
+            if (u && u.avatar_url) ownerAvatar = u.avatar_url;
+          }
+        }
+      }
+    }
+
+    // 2. 话题创建人
+    if (!ownerName) {
+      ownerName = c.creator_name || c.sender_name || '';
+    }
+    if (!ownerAvatar) {
+      ownerAvatar = c.creator_avatar || c.sender_avatar || '';
+    }
+
+    // 3. 选中会话首条消息反推
+    if ((!ownerName || !ownerAvatar) && c.id === state.selectedConvId && Array.isArray(state.messages) && state.messages.length > 0) {
+      const firstUserMsg = state.messages.find(m => m.sender_type === 'user');
+      if (firstUserMsg) {
+        if (!ownerName) ownerName = firstUserMsg.sender_name;
+        if (!ownerAvatar) ownerAvatar = firstUserMsg.sender_avatar;
+      }
+    }
+
+    // 4. 全局人员字典反查头像
+    if (!ownerAvatar && ownerName) {
+      ownerAvatar = getUserAvatar(ownerName);
+    }
+
+    // 5. 兜底当前登录开发者
+    if (!ownerName) {
+      ownerName = getMyName() || '未知';
+    }
+    if (!ownerAvatar && ownerName === getMyName()) {
+      ownerAvatar = state.userAuth?.avatar_url || '';
+    }
+
+    const avatarHTML = avatarImgHTML(ownerAvatar, ownerName, 'thread-avatar-img', 'thread-avatar-fallback', 'div');
+
+    // 第一行红点 + 第二行「新消息」徽章（仅有新消息且非当前打开的会话）
+    const unreadDotHTML = hasNew ? `<span class="thread-unread-dot" title="有新消息"></span>` : '';
+    const newReplyBadgeHTML = hasNew ? `<span class="pill-new-reply">新消息</span>` : '';
+
+    // 消息数（真实字段）
+    const msgCount = Number(c.message_count) || 0;
+    const bindCode = convIsBound(c) ? (c.task_code || '') : '';
+    const bindPill = bindCode
+      ? `<span class="thread-bind-pill" title="绑定开发项 ${escapeHTML(bindCode)}">${escapeHTML(bindCode)}</span>`
+      : '';
+
+    // 附件数：仅后端提供真实字段时显示
+    const attachCount = Number(c.attachment_count);
+    const attachPillHTML = Number.isFinite(attachCount) && attachCount > 0
+      ? `<span class="thread-attach-pill">${ICONS.clip}${attachCount}</span>`
+      : '';
+
+    // 群聊标签：仅后端提供 group_name 时显示
+    const groupTagHTML = c.group_name
+      ? `<div class="thread-row-bottom"><span class="thread-group-pill">${escapeHTML(c.group_name)}</span></div>`
+      : '';
+
+    return `
+      <div class="thread-item ${isActive}${hasNew ? ' has-new' : ''}" data-id="${escapeHTML(c.id)}" data-conv-id="${escapeHTML(c.id)}">
+        <div class="thread-avatar-box">
+          ${avatarHTML}
+        </div>
+        <div class="thread-content">
+          <div class="thread-row-top">
+            <div class="thread-title-wrap">
+              ${unreadDotHTML}
+              <span class="thread-title" title="${escapeHTML(c.title)}">${escapeHTML(c.title)}</span>
+            </div>
+          </div>
+          <div class="thread-row-mid">
+            ${newReplyBadgeHTML}
+            <span class="thread-sender-name">${escapeHTML(ownerName)}</span>
+            ${bindPill}
+            <span class="thread-reply-pill">${msgCount} 条消息</span>
+            ${attachPillHTML}
+            <span class="thread-time">${timeStr}</span>
+          </div>
+          ${groupTagHTML}
+        </div>
+      </div>
+    `;
+  }).join('');
+}
+
+// 更新未读提醒状态（根据用户规范：左侧菜单栏不显示未读角标，全部在会话列表中以红点和「新回复」直观展示）
+function updateUnreadBadges() {
+  if (el.navConvBadge) {
+    el.navConvBadge.style.display = 'none';
+  }
+}
+
+// 选中某个会话 (支持自动同步顶部任务下拉与右侧详情面板)
+async function selectConversation(convId) {
+  if (!convId) return;
+  const switched = state.selectedConvId !== convId;
+  state.selectedConvId = convId;
+  if (switched) {
+    state.messages = [];
+    state.msgRenderSig = '';
+  }
+  setChatInputEnabled(true);
+  const conv = (state.allConversations || []).find(c => c.id === convId) || (state.conversations || []).find(c => c.id === convId);
+  // 打开即清除新消息标记（后端在 GET messages 时同步清除）
+  if (conv) conv.has_new = false;
+  (state.conversations || []).forEach(c => { if (c.id === convId) c.has_new = false; });
+
+  if (conv) {
+    if (el.chatConvTitle) {
+      el.chatConvTitle.textContent = conv.title;
+      el.chatConvTitle.title = conv.title || '';
+    }
+
+    // 自动将顶部任务切换器与右侧详情面板同步至会话关联的任务（按 task_id，退回按开发编号匹配）
+    const convTask = taskOfConv(conv);
+    if (convTask) {
+      state.selectedTaskId = convTask.id;
+      state.selectedTask = convTask;
+      syncChatTopTaskInfo(convTask);
+      renderTaskDetailSidebar();
+    } else if (hasTaskIdConv(conv)) {
+      // 关联的开发项不在当前清单里：保持原有行为，按会话的 task_id 显示
+      state.selectedTaskId = conv.task_id;
+      state.selectedTask = null;
+      syncChatTopTaskInfo(null);
+      renderTaskDetailSidebar();
+    } else {
+      // 通用协同会话
+      state.selectedTaskId = '';
+      state.selectedTask = null;
+      syncChatTopTaskInfo(null);
+      renderTaskDetailSidebar();
+    }
+  }
+
+  document.querySelectorAll('.thread-item').forEach(el => {
+    el.classList.toggle('active', el.dataset.id === convId);
+  });
+
+  await loadConversationMessages(convId, false);
+  renderConversationsList();
+  renderTopicBinding();
+  updateUnreadBadges();
+  if (window.ibpcMobile) window.ibpcMobile.showChat();
+}
+window.selectConversation = selectConversation;
+
+// 渲染会话页面列 4: 最右侧开发项详情信息面板
+function renderTaskDetailSidebar() {
+  if (!el.detailPanelBody) return;
+
+  const task = state.selectedTask;
+  if (!task) {
+    el.detailPanelBody.innerHTML = focusTaskSelectHTML() + `
+      <div class="detail-general-banner">
+        <span class="detail-general-icon">${ICONS.spark}</span>
+        <span class="detail-general-title">通用协同 / 自由问答</span>
+        <p class="detail-general-desc">
+          当前处于无任务绑定的通用协同模式。消息以你本人身份发送到飞书项目群话题，可自由探讨架构设计、Go 核心代码、Git 冲突解决及技术方案。
+        </p>
+      </div>
+    `;
+    syncFocusTaskSelect();
+    return;
+  }
+
+  // 进度计算
+  const progress = taskProgress(task);
+
+  // 责任人与飞书头像
+  const rawAssignee = task.assignee || '未分配';
+  const assignees = rawAssignee.split(',').map(s => s.trim()).filter(Boolean);
+  const assigneeHTML = assignees.length > 0 
+    ? assignees.map(name => {
+        let avatarUrl = '';
+        if (Array.isArray(task.assignee_users)) {
+          const match = task.assignee_users.find(u => u.name === name || name.includes(u.name));
+          if (match && match.avatar_url) avatarUrl = match.avatar_url;
+        }
+        if (!avatarUrl) avatarUrl = getUserAvatar(name);
+        return `
+          <div class="detail-person-item">
+            <span class="detail-person-role">责任人</span>
+            <div class="detail-person-value">
+              ${avatarImgHTML(avatarUrl, name, 'chat-assignee-avatar-img', 'chat-assignee-fallback')}
+              <span>${escapeHTML(name)}</span>
+            </div>
+          </div>
+        `;
+      }).join('')
+    : '<div class="detail-person-item"><span class="detail-person-role">责任人</span><span class="text-weak">未分配</span></div>';
+
+  // FS 文档链接
+  const fsDoc = getTaskFSDoc(task);
+  const fsDocHTML = (fsDoc.url && isSafeUrl(fsDoc.url))
+    ? `<a href="${escapeHTML(fsDoc.url)}" target="_blank" rel="noopener noreferrer" class="detail-fs-link" title="${escapeHTML(fsDoc.url)}">
+        ${ICONS.doc}
+        <span class="detail-fs-name">${escapeHTML(fsDoc.name || '打开 FS 规格文档')}</span>
+        ${ICONS.ext}
+       </a>`
+    : `<span class="text-weak">暂无 FS 文档链接</span>`;
+
+  // 开发机环境
+  const host = state.config?.developer?.server?.host || '未配置';
+  const branch = state.config?.developer?.git?.branch || '未配置';
+
+  // 本任务关联群话题快捷跳转列表
+  const taskConvs = convsOfTask(task);
+  const taskTopicsHTML = taskConvs.length > 0
+    ? taskConvs.map(c => `
+        <div class="detail-topic-pill ${c.id === state.selectedConvId ? 'active' : ''}" data-conv-id="${escapeHTML(c.id)}" title="${escapeHTML(c.title)}">
+          <span class="topic-title">${escapeHTML(c.title)}</span>
+          <span class="topic-count">${Number(c.message_count) || 0} 条</span>
+        </div>
+      `).join('')
+    : '<div class="text-weak">暂未发起该项的群话题</div>';
+
+  const descText = task.description || task.title || '暂无详细描述';
+  const prioCls = priorityClass(task.priority);
+
+  el.detailPanelBody.innerHTML = focusTaskSelectHTML() + `
+    <!-- 任务基础与编号 -->
+    <div class="detail-card">
+      <div class="detail-code-row">
+        <span class="code-pill">${escapeHTML(task.code)}</span>
+        <div class="detail-inline">
+          ${task.priority ? `<span class="priority-tag ${prioCls}">${escapeHTML(task.priority)}</span>` : ''}
+          <button class="detail-btn-copy" type="button" data-copy="task-code" data-copy-label="复制编号">复制编号</button>
+        </div>
+      </div>
+      <div class="detail-task-title">${escapeHTML(task.title)}</div>
+      <div class="detail-inline">
+        <span class="chat-module-tag">${escapeHTML(task.module || '通用模块')}</span>
+        <span class="badge-status ${statusCatClass(taskStatusCategory(task))}"><i class="dot"></i>${escapeHTML(taskStatusText(task))}</span>
+      </div>
+      <!-- 进度条 -->
+      <div class="detail-progress-wrap">
+        <div class="detail-progress-header">
+          <span>开发进度</span>
+          <b>${progress}%</b>
+        </div>
+        <div class="detail-progress-bar-bg">
+          <div class="detail-progress-bar-fill" style="width: ${progress}%;"></div>
+        </div>
+      </div>
+    </div>
+
+    <!-- 研发人员 -->
+    <div class="detail-card">
+      <div class="detail-card-title">项目协同人员</div>
+      <div class="detail-person-list">
+        ${assigneeHTML}
+      </div>
+    </div>
+
+    <!-- FS 规格文档与排期 -->
+    <div class="detail-card">
+      <div class="detail-card-title">功能规格文档 (FS)</div>
+      <div>${fsDocHTML}</div>
+      <div class="detail-kv">
+        <span class="detail-k">排期</span>
+        <span>${escapeHTML(task.start_date || '-')} ~ ${escapeHTML(task.deadline || '-')}</span>
+      </div>
+    </div>
+
+    <!-- 开发环境与凭据绑定 -->
+    <div class="detail-card">
+      <div class="detail-card-title">私密开发环境绑定</div>
+      <div class="detail-kv"><span class="detail-k">主机</span><span class="mono">${escapeHTML(host)}</span></div>
+      <div class="detail-kv"><span class="detail-k">分支</span><span class="mono">${escapeHTML(branch)}</span></div>
+    </div>
+
+    <!-- 需求详细描述 -->
+    <div class="detail-card">
+      <div class="detail-card-title">
+        <span>需求与业务说明</span>
+        <button class="detail-btn-copy" type="button" data-copy="task-desc" data-copy-label="复制需求">复制需求</button>
+      </div>
+      <div class="detail-desc-box">${escapeHTML(descText)}</div>
+    </div>
+
+    <!-- 本任务群话题列表 -->
+    <div class="detail-card">
+      <div class="detail-card-title">
+        <span>关联群话题 (${taskConvs.length})</span>
+        <button class="detail-btn-copy" type="button" data-action="open-dispatch">+ 新建会话</button>
+      </div>
+      <div class="detail-topics-list">
+        ${taskTopicsHTML}
+      </div>
+    </div>
+  `;
+  syncFocusTaskSelect();
+}
+
+// 当前元素内是否有用户选中的文字（有选区时跳过轮询重绘，避免打断复制）
+function hasSelectionIn(container) {
+  if (!container) return false;
+  const sel = window.getSelection ? window.getSelection() : null;
+  if (!sel || sel.isCollapsed || sel.rangeCount === 0) return false;
+  const node = sel.getRangeAt(0).commonAncestorContainer;
+  return container.contains(node);
+}
+
+function messagesSignature(convId, msgs) {
+  const last = msgs.length ? msgs[msgs.length - 1] : null;
+  const queue = state.sendQueue.filter(q => q.convId === convId).map(q => q.id + ':' + q.status).join(',');
+  return JSON.stringify([convId, msgs.length, last ? last.id : '', last ? last.content : '', queue]);
+}
+
+// 消息区异常：清空并提示
+function renderMessageLoadError(text) {
+  state.messages = [];
+  state.msgRenderSig = '';
+  el.messageStream.innerHTML = `
+    <div class="chat-empty">
+      ${ICONS.inbox}
+      <h3 class="empty-title">消息加载失败</h3>
+      <p class="empty-desc">${escapeHTML(text)}</p>
+    </div>
+  `;
+}
+
+// 加载会话消息 (集成未读清除、无变化跳过重绘与智能滚动保护)
+async function loadConversationMessages(convId, isPolling = false) {
+  if (!convId) return;
+  let resp;
+  try {
+    resp = await apiFetch(`/api/conversations/${encodeURIComponent(convId)}/messages`);
+  } catch (err) {
+    console.error('获取消息失败:', err);
+    if (!isPolling && state.selectedConvId === convId) renderMessageLoadError(err.message);
+    return;
+  }
+  // 请求返回前用户已切换到其他会话：丢弃
+  if (state.selectedConvId !== convId) return;
+
+  const { ok, status, json } = resp;
+  if (!ok || json.code !== 0 || !Array.isArray(json.data)) {
+    const reason = status === 404 ? '该会话不存在或已被删除，请选择其他会话' : (json.msg || '消息数据格式异常');
+    renderMessageLoadError(reason);
+    if (status === 404) setChatInputEnabled(false, '该会话不存在，请选择或新建会话');
+    return;
+  }
+
+  const msgs = json.data;
+  const sig = messagesSignature(convId, msgs);
+
+  if (isPolling && sig === state.msgRenderSig) {
+    updateUnreadBadges();
+    return;
+  }
+  // 用户正在选择消息文字时跳过本次重绘，下次轮询再刷新
+  if (isPolling && hasSelectionIn(el.messageStream)) return;
+
+  // 智能滚动：如果用户正在向上翻看历史，不强制打断滚动到底部
+  let isNearBottom = true;
+  if (el.messageStream) {
+    isNearBottom = (el.messageStream.scrollHeight - el.messageStream.scrollTop - el.messageStream.clientHeight) < 100;
+  }
+
+  state.messages = msgs;
+  renderMessages();
+
+  if (!isPolling || isNearBottom) {
+    el.messageStream.scrollTop = el.messageStream.scrollHeight;
+    // 代码块/图片排版完成后再补一次，避免最后一条消息被输入区遮住半截
+    requestAnimationFrame(() => { el.messageStream.scrollTop = el.messageStream.scrollHeight; });
+  }
+
+  updateUnreadBadges();
+}
+
+// 防御性清洗机器人内部会话与调试链路元数据（如：会话 d311fc5d-1a47-438a-b95c-58d3b55a61b2）
+function sanitizeMessageContent(content) {
+  if (!content) return '';
+  return content.split('\n')
+    .filter(line => !/^\s*(?:会话|session|session_id|uuid)[:\s]+[a-f0-9\-]{8,}\s*$/i.test(line.trim()))
+    .join('\n')
+    .trim();
+}
+
+// 格式化消息内容 (友好阅读器：解析结构化协同卡片、支持代码高亮与复制、系统胶囊)
+function formatMessageContent(rawContent, senderType) {
+  if (!rawContent) return '';
+  const content = sanitizeMessageContent(rawContent);
+  if (!content) return '';
+
+  // 1. 结构化任务协同卡片识别
+  if (content.includes('【开发任务协同】') || (content.includes('【') && content.includes('】') && content.includes('开发编号:'))) {
+    return parseStructuredDispatchCard(content);
+  }
+
+  // 2. 系统事件消息
+  if (senderType === 'system') {
+    // 先整体转义，再把 **x** 转为加粗（仅作用于已转义文本，安全）
+    const sysHtml = escapeHTML(content).replace(/\*\*([^*]+)\*\*/g, '<b>$1</b>');
+    return `<div class="msg-system-pill">${sysHtml}</div>`;
+  }
+
+  // 3. 其余消息（本人、其他成员、呆呆鸟）一律按 Markdown 安全渲染
+  return renderMarkdown(content);
+}
+
+// 消息摘要（用于引用回复）：去掉 Markdown 标记，图片/文件显示为占位文字，截断到 maxLen 个字符
+function messageSummary(content, maxLen = 80) {
+  let t = sanitizeMessageContent(String(content || ''));
+  t = t.replace(/```[\s\S]*?```/g, '[代码]')
+    .replace(/!\[[^\]]*\]\([^)]*\)/g, '[图片]')
+    .replace(/\[([^\]]*)\]\([^)]*\)/g, '$1')
+    .replace(/^\s{0,3}(#{1,6}|>|[-*+]|\d+[.)])\s+/gm, '')
+    .replace(/(\*{1,3}|__|~~|`)/g, '')
+    .replace(/\s+/g, ' ')
+    .trim();
+  const chars = Array.from(t);
+  return chars.length > maxLen ? chars.slice(0, maxLen).join('') + '…' : t;
+}
+
+// 引用回复：在消息上方显示被回复消息的摘要（本地找不到时显示「回复了一条消息」）
+function replyQuoteHTML(m) {
+  if (!m || !m.reply_to) return '';
+  const target = state.messages.find(x => x && x.feishu_msg_id === m.reply_to);
+  if (!target) {
+    return '<div class="msg-quote"><span class="msg-quote-text">回复了一条消息</span></div>';
+  }
+  const name = target.sender_name || (target.sender_type === 'bot' ? '呆呆鸟' : '成员');
+  return `<div class="msg-quote"><span class="msg-quote-name">${escapeHTML(name)}</span><span class="msg-quote-text">${escapeHTML(messageSummary(target.content) || '[消息]')}</span></div>`;
+}
+
+// Markdown 组件未加载时，在消息区顶部显示的提示条
+function markedMissingBannerHTML() {
+  if (markedReady) return '';
+  return '<div class="md-missing-banner" role="alert">Markdown 渲染组件加载失败（/vendor/marked.min.js），消息以纯文本显示</div>';
+}
+
+// 解析并格式化结构化任务协同卡片
+function parseStructuredDispatchCard(content) {
+  const lines = content.split('\n');
+  let title = '开发任务协同';
+  const kvPairs = [];
+  const extraLines = [];
+
+  for (let i = 0; i < lines.length; i++) {
+    const rawLine = lines[i];
+    const line = rawLine.trim();
+    if (!line) continue;
+
+    const titleMatch = line.match(/^【(.*?)】$/);
+    if (titleMatch && i === 0) {
+      title = titleMatch[1];
+      continue;
+    }
+
+    const kvMatch = line.match(/^([^:：]{2,10})[:：]\s*(.*)$/);
+    if (kvMatch && (
+      kvMatch[1].includes('编号') || 
+      kvMatch[1].includes('名称') || 
+      kvMatch[1].includes('描述') || 
+      kvMatch[1].includes('模块') || 
+      kvMatch[1].includes('负责人') || 
+      kvMatch[1].includes('状态') || 
+      kvMatch[1].includes('优先级') || 
+      kvMatch[1].includes('日期') ||
+      kvMatch[1].includes('文档') ||
+      kvMatch[1].includes('交接') ||
+      kvMatch[1].includes('会话') ||
+      kvMatch[1].includes('FS')
+    )) {
+      kvPairs.push({ key: kvMatch[1].trim(), val: kvMatch[2].trim() });
+    } else {
+      extraLines.push(rawLine);
+    }
+  }
+
+  const rowsHtml = kvPairs.map(p => {
+    let valHtml = escapeHTML(p.val);
+    if (/^https?:\/\/\S+$/i.test(p.val)) {
+      valHtml = `<a href="${escapeHTML(p.val)}" target="_blank" rel="noopener noreferrer" class="dispatch-link">点击打开文档</a>`;
+    }
+    return `
+      <div class="dispatch-kv-row">
+        <span class="dispatch-k">${escapeHTML(p.key)}:</span>
+        <span class="dispatch-v">${valHtml}</span>
+      </div>
+    `;
+  }).join('');
+
+  const extraText = extraLines.join('\n').trim();
+  const extraHtml = extraText ? `<div class="dispatch-extra">${renderMarkdown(extraText)}</div>` : '';
+
+  return `
+    <div class="structured-dispatch-card">
+      <div class="dispatch-card-title">
+        ${ICONS.doc}
+        <span>${escapeHTML(title)}</span>
+      </div>
+      <div class="dispatch-card-table">
+        ${rowsHtml}
+      </div>
+    </div>
+    ${extraHtml}
+  `;
+}
+
+// 渲染对话流 (类似网页呆呆鸟：支持代码高亮与复制、悬浮复制、排队态展示；所有内容直接展开，不折叠)
+function renderMessages() {
+  const convId = state.selectedConvId;
+  // 发送队列只展示当前会话的气泡
+  const queue = state.sendQueue.filter(q => q.convId === convId);
+  state.msgRenderSig = messagesSignature(convId, state.messages);
+
+  if (state.messages.length === 0 && queue.length === 0) {
+    el.messageStream.innerHTML = `
+      <div class="chat-empty">
+        <p class="empty-desc">会话已连接。在下方输入消息，将以你本人身份发送到飞书群话题。</p>
+      </div>
+    `;
+    return;
+  }
+
+  // 本批次重建代码片段缓存
+  codeSnippets = {};
+
+  const myName = getMyName();
+  let html = state.messages.map((m, idx) => {
+    const timeStr = escapeHTML(formatTime(m.created_at));
+    if (m.sender_type === 'system') {
+      return `
+        <div class="msg-row msg-system">
+          <div class="msg-bubble">
+            ${formatMessageContent(m.content, 'system')}
+          </div>
+        </div>
+      `;
+    }
+
+    if (m.sender_type === 'user') {
+      const senderName = m.sender_name || '我';
+      const avatarUrl = m.sender_avatar || getUserAvatar(senderName) || (senderName === myName ? (state.userAuth?.avatar_url || '') : '');
+      return `
+        <div class="msg-row msg-user">
+          ${avatarImgHTML(avatarUrl, senderName, 'msg-avatar-img', 'msg-avatar avatar-user', 'div')}
+          <div class="msg-body">
+            <div class="msg-meta">
+              <span>${escapeHTML(senderName)}</span>
+              <span>${timeStr}</span>
+            </div>
+            <div class="msg-bubble">
+              <div class="msg-bubble-toolbar">
+                <button class="btn-bubble-copy" type="button" data-copy="msg" data-msg-idx="${idx}" title="复制完整消息">
+                  ${ICONS.copy}<span>复制</span>
+                </button>
+              </div>
+              ${replyQuoteHTML(m)}
+              ${formatMessageContent(m.content, 'user')}
+            </div>
+          </div>
+        </div>
+      `;
+    }
+
+    // 呆呆鸟回复消息（思考过程若有，直接展开显示，不折叠）
+    let thinkingHTML = '';
+    if (m.thinking) {
+      thinkingHTML = `
+        <div class="thinking-box">
+          <div class="thinking-title">呆呆鸟思考过程</div>
+          <div class="thinking-content">${escapeHTML(m.thinking)}</div>
+        </div>
+      `;
+    }
+
+    const botName = m.sender_name || '呆呆鸟';
+    const botAvatar = m.sender_avatar || getUserAvatar('呆呆鸟');
+
+    return `
+      <div class="msg-row msg-bot">
+        ${avatarImgHTML(botAvatar, botName, 'msg-avatar-img', 'msg-avatar avatar-bot', 'div', '呆')}
+        <div class="msg-body">
+          <div class="msg-meta">
+            <span>${escapeHTML(botName)}</span>
+            <span>${timeStr}</span>
+          </div>
+          <div class="msg-bubble">
+            <div class="msg-bubble-toolbar">
+              <button class="btn-bubble-copy" type="button" data-copy="msg" data-msg-idx="${idx}" title="复制完整消息">
+                ${ICONS.copy}<span>复制</span>
+              </button>
+            </div>
+            ${replyQuoteHTML(m)}
+            ${thinkingHTML}
+            ${formatMessageContent(m.content, 'bot')}
+          </div>
+        </div>
+      </div>
+    `;
+  }).join('');
+
+  // 渲染当前会话排队中的消息
+  if (queue.length > 0) {
+    const myAvatar = state.userAuth?.avatar_url || '';
+    const queueHTML = queue.map((q, idx) => {
+      const statusText = q.status === 'sending' ? '正在发送至飞书群...' : `排队中（第 ${idx + 1} 位）`;
+      const senderName = q.senderName || '我';
+      return `
+        <div class="msg-row msg-user is-queued">
+          ${avatarImgHTML(myAvatar, senderName, 'msg-avatar-img', 'msg-avatar avatar-user', 'div')}
+          <div class="msg-body">
+            <div class="msg-meta">
+              <span>${escapeHTML(senderName)}</span>
+              <span>刚刚</span>
+            </div>
+            <div class="msg-bubble">
+              ${formatMessageContent(q.content, 'user')}
+              <div class="msg-queue-badge">${statusText}</div>
+            </div>
+          </div>
+        </div>
+      `;
+    }).join('');
+
+    html += queueHTML;
+
+    // 呆呆鸟正在接收排队卡片
+    html += `
+      <div class="queue-status-card" id="chatQueueStatusCard">
+        <div class="queue-spinner"></div>
+        <div class="queue-text">
+          <span class="queue-title">正在按顺序以你本人身份发送到飞书群话题...</span>
+          <span class="queue-sub">当前等待队列：${queue.length} 条消息待发送</span>
+        </div>
+      </div>
+    `;
+  }
+
+  el.messageStream.innerHTML = markedMissingBannerHTML() + html;
+}
+
+function renderEmptyConversation() {
+  const hasTask = !!state.selectedTask;
+  el.messageStream.innerHTML = `
+    <div class="chat-empty">
+      ${ICONS.chat}
+      <h3 class="empty-title">${hasTask ? '当前开发项暂无会话' : '暂无会话'}</h3>
+      <p class="empty-desc">点击「新建会话」，将任务编号与需求发至飞书群话题，开启智能协同。</p>
+      <button class="btn btn-primary" type="button" data-action="open-dispatch">
+        <span>新建会话</span>
+      </button>
+    </div>
+  `;
+}
+
+// 发送消息与排队机制
+async function sendMessage() {
+  const content = el.chatInput.value.trim();
+  if (!content) return;
+
+  if (!state.selectedConvId) {
+    showToast('当前开发项暂无会话，请先点击「新建会话」', 'info');
+    return;
+  }
+
+  el.chatInput.value = '';
+  el.chatInput.focus();
+
+  // 加入发送排队队列
+  const queueItem = {
+    id: 'queue_' + Date.now() + '_' + Math.random().toString(36).substr(2, 4),
+    convId: state.selectedConvId,
+    content: content,
+    senderName: getMyName() || '我',
+    createdAt: new Date().toISOString(),
+    status: 'queued'
+  };
+
+  state.sendQueue.push(queueItem);
+  renderMessages();
+  el.messageStream.scrollTop = el.messageStream.scrollHeight;
+
+  // 触发队列异步顺序消费
+  processSendQueue();
+}
+
+// 发送失败：内容回填输入框（输入框为空且仍在该会话时）
+function restoreFailedContent(item) {
+  if (state.selectedConvId === item.convId && el.chatInput && !el.chatInput.value.trim()) {
+    el.chatInput.value = item.content;
+  }
+}
+
+function friendlySendError(msg) {
+  let errorMsg = msg || '未知错误';
+  if (errorMsg.includes('99992354') || errorMsg.includes('not exist')) {
+    errorMsg = '该会话对应的飞书群话题在飞书中不存在或已被删除。';
+  } else if (errorMsg.includes('99991677') || errorMsg.includes('token expired')) {
+    errorMsg = '飞书个人授权已失效，请在「个人配置 → 飞书个人授权」重新授权。';
+  }
+  return errorMsg;
+}
+
+async function processSendQueue() {
+  if (state.isProcessingQueue) return;
+  state.isProcessingQueue = true;
+
+  while (state.sendQueue.length > 0) {
+    const current = state.sendQueue[0];
+    current.status = 'sending';
+    if (state.selectedConvId === current.convId) renderMessages();
+
+    if (el.btnSendMessage) {
+      el.btnSendMessage.disabled = true;
+      el.btnSendMessage.innerHTML = `${SPINNER}<span>处理中 (${state.sendQueue.length})</span>`;
+    }
+
+    try {
+      const { status, json } = await apiFetch(`/api/conversations/${encodeURIComponent(current.convId)}/messages`, {
+        method: 'POST',
+        timeout: 60000,
+        body: JSON.stringify({ content: current.content })
+      });
+      state.sendQueue.shift(); // 无论成败均出队
+      if (json.code === 0) {
+        if (state.selectedConvId === current.convId) {
+          await loadConversationMessages(current.convId);
+        }
+      } else if (handleNeedAuth(status, json, '发送消息')) {
+        // 未授权 / 授权失效：后续排队消息同样会失败，一并退回
+        const rest = state.sendQueue.filter(q => q.convId === current.convId);
+        state.sendQueue = state.sendQueue.filter(q => q.convId !== current.convId);
+        restoreFailedContent({ ...current, content: [current.content, ...rest.map(q => q.content)].join('\n\n') });
+        if (state.selectedConvId === current.convId) renderMessages();
+      } else {
+        showToast('发送失败: ' + friendlySendError(json.msg), 'error');
+        restoreFailedContent(current);
+        if (state.selectedConvId === current.convId) renderMessages();
+      }
+    } catch (err) {
+      console.error('发送消息异常:', err);
+      state.sendQueue.shift();
+      showToast('发送失败: ' + err.message, 'error');
+      restoreFailedContent(current);
+      if (state.selectedConvId === current.convId) renderMessages();
+    }
+  }
+
+  if (el.btnSendMessage) {
+    el.btnSendMessage.disabled = !!(el.chatInput && el.chatInput.disabled);
+    el.btnSendMessage.innerHTML = `<span>发送</span><span class="send-icon">${ICONS.send}</span>`;
+  }
+  state.isProcessingQueue = false;
+  if (state.selectedConvId) renderMessages();
+}
+
+// 每 5 秒只刷新当前打开的会话（切走的会话不再刷新内容；页面隐藏时暂停）
+let msgPollBusy = false;
+async function pollActiveConversation() {
+  if (msgPollBusy || document.hidden) return;
+  if (state.currentView !== 'conversations' || !state.selectedConvId) return;
+  msgPollBusy = true;
+  try {
+    await loadConversationMessages(state.selectedConvId, true);
+  } finally {
+    msgPollBusy = false;
+  }
+}
+
+// 每 30 秒拉一次会话列表（只含新消息标记等元数据，不拉任何会话内容）
+let convListPollBusy = false;
+async function pollConversationList() {
+  if (convListPollBusy || document.hidden) return;
+  convListPollBusy = true;
+  try {
+    const { json } = await apiFetch('/api/conversations');
+    if (json.code === 0 && Array.isArray(json.data)) {
+      // 当前打开的会话以本地「已读」为准，避免列表返回早于清除标记时闪红点
+      state.allConversations = json.data.map(c => (c.id === state.selectedConvId ? { ...c, has_new: false } : c));
+      filterAndRenderConversations();
+      updateUnreadBadges();
+    }
+  } catch (e) {
+    // 容错忽略轮询波动
+  } finally {
+    convListPollBusy = false;
+  }
+}
+
+function updateDispTitleCounter() {
+  if (!el.dispConvTitle || !el.dispTitleCounter) return;
+  const len = Array.from(el.dispConvTitle.value).length;
+  el.dispTitleCounter.textContent = `${len}/20 字`;
+  el.dispTitleCounter.classList.toggle('is-over', len > 20);
+}
+
+// 从任务中智能提取 FS 功能文档链接
+function getTaskFSDoc(task) {
+  if (!task) return { url: '', name: '' };
+  if (task.fs_doc_url) {
+    return { url: task.fs_doc_url, name: task.fs_doc_name || 'FS功能规格文档' };
+  }
+  if (task.fields) {
+    for (const [k, v] of Object.entries(task.fields)) {
+      if (k.includes('FS') || k.includes('方案') || k.includes('文档') || k.includes('规格') || k.includes('说明书')) {
+        const found = extractDocURLFromValue(v);
+        if (found.url) return found;
+      }
+    }
+    if (task.fields['备注']) {
+      const found = extractDocURLFromValue(task.fields['备注']);
+      if (found.url) return found;
+    }
+  }
+  return { url: '', name: '' };
+}
+
+function extractDocURLFromValue(v) {
+  if (!v) return { url: '', name: '' };
+  if (typeof v === 'string') {
+    const m = v.match(/https?:\/\/[^\s"'<>]+/);
+    if (m) return { url: m[0], name: 'FS功能规格文档' };
+  } else if (typeof v === 'object') {
+    if (v.link && typeof v.link === 'string') return { url: v.link, name: v.text || 'FS功能规格文档' };
+    if (v.url && typeof v.url === 'string') return { url: v.url, name: v.name || v.title || 'FS功能规格文档' };
+    if (Array.isArray(v)) {
+      for (const item of v) {
+        const res = extractDocURLFromValue(item);
+        if (res.url) return res;
+      }
+    }
+  }
+  return { url: '', name: '' };
+}
+
+// 打开“发起群话题/新建会话”弹窗 (允许自由选择不绑定开发项)
+function openDispatchModal() {
+  populateConvTaskDropdown();
+
+  // 默认选中当前选中的开发项；若当前为通用协同模式，则默认不关联开发项
+  const defaultTaskId = state.selectedTaskId || '';
+  if (el.dispTaskSelect) {
+    el.dispTaskSelect.value = defaultTaskId;
+  }
+
+  updateModalPromptForTask(defaultTaskId);
+
+  renderDevDocStatus();
+  loadDevDoc();
+  el.dispatchModal.style.display = 'flex';
+  // 打开时聚焦主题输入框
+  setTimeout(() => {
+    el.dispConvTitle.focus();
+    el.dispConvTitle.select();
+  }, 0);
+}
+
+// 动态根据弹窗选中的开发项切换标题前缀与首条指令模板
+function updateModalPromptForTask(taskId) {
+  if (!taskId) {
+    // 💡 不关联开发项（通用协同 / 自由问答）
+    if (el.dispTaskCode) el.dispTaskCode.value = '';
+    if (el.dispBindHint) el.dispBindHint.textContent = '未选择开发项，新建后不绑定。之后可以在会话里再绑定。';
+    el.dispConvTitle.value = '通用研发协同问答';
+    updateDispTitleCounter();
+
+    if (el.dispPromptLabel) {
+      el.dispPromptLabel.textContent = '通用协同指令 / 提问内容（自由问答模式）';
+    }
+    el.dispPrompt.value = `【通用协同】\n\n请协助解答以下技术问题或方案设计：\n`;
+    return;
+  }
+
+  const task = state.tasks.find(t => t.id === taskId);
+  if (!task) return;
+
+  if (el.dispTaskCode) el.dispTaskCode.value = task.code;
+  if (el.dispBindHint) el.dispBindHint.textContent = `新建后默认绑定到 ${task.code}，之后可以在会话里去掉或改绑。`;
+
+  // 检测当前开发任务已有的会话数量，多个时默认带上序号（比如已有1个则新会话自动加上 -2，依次递增）
+  const taskConvs = convsOfTask(task); // 按最后发言时间倒序
+  const existingCount = Math.max(taskConvs.length, task.conversation_count || 0);
+
+  let baseTitle = `${task.code} 方案协同`;
+  if (task.title) {
+    baseTitle = `${task.code} ${task.title}`.trim();
+  }
+
+  let defaultTitle = baseTitle;
+  let nextSeq = 1;
+  // 当已有会话或发起多个会话时，默认带上递增序号（字符数扩展至 20 个字）
+  if (existingCount >= 1) {
+    let maxSeq = existingCount;
+    taskConvs.forEach(c => {
+      const m = (c.title || '').match(/[-_\s#](\d+)$/);
+      if (m) {
+        const num = parseInt(m[1], 10);
+        if (num > maxSeq) maxSeq = num;
+      }
+    });
+    nextSeq = maxSeq + 1;
+    const suffix = `-${nextSeq}`;
+    const maxBaseLen = 20 - Array.from(suffix).length;
+    const truncatedBase = Array.from(baseTitle).length <= maxBaseLen 
+      ? baseTitle 
+      : Array.from(baseTitle).slice(0, maxBaseLen).join('');
+    defaultTitle = `${truncatedBase}${suffix}`;
+  } else {
+    defaultTitle = Array.from(baseTitle).length <= 20 
+      ? baseTitle 
+      : Array.from(baseTitle).slice(0, 20).join('');
+  }
+
+  el.dispConvTitle.value = defaultTitle;
+  updateDispTitleCounter();
+
+  // 根据是否首次发起协同，自适应切换提示词模板与交接上下文
+  const fsDoc = getTaskFSDoc(task);
+  const isFirstRound = (existingCount === 0);
+
+  if (isFirstRound) {
+    if (el.dispPromptLabel) {
+      el.dispPromptLabel.textContent = '首次协同指令 / 提问内容（含FS功能文档）：';
+    }
+    const fsDocLine = fsDoc.url 
+      ? `FS功能文档: ${fsDoc.url}` 
+      : 'FS功能文档: [待在开发清单维护FS文档链接]';
+
+    el.dispPrompt.value = `【开发任务协同】\n开发编号: ${task.code}\n任务名称: ${task.title}\n${fsDocLine}\n需求描述: ${task.description || task.title}\n\n请先仔细研读上述FS功能文档与业务需求，梳理核心实现方案、表结构变更及接口逻辑！`;
+  } else {
+    if (el.dispPromptLabel) {
+      el.dispPromptLabel.textContent = `第 ${nextSeq} 轮协同指令 / 提问内容（已关联前期交接）：`;
+    }
+    // 寻找上一轮会话信息和交接文档
+    const lastConv = taskConvs.length > 0 ? taskConvs[0] : null;
+    const prevConvTitle = lastConv?.title || `${task.code} 阶段协同`;
+    const prevDocUrl = lastConv?.doc_url || task.handover_doc_url || '';
+    const handoverDocLine = prevDocUrl 
+      ? `交接文档: ${prevDocUrl}` 
+      : `交接文档: [请在此粘贴前期交接云文档链接，或补充阶段成果说明]`;
+    const fsDocLine = fsDoc.url ? `\nFS功能文档: ${fsDoc.url}` : '';
+
+    el.dispPrompt.value = `【阶段协同与交接推进 - 第 ${nextSeq} 轮】\n开发编号: ${task.code}\n任务名称: ${task.title}\n前期会话: ${prevConvTitle}\n${handoverDocLine}${fsDocLine}\n\n本轮为增量阶段协同，请结合【前期交接文档】与上一轮产出成果，重点针对 [此处补充具体开发/联调/待办事项] 推进后续开发与实现！`;
+  }
+}
+
+function closeDispatchModal() {
+  el.dispatchModal.style.display = 'none';
+}
+
+async function handleConfirmDispatch() {
+  const targetTaskId = el.dispTaskSelect ? el.dispTaskSelect.value : state.selectedTaskId;
+  const convTitle = el.dispConvTitle.value.trim();
+  const prompt = el.dispPrompt.value.trim();
+
+  if (!convTitle) {
+    showToast('请输入会话主题', 'info');
+    return;
+  }
+  if (Array.from(convTitle).length > 20) {
+    showToast('会话主题不能超过 20 个字（飞书群话题规范）', 'error');
+    return;
+  }
+
+  el.btnConfirmDispatch.disabled = true;
+  el.btnConfirmDispatch.innerHTML = `${SPINNER}<span>正在创建...</span>`;
+
+  try {
+    const { status, json } = await apiFetch('/api/tasks-dispatch', {
+      method: 'POST',
+      timeout: 60000,
+      body: JSON.stringify({
+        task_id: targetTaskId,
+        conversation_title: convTitle,
+        initial_prompt: prompt,
+        attach_dev_profile: el.dispAttachProfile ? el.dispAttachProfile.checked : true
+      })
+    });
+    if (json.code === 0) {
+      closeDispatchModal();
+      loadDevDoc();
+      const conv = json.data?.conversation;
+      await loadTasks();
+      await loadAllConversations();
+      switchView('conversations');
+      if (conv?.id) {
+        await selectConversation(conv.id);
+      }
+      showToast(`会话「${conv?.title || convTitle}」已创建`, 'success');
+    } else if (handleNeedAuth(status, json, '发起话题')) {
+      // 已提示去授权，弹窗保留以便授权后直接重试
+    } else {
+      showToast('发起失败: ' + json.msg, 'error');
+    }
+  } catch (err) {
+    showToast('网络异常: ' + err.message, 'error');
+  } finally {
+    el.btnConfirmDispatch.disabled = false;
+    el.btnConfirmDispatch.textContent = '新建会话';
+  }
+}
+
+// 填充配置表单
+function populateSettingsForm(cfg) {
+  if (cfg.developer) {
+    el.cfgServerHost.value = cfg.developer.server?.host || '';
+    el.cfgServerPort.value = cfg.developer.server?.port || 22;
+    el.cfgServerUsername.value = cfg.developer.server?.username || '';
+    el.cfgServerPassword.value = '';
+    el.cfgServerWorkDir.value = cfg.developer.server?.work_dir || '';
+    el.cfgGitRepo.value = cfg.developer.git?.repo_url || '';
+    el.cfgGitBranch.value = cfg.developer.git?.branch || '';
+    el.cfgGitUsername.value = cfg.developer.git?.username || '';
+    el.cfgGitToken.value = '';
+  }
+
+  el.cfgBitableAppToken.value = cfg.bitable?.app_token || '';
+  el.cfgBitableTableId.value = cfg.bitable?.table_id || '';
+  el.cfgCurrentUser.value = cfg.bitable?.current_user || '';
+
+  el.cfgAppId.value = cfg.feishu?.app_id || '';
+  el.cfgAppSecret.value = '';
+  el.cfgGroupChatId.value = cfg.feishu?.group_chat_id || '';
+  el.cfgBotUserId.value = cfg.feishu?.bot_user_id || '';
+
+  const fm = cfg.bitable?.field_mapping || {};
+  el.mapCode.value = fm.code || FIELD_MAPPING_DEFAULTS.code;
+  el.mapTitle.value = fm.title || FIELD_MAPPING_DEFAULTS.title;
+  if (el.mapDescription) el.mapDescription.value = fm.description || FIELD_MAPPING_DEFAULTS.description;
+  el.mapStatus.value = fm.status || FIELD_MAPPING_DEFAULTS.status;
+  el.mapPriority.value = fm.priority || FIELD_MAPPING_DEFAULTS.priority;
+  el.mapAssignee.value = fm.assignee || FIELD_MAPPING_DEFAULTS.assignee;
+  if (el.mapDeadline) el.mapDeadline.value = fm.deadline || FIELD_MAPPING_DEFAULTS.deadline;
+  el.mapModule.value = fm.module || FIELD_MAPPING_DEFAULTS.module;
+}
+
+// 字段映射默认值（与后端 config.applyDefaults 对齐）
+const FIELD_MAPPING_DEFAULTS = {
+  code: '序号',
+  title: '开发项描述',
+  description: '备注',
+  status: '开发状态',
+  priority: '优先级',
+  assignee: '开发人员',
+  deadline: '开发完成时间',
+  module: '功能菜单',
+};
+
+// 保存配置
+async function saveAllSettings() {
+  let targetTableId = el.cfgBitableTableId.value.trim() || state.config?.bitable?.table_id || '开发清单';
+  if (targetTableId.includes('table=')) {
+    try {
+      const u = new URL(targetTableId);
+      const tbl = u.searchParams.get('table');
+      if (tbl) targetTableId = tbl;
+    } catch (e) {
+      const m = targetTableId.match(/table=(tbl[a-zA-Z0-9]+)/);
+      if (m) targetTableId = m[1];
+    }
+  }
+
+  // 以服务端返回的完整配置为基础合并表单值，避免 view_id、description/deadline 映射、my_user_id 等字段丢失
+  const base = state.config ? JSON.parse(JSON.stringify(state.config)) : {};
+  const payload = {
+    ...base,
+    server: { ...(base.server || {}) },
+    feishu: { ...(base.feishu || {}) },
+    developer: { ...(base.developer || {}) },
+    bitable: { ...(base.bitable || {}) },
+  };
+  payload.developer.server = { ...(base.developer?.server || {}) };
+  payload.developer.git = { ...(base.developer?.git || {}) };
+  payload.bitable.field_mapping = { ...(base.bitable?.field_mapping || {}) };
+
+  const val = (input) => (input ? input.value.trim() : '');
+  const setIf = (obj, key, v) => { if (v !== '') obj[key] = v; };
+
+  // 飞书应用（app_secret 留空=保持不变；回填的脱敏值由后端忽略）
+  payload.feishu.app_id = val(el.cfgAppId);
+  setIf(payload.feishu, 'app_secret', val(el.cfgAppSecret));
+  payload.feishu.group_chat_id = val(el.cfgGroupChatId);
+  payload.feishu.bot_user_id = val(el.cfgBotUserId);
+
+  // 开发机与 Git（密码/Token 留空=保持不变）
+  payload.developer.server.host = val(el.cfgServerHost);
+  payload.developer.server.port = parseInt(el.cfgServerPort.value, 10) || 22;
+  payload.developer.server.username = val(el.cfgServerUsername);
+  setIf(payload.developer.server, 'password', val(el.cfgServerPassword));
+  payload.developer.server.work_dir = val(el.cfgServerWorkDir);
+  payload.developer.git.repo_url = val(el.cfgGitRepo);
+  payload.developer.git.branch = val(el.cfgGitBranch);
+  payload.developer.git.username = val(el.cfgGitUsername);
+  setIf(payload.developer.git, 'token', val(el.cfgGitToken));
+
+  // 多维表格
+  setIf(payload.bitable, 'app_token', val(el.cfgBitableAppToken));
+  payload.bitable.table_id = targetTableId;
+  payload.bitable.current_user = val(el.cfgCurrentUser);
+  const fm = payload.bitable.field_mapping;
+  fm.code = val(el.mapCode) || FIELD_MAPPING_DEFAULTS.code;
+  fm.title = val(el.mapTitle) || FIELD_MAPPING_DEFAULTS.title;
+  fm.description = val(el.mapDescription) || fm.description || FIELD_MAPPING_DEFAULTS.description;
+  fm.status = val(el.mapStatus) || FIELD_MAPPING_DEFAULTS.status;
+  fm.priority = val(el.mapPriority) || FIELD_MAPPING_DEFAULTS.priority;
+  fm.assignee = val(el.mapAssignee) || FIELD_MAPPING_DEFAULTS.assignee;
+  fm.deadline = val(el.mapDeadline) || fm.deadline || FIELD_MAPPING_DEFAULTS.deadline;
+  fm.module = val(el.mapModule) || FIELD_MAPPING_DEFAULTS.module;
+
+  el.btnSaveAllSettings.disabled = true;
+  el.btnSaveAllSettings.innerHTML = `${SPINNER}<span>保存中...</span>`;
+
+  try {
+    const { json } = await apiFetch('/api/config', {
+      method: 'POST',
+      body: JSON.stringify(payload)
+    });
+    if (json.code === 0) {
+      showToast(json.personal_only ? '已保存个人开发机与 Git 配置' : '配置已成功保存并立即生效！', 'success');
+      if (json.data) {
+        state.config = json.data;
+        updateSidebarProfile(json.data);
+        populateSettingsForm(json.data);
+      }
+    } else {
+      showToast('保存失败: ' + json.msg, 'error');
+    }
+  } catch (err) {
+    showToast('网络异常: ' + err.message, 'error');
+  } finally {
+    el.btnSaveAllSettings.disabled = false;
+    el.btnSaveAllSettings.innerHTML = `${ICONS.save}<span>保存配置并应用</span>`;
+  }
+}
+
+function updateTaskCountBadges() {
+  updateUnreadBadges();
+}
+
+function mapStatusLabel(status) {
+  switch (status) {
+    case 'pending': return '未开始';
+    case 'in_progress': return '进行中';
+    case 'review': return '进行中';
+    case 'done': return '已完成';
+    case 'blocked': return '暂缓';
+    default: return status || '未开始';
+  }
+}
+
+function formatTime(isoString) {
+  if (!isoString) return '';
+  const d = new Date(isoString);
+  if (isNaN(d.getTime())) return '';
+  const now = new Date();
+
+  const timeStr = `${String(d.getHours()).padStart(2, '0')}:${String(d.getMinutes()).padStart(2, '0')}`;
+  const isToday = d.toDateString() === now.toDateString();
+  if (isToday) return timeStr;
+
+  const yesterday = new Date(now);
+  yesterday.setDate(now.getDate() - 1);
+  if (d.toDateString() === yesterday.toDateString()) {
+    return `昨天 ${timeStr}`;
+  }
+
+  const mm = String(d.getMonth() + 1).padStart(2, '0');
+  const dd = String(d.getDate()).padStart(2, '0');
+  if (d.getFullYear() === now.getFullYear()) {
+    return `${mm}-${dd} ${timeStr}`;
+  }
+  return `${d.getFullYear()}-${mm}-${dd}`;
+}
+
+function escapeHTML(str) {
+  if (!str) return '';
+  return String(str)
+    .replace(/&/g, '&amp;')
+    .replace(/</g, '&lt;')
+    .replace(/>/g, '&gt;')
+    .replace(/"/g, '&quot;')
+    .replace(/'/g, '&#39;');
+}
+
+// ==========================================================================
+// 飞书个人身份授权管理逻辑
+// ==========================================================================
+
+// 加载并渲染当前飞书个人身份授权状态
+async function loadFeishuAuthStatus() {
+  try {
+    const { json } = await apiFetch('/api/feishu/auth/status');
+    if (json.code === 0 && json.data) {
+      renderFeishuAuthStatus(json.data);
+    }
+  } catch (err) {
+    console.error('获取飞书个人授权状态失败:', err);
+  }
+}
+
+// 日期 + 时间（zh-CN 24 小时制）
+function formatDateTime(v) {
+  const d = new Date(v);
+  if (isNaN(d.getTime())) return '';
+  return d.toLocaleString('zh-CN', {
+    year: 'numeric', month: '2-digit', day: '2-digit',
+    hour: '2-digit', minute: '2-digit', hour12: false,
+  });
+}
+
+// 授权三态：authed（个人身份 · 自动续期中）/ reauth（需重新授权）/ none（未授权）
+function authStateOf(data) {
+  const info = data?.auth_info || {};
+  const hasAuth = info.has_auth !== undefined ? !!info.has_auth : !!(data?.is_authorized && data?.user_auth);
+  const needReauth = !!(info.need_reauth || data?.need_reauth);
+  if (needReauth && (hasAuth || data?.user_auth)) return 'reauth';
+  if (hasAuth && data?.user_auth) return 'authed';
+  if (needReauth) return 'reauth';
+  return 'none';
+}
+
+// 有效时间（Go 零值 0001-01-01 视为无）
+function isValidTime(v) {
+  if (!v) return false;
+  const d = new Date(v);
+  return !isNaN(d.getTime()) && d.getFullYear() >= 2000;
+}
+
+// YYYY-MM-DD
+function formatDateOnly(v) {
+  if (!isValidTime(v)) return '';
+  const d = new Date(v);
+  return `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, '0')}-${String(d.getDate()).padStart(2, '0')}`;
+}
+
+function renderFeishuAuthStatus(data) {
+  if (el.oauthCallbackUrlText && data.oauth_redirect_uri) {
+    el.oauthCallbackUrlText.textContent = data.oauth_redirect_uri;
+  }
+  state.feishuAuth = data;
+  const user = data.user_auth || null;
+  const info = data.auth_info || {};
+  const mode = authStateOf(data);
+  state.userAuth = mode === 'authed' ? user : null;
+
+  // 侧栏用户区授权状态小圆点
+  const roleLabel = state.sessionUser?.role === 'admin' ? '管理员' : (state.sessionUser ? '成员' : '');
+  const authLabel = { authed: '个人身份 · 自动续期中', reauth: '授权已失效 · 需重新授权', none: '未授权个人身份' }[mode];
+  const sbText = roleLabel ? `${roleLabel} · ${authLabel}` : authLabel;
+  if (el.sbAuthDot) el.sbAuthDot.className = `auth-dot ${mode === 'authed' ? 'authed' : mode === 'reauth' ? 'expired' : 'unauthed'}`;
+  if (el.sbAuthText) {
+    el.sbAuthText.textContent = sbText;
+    el.sbAuthText.className = `role auth-role-${mode}`;
+  }
+  if (el.sbUserProfile) el.sbUserProfile.title = `飞书个人授权：${sbText}（点击查看）`;
+  if (window.ibpcMobile) window.ibpcMobile.syncSession();
+  if (el.sendIdentityHint) {
+    el.sendIdentityHint.classList.toggle('is-warn', mode !== 'authed');
+    el.sendIdentityHint.textContent = mode === 'authed'
+      ? '消息将以你本人身份发送到飞书群话题'
+      : (mode === 'reauth' ? '个人授权已失效，需重新授权后才能发送' : '未授权：无法以个人身份发送消息');
+  }
+
+  // 醒目提示条：未授权 / 需重新授权
+  if (el.authAlert) {
+    if (mode === 'authed') {
+      el.authAlert.style.display = 'none';
+    } else {
+      el.authAlert.style.display = 'flex';
+      el.authAlert.className = `auth-alert ${mode === 'reauth' ? 'is-expired' : 'is-none'}`;
+      el.authAlertText.innerHTML = mode === 'reauth'
+        ? '<b>授权已失效：</b>无法以个人身份发送消息。请点击「重新授权」完成飞书授权（飞书规定授权满 365 天须重新授权）。'
+        : '<b>未授权：无法以个人身份发送消息。</b>请通过下方「飞书 OAuth 快捷授权」完成授权，授权后令牌在后台自动续期。';
+    }
+  }
+
+  if (user && mode !== 'none') {
+    el.authUserName.textContent = user.name || '已授权用户';
+    el.authOpenIdText.textContent = user.open_id || '已分配';
+    el.authTypeText.textContent = user.auth_type === 'oauth' ? 'OAuth 网页授权' : '手动绑定个人令牌';
+
+    if (mode === 'reauth') {
+      el.authExpireText.innerHTML = '<span class="text-danger">授权已失效，请重新授权</span>';
+      el.authStatusPill.className = 'auth-status-pill expired';
+      el.authStatusText.textContent = '需重新授权';
+    } else {
+      el.authExpireText.innerHTML = '<span class="text-success">个人身份 · 自动续期中</span>';
+      el.authStatusPill.className = 'auth-status-pill authed';
+      el.authStatusText.textContent = '个人身份 · 自动续期中';
+    }
+
+    // 续期与 365 天重新授权期限
+    if (el.authRenewRow) {
+      const nextRenew = formatDateTime(isValidTime(info.access_expires_at) ? info.access_expires_at : user.expires_at);
+      const deadline = formatDateOnly(info.reauth_deadline);
+      el.authNextRenewText.textContent = mode === 'reauth' ? '已停止（授权失效）' : (nextRenew || '-');
+      if (deadline) {
+        el.authDeadlineText.innerHTML = `需在 <b>${escapeHTML(deadline)}</b> 前重新授权（飞书规定授权满 365 天须重新授权）`;
+      } else {
+        el.authDeadlineText.textContent = '飞书规定授权满 365 天须重新授权';
+      }
+      el.authRenewRow.style.display = 'flex';
+    }
+
+    el.authCardActions.style.display = 'flex';
+    if (el.btnReauth) {
+      el.btnReauth.style.display = 'inline-flex';
+      el.btnReauth.className = `btn btn-sm ${mode === 'reauth' ? 'btn-primary' : 'btn-secondary'}`;
+    }
+    if (el.btnTestBitableAuth) el.btnTestBitableAuth.style.display = mode === 'authed' ? '' : 'none';
+    if (el.btnSyncNowAuth) el.btnSyncNowAuth.style.display = mode === 'authed' ? '' : 'none';
+
+    if (user.avatar_url && isSafeUrl(user.avatar_url)) {
+      el.authAvatarImg.src = user.avatar_url;
+      el.authAvatarImg.style.display = 'block';
+      el.authAvatarFallback.style.display = 'none';
+      el.authAvatarImg.onerror = () => {
+        el.authAvatarImg.style.display = 'none';
+        el.authAvatarFallback.style.display = 'flex';
+      };
+    } else {
+      el.authAvatarImg.style.display = 'none';
+      el.authAvatarFallback.style.display = 'flex';
+      el.authAvatarFallback.className = 'auth-avatar-fallback authed';
+      el.authAvatarFallback.textContent = user.name ? user.name.charAt(0) : '已';
+    }
+  } else {
+    el.authUserName.textContent = '未授权个人身份';
+    el.authOpenIdText.textContent = '无';
+    el.authTypeText.textContent = '无';
+    el.authExpireText.innerHTML = '<span class="text-danger">未授权：无法以个人身份发送消息</span>';
+    el.authStatusPill.className = 'auth-status-pill unauthed';
+    el.authStatusText.textContent = '未授权';
+    el.authCardActions.style.display = 'none';
+    if (el.authRenewRow) el.authRenewRow.style.display = 'none';
+
+    el.authAvatarImg.style.display = 'none';
+    el.authAvatarFallback.style.display = 'flex';
+    el.authAvatarFallback.className = 'auth-avatar-fallback';
+    el.authAvatarFallback.textContent = '未';
+  }
+}
+
+// 跳转到「个人配置 → 飞书个人授权」
+function goToAuthPanel() {
+  closeDispatchModal();
+  switchView('settings');
+  const tab = document.querySelector('.settings-tab-btn[data-tab="feishuAuth"]');
+  if (tab) tab.click();
+  const card = document.getElementById('settingsPaneFeishuAuth');
+  if (card) card.scrollIntoView({ block: 'start', behavior: 'smooth' });
+}
+
+// 401 need_auth：提示并提供「去授权」；返回是否已处理
+function handleNeedAuth(status, json, actionLabel) {
+  if (json?.need_login) return false;
+  if (!(status === 401 || json?.code === 40100 || json?.need_auth)) return false;
+  const reason = json?.msg ? `\n${json.msg}` : '';
+  showToast(`${actionLabel || '操作'}失败：需要以你本人飞书身份发送，当前未授权或授权已失效。${reason}`, 'warning', 10000, {
+    label: '去授权',
+    onClick: goToAuthPanel,
+  });
+  loadFeishuAuthStatus();
+  return true;
+}
+
+// ---------- 本人私密云文档（开发机 / Git 连接信息） ----------
+
+async function loadDevDoc() {
+  try {
+    const { json } = await apiFetch('/api/dev-doc');
+    if (json.code === 0 && json.data) {
+      state.devDoc = json.data;
+    }
+  } catch (err) {
+    console.warn('获取私密云文档状态失败:', err);
+  }
+  renderDevDocStatus();
+}
+
+// 链接显示为「域名/docx/token」（去掉协议与查询串），完整地址在悬停提示里
+function shortDocUrl(url) {
+  try {
+    const u = new URL(url);
+    return u.host + u.pathname;
+  } catch (_) {
+    return url;
+  }
+}
+
+function renderDevDocStatus() {
+  const d = state.devDoc;
+  let html;
+  if (!d) {
+    html = '<span class="text-weak">正在查询…</span>';
+  } else if (d.exists) {
+    // 直接显示文档链接（仅本人可见的飞书云文档）；from_history=取自最近一次附带连接信息发起的会话（早期版本没有复用记录）
+    const when = isValidTime(d.created_at) ? formatDateTime(d.created_at) : '';
+    const label = d.from_history
+      ? `最近一次发起话题时附带${when ? `（${escapeHTML(when)}）` : ''}`
+      : `已生成${when ? `于 ${escapeHTML(when)}` : ''}`;
+    const link = d.url && isSafeUrl(d.url)
+      ? `<a href="${escapeHTML(d.url)}" target="_blank" rel="noopener noreferrer" class="dev-doc-link" title="${escapeHTML(d.url)}">${escapeHTML(shortDocUrl(d.url))} ${ICONS.ext}</a>`
+      : '';
+    html = `<span class="dev-doc-ok">${label}</span>${link}`;
+  } else {
+    html = '<span class="text-weak">尚未生成，下次附带连接信息发起话题时自动生成</span>';
+  }
+  [el.dispDevDocStatus, el.settingsDevDocStatus].forEach(node => {
+    if (node) node.innerHTML = html;
+  });
+}
+
+async function rotateDevDoc(btn) {
+  if (!confirm('确定要重新生成私密云文档吗？\n\n当前文档将作废，下次附带连接信息发起话题时，按最新保存的开发机与 Git 配置重新生成。文档仅本人可见，群聊中不会出现任何连接信息。')) {
+    return;
+  }
+  const buttons = document.querySelectorAll('[data-action="rotate-dev-doc"]');
+  buttons.forEach(b => { b.disabled = true; });
+  const original = btn ? btn.innerHTML : '';
+  if (btn) btn.innerHTML = `${SPINNER}<span>生成中...</span>`;
+  try {
+    const { status, json } = await apiFetch('/api/dev-doc/rotate', { method: 'POST', timeout: 60000 });
+    if (json.code === 0) {
+      if (json.data) state.devDoc = json.data;
+      renderDevDocStatus();
+      showToast(state.devDoc?.exists
+        ? '私密云文档已重新生成（仅本人可见）'
+        : '已作废当前私密云文档，下次附带连接信息发起话题时将按最新配置重新生成', 'success', 5000);
+    } else if (!handleNeedAuth(status, json, '重新生成私密云文档')) {
+      showToast('重新生成失败：' + (json.msg || '未知错误'), 'error');
+    }
+  } catch (err) {
+    showToast('重新生成失败：' + err.message, 'error');
+  } finally {
+    buttons.forEach(b => { b.disabled = false; });
+    if (btn) btn.innerHTML = original;
+  }
+}
+
+// 唤起飞书 OAuth2 授权窗口
+async function startFeishuOAuth(btn) {
+  const button = btn instanceof HTMLElement ? btn : el.btnStartOAuth;
+  button.disabled = true;
+  const originalText = button.innerHTML;
+  button.innerHTML = `${SPINNER}<span>正在获取授权链接...</span>`;
+
+  try {
+    // 回调地址由服务端按配置固定（须与飞书开放平台登记的重定向 URL 逐字一致），前端不再按 origin 拼装
+    const { json } = await apiFetch('/api/feishu/oauth/url');
+    if (json.code === 0 && json.data?.url && isSafeUrl(json.data.url)) {
+      const authUrl = json.data.url;
+      const width = 640;
+      const height = 720;
+      const left = Math.max(0, (window.screen.width - width) / 2);
+      const top = Math.max(0, (window.screen.height - height) / 2);
+      const popup = window.open(authUrl, 'feishu_oauth_window', `width=${width},height=${height},left=${left},top=${top},toolbar=no,menubar=no`);
+      if (!popup || popup.closed || typeof popup.closed === 'undefined') {
+        window.location.href = authUrl;
+      }
+    } else {
+      showToast('获取飞书授权地址失败: ' + (json.msg || '未知错误'), 'error');
+    }
+  } catch (err) {
+    showToast('网络异常: ' + err.message, 'error');
+  } finally {
+    button.disabled = false;
+    button.innerHTML = originalText;
+  }
+}
+
+// 手动验证并保存个人 User Access Token
+async function saveManualToken() {
+  const token = el.inputManualToken.value.trim();
+  if (!token) {
+    showToast('请先输入你的飞书个人访问令牌 (user_access_token)', 'info');
+    el.inputManualToken.focus();
+    return;
+  }
+
+  el.btnSaveManualToken.disabled = true;
+  el.btnSaveManualToken.innerHTML = `${SPINNER}<span>验证中...</span>`;
+
+  try {
+    const { json } = await apiFetch('/api/feishu/auth/token', {
+      method: 'POST',
+      body: JSON.stringify({ access_token: token })
+    });
+    if (json.code === 0) {
+      el.inputManualToken.value = '';
+      await loadFeishuAuthStatus();
+      await refreshBitableData();
+      showToast(`飞书个人令牌验证绑定成功！\n已关联用户：${json.data?.name || '开发者'} (${json.data?.open_id || '-'})\n已自动以个人身份权限重新同步多维表格开发清单。`, 'success');
+    } else {
+      showToast('令牌验证失败: ' + json.msg, 'error');
+    }
+  } catch (err) {
+    showToast('网络异常: ' + err.message, 'error');
+  } finally {
+    el.btnSaveManualToken.disabled = false;
+    el.btnSaveManualToken.textContent = '验证并绑定';
+  }
+}
+
+// 解除当前飞书个人身份授权
+async function clearFeishuAuth() {
+  if (!confirm('确定要断开飞书个人授权吗？\n\n断开后将删除本机保存的个人授权，无法再以你本人身份在项目群发起话题或发送消息，需重新授权后才能继续。')) {
+    return;
+  }
+
+  try {
+    const { json } = await apiFetch('/api/feishu/auth/clear', { method: 'POST' });
+    if (json.code === 0) {
+      await loadFeishuAuthStatus();
+      await loadTasks();
+      showToast('已断开飞书个人授权。', 'success');
+    } else {
+      showToast('操作失败: ' + json.msg, 'error');
+    }
+  } catch (err) {
+    showToast('网络异常: ' + err.message, 'error');
+  }
+}
+
+// 测试当前凭证对多维表格的读取权限
+async function testBitableAuth() {
+  el.btnTestBitableAuth.disabled = true;
+  const originalText = el.btnTestBitableAuth.innerHTML;
+  el.btnTestBitableAuth.innerHTML = `${SPINNER}<span>正在探测...</span>`;
+
+  try {
+    const { json } = await apiFetch('/api/feishu/auth/test-bitable', { method: 'POST', timeout: 30000 });
+    if (json.code === 0) {
+      const data = json.data || {};
+      const tableNames = (data.tables || []).map(t => `• ${t.name} (ID: ${t.table_id})`).join('\n');
+      showToast(`多维表格连接探测成功！\n\n当前操作身份：${data.operator}\n成功识别到 ${data.table_count} 张数据表：\n${tableNames}\n\n你的个人身份已完全具备该多维表格的读取权限！`, 'success', 6000);
+    } else {
+      showToast('多维表格权限测试失败：\n' + json.msg, 'error');
+    }
+  } catch (err) {
+    showToast('测试异常: ' + err.message, 'error');
+  } finally {
+    el.btnTestBitableAuth.disabled = false;
+    el.btnTestBitableAuth.innerHTML = originalText;
+  }
+}
+
+// 探测当前授权身份下所有可见的数据表列表
+async function detectAvailableTables() {
+  if (!el.btnDetectTables) return;
+  el.btnDetectTables.disabled = true;
+  el.btnDetectTables.innerHTML = `${SPINNER}<span>探测中...</span>`;
+
+  try {
+    const { json } = await apiFetch('/api/bitable/tables', { timeout: 30000 });
+    if (json.code === 0 && json.data) {
+      const tables = Array.isArray(json.data.tables) ? json.data.tables : [];
+      state.detectedTables = tables;
+      const isUser = json.data.is_user_auth;
+      const roleText = isUser ? '个人授权身份' : '企业自建应用 (WorkBuddy)';
+
+      let html = `<div class="detected-tables">`;
+      html += `<div class="detected-title">当前身份 [${roleText}] 可见数据表 (${tables.length} 个)</div>`;
+
+      if (tables.length === 0) {
+        html += `<span class="text-danger">未探测到任何可见数据表。请检查权限或完成个人身份授权。</span>`;
+      } else {
+        html += `<div class="detected-list">`;
+        tables.forEach((t, idx) => {
+          const isSelected = (el.cfgBitableTableId.value === t.name || el.cfgBitableTableId.value === t.table_id);
+          html += `<button type="button" class="btn btn-sm ${isSelected ? 'btn-primary' : 'btn-secondary'} btn-xs" data-action="select-table" data-table-idx="${idx}">${escapeHTML(t.name)}</button>`;
+        });
+        html += `</div>`;
+        const hasDevList = tables.some(t => String(t.name || '').includes('开发'));
+        if (!hasDevList) {
+          html += `<div class="detected-warn"><b>注意</b>：未在可见列表中发现【开发清单】。当前多维表格开启了高级权限，请在「飞书个人身份授权」完成授权，或在飞书高级权限中为应用开通【开发清单】的查看权限！</div>`;
+        }
+      }
+      html += `</div>`;
+      el.detectedTablesContainer.innerHTML = html;
+      el.detectedTablesContainer.style.display = 'block';
+    } else {
+      showToast('探测数据表失败: ' + (json.msg || '未知错误'), 'error');
+    }
+  } catch (err) {
+    showToast('请求异常: ' + err.message, 'error');
+  } finally {
+    el.btnDetectTables.disabled = false;
+    el.btnDetectTables.textContent = '探测数据表';
+  }
+}
+
+function selectDetectedTable(tableId, tableName) {
+  if (el.cfgBitableTableId) {
+    el.cfgBitableTableId.value = tableName || tableId || '';
+    detectAvailableTables();
+  }
+}
+
+async function loadSession() {
+  try {
+    const { status, json } = await apiFetch('/api/auth/me');
+    if (json?.need_login || status === 401 || json.code !== 0 || !json.data) {
+      window.location.replace('/login');
+      return false;
+    }
+    state.sessionUser = json.data;
+    applySessionChrome();
+    return true;
+  } catch (err) {
+    window.location.replace('/login');
+    return false;
+  }
+}
+
+function applySessionChrome() {
+  document.body.classList.toggle('is-admin', state.sessionUser?.role === 'admin');
+  updateSidebarProfile(state.config);
+}
+
+async function logoutWorkbench(e) {
+  if (e) e.stopPropagation();
+  try {
+    await apiFetch('/api/auth/logout', { method: 'POST' });
+  } catch (_) { /* 仍然离开控制台 */ }
+  window.location.replace('/login');
+}
+
+async function loadMembers() {
+  if (state.sessionUser?.role !== 'admin' || !el.memberTable) return;
+  el.memberTable.innerHTML = '<p class="text-weak">正在加载成员…</p>';
+  try {
+    const { json } = await apiFetch('/api/admin/users');
+    if (json.code !== 0) {
+      el.memberTable.innerHTML = `<p class="text-danger">${escapeHTML(json.msg || '加载失败')}</p>`;
+      return;
+    }
+    renderMembers(json.data || []);
+  } catch (err) {
+    el.memberTable.innerHTML = `<p class="text-danger">${escapeHTML(err.message)}</p>`;
+  }
+}
+
+function renderMembers(users) {
+  if (!users.length) {
+    el.memberTable.innerHTML = '<p class="text-weak">还没有成员</p>';
+    return;
+  }
+  const seedID = 'ou_addef40d53fdd4b54cd6011bbe9cc01c';
+  const rows = users.map((u) => {
+    const seed = u.open_id === seedID;
+    const role = u.role === 'admin' ? 'admin' : 'member';
+    const roleCell = seed
+      ? '<span class="member-role-lock">管理员 · 种子账号</span>'
+      : `<select class="form-select member-role-select" data-open-id="${escapeHTML(u.open_id)}">
+          <option value="member"${role === 'member' ? ' selected' : ''}>成员</option>
+          <option value="admin"${role === 'admin' ? ' selected' : ''}>管理员</option>
+        </select>`;
+    const remove = seed
+      ? ''
+      : `<button type="button" class="btn btn-sm btn-danger-outline" data-action="remove-member" data-open-id="${escapeHTML(u.open_id)}" data-name="${escapeHTML(u.name || '')}">移除</button>`;
+    return `<tr>
+      <td>${escapeHTML(u.name || '未命名')}</td>
+      <td><code>${escapeHTML(u.open_id || '')}</code></td>
+      <td>${roleCell}</td>
+      <td class="member-actions">${remove}</td>
+    </tr>`;
+  }).join('');
+  el.memberTable.innerHTML = `<table class="member-table"><thead><tr><th>姓名</th><th>Open ID</th><th>角色</th><th></th></tr></thead><tbody>${rows}</tbody></table>`;
+}
+
+async function addMember(e) {
+  e.preventDefault();
+  const openID = (el.memberOpenID?.value || '').trim();
+  const name = (el.memberName?.value || '').trim();
+  const role = el.memberRole?.value || 'member';
+  if (!openID) {
+    showToast('请填写飞书 Open ID', 'info');
+    return;
+  }
+  try {
+    const { json } = await apiFetch('/api/admin/users', {
+      method: 'POST',
+      body: JSON.stringify({ open_id: openID, name, role }),
+    });
+    if (json.code === 0) {
+      if (el.memberOpenID) el.memberOpenID.value = '';
+      if (el.memberName) el.memberName.value = '';
+      showToast('成员已保存', 'success');
+      await loadMembers();
+    } else {
+      showToast(json.msg || '保存失败', 'error');
+    }
+  } catch (err) {
+    showToast(err.message, 'error');
+  }
+}
+
+async function onMemberRoleChange(e) {
+  const sel = e.target.closest('.member-role-select');
+  if (!sel) return;
+  try {
+    const { json } = await apiFetch('/api/admin/users/' + encodeURIComponent(sel.dataset.openId), {
+      method: 'PUT',
+      body: JSON.stringify({ role: sel.value }),
+    });
+    if (json.code !== 0) {
+      showToast(json.msg || '更新角色失败', 'error');
+      await loadMembers();
+    }
+  } catch (err) {
+    showToast(err.message, 'error');
+    await loadMembers();
+  }
+}
+
+async function onMemberRemoveClick(e) {
+  const btn = e.target.closest('[data-action="remove-member"]');
+  if (!btn) return;
+  const name = btn.dataset.name || btn.dataset.openId;
+  if (!confirm(`确定移除 ${name} 吗？对方将无法再登录工作台。`)) return;
+  try {
+    const { json } = await apiFetch('/api/admin/users/' + encodeURIComponent(btn.dataset.openId), { method: 'DELETE' });
+    if (json.code === 0) {
+      showToast('已移除成员', 'success');
+      await loadMembers();
+    } else {
+      showToast(json.msg || '移除失败', 'error');
+    }
+  } catch (err) {
+    showToast(err.message, 'error');
+  }
+}
+
+document.addEventListener('DOMContentLoaded', init);

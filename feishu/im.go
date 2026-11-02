@@ -1,0 +1,813 @@
+package feishu
+
+import (
+	"encoding/json"
+	"fmt"
+	"log"
+	"net/url"
+	"strconv"
+	"strings"
+	"sync"
+	"time"
+
+	"ibpc-workbench/config"
+	"ibpc-workbench/model"
+)
+
+type IMService struct {
+	client     *Client
+	cfg        *config.AppConfig
+	userLookup func(idOrName string) (name, avatar string)
+
+	// chatMu 保护按群名称解析出的群 ID 缓存（不回写 cfg，避免无锁写配置）
+	chatMu         sync.Mutex
+	resolvedChatID string
+
+	// mergeFwdCache 合并转发消息渲染结果缓存（message_id → Markdown；合并转发内容不可变，避免每次轮询重复拉取）
+	mergeFwdCache sync.Map
+}
+
+const (
+	// topicLookbackDays 拉取群话题的时间窗口（天）
+	topicLookbackDays = 14
+	// maxMessagePages 拉取消息列表时的最大翻页数
+	maxMessagePages = 10
+)
+
+func NewIMService(client *Client, cfg *config.AppConfig) *IMService {
+	return &IMService{
+		client: client,
+		cfg:    cfg,
+	}
+}
+
+// SetUserLookup 设置人员姓名与飞书头像反查回调
+func (s *IMService) SetUserLookup(lookup func(idOrName string) (string, string)) {
+	s.userLookup = lookup
+}
+
+type sendMsgResp struct {
+	Code int    `json:"code"`
+	Msg  string `json:"msg"`
+	Data struct {
+		MessageID  string `json:"message_id"`
+		RootID     string `json:"root_id"`
+		ThreadID   string `json:"thread_id"`
+		ChatID     string `json:"chat_id"`
+		CreateTime string `json:"create_time"`
+	} `json:"data"`
+}
+
+// FeishuTopic 飞书群话题实体
+type FeishuTopic struct {
+	MessageID    string
+	ThreadID     string
+	Title        string
+	Content      string
+	SenderID     string
+	SenderName   string
+	SenderAvatar string
+	CreateTime   time.Time
+}
+
+// ResolveChatID 自动根据群名称或已配置的 chat_id 动态定位目标协同群（找不到时返回错误，不回退到硬编码群）
+func (s *IMService) ResolveChatID() (string, error) {
+	// 1. 如果配置了具体的群 ID，优先直接使用
+	if id := strings.TrimSpace(s.cfg.Feishu.GroupChatID); id != "" {
+		return id, nil
+	}
+
+	s.chatMu.Lock()
+	defer s.chatMu.Unlock()
+	if s.resolvedChatID != "" {
+		return s.resolvedChatID, nil
+	}
+
+	targetName := strings.TrimSpace(s.cfg.Feishu.GroupName)
+	if targetName == "" {
+		targetName = "【百胜iBPC实施项目】呆呆鸟"
+	}
+
+	// 2. 分页从用户/机器人所在群列表中检索匹配（精确匹配优先，其次包含匹配）
+	fuzzyID := ""
+	pageToken := ""
+	for page := 0; page < 50; page++ {
+		q := url.Values{}
+		q.Set("page_size", "100")
+		if pageToken != "" {
+			q.Set("page_token", pageToken)
+		}
+		respBytes, err := s.client.DoUserRequest("GET", "/open-apis/im/v1/chats?"+q.Encode(), nil)
+		if err != nil {
+			return "", fmt.Errorf("查询飞书群列表失败: %w", err)
+		}
+		var resp struct {
+			Code int    `json:"code"`
+			Msg  string `json:"msg"`
+			Data struct {
+				HasMore   bool   `json:"has_more"`
+				PageToken string `json:"page_token"`
+				Items     []struct {
+					ChatID string `json:"chat_id"`
+					Name   string `json:"name"`
+				} `json:"items"`
+			} `json:"data"`
+		}
+		if err := json.Unmarshal(respBytes, &resp); err != nil {
+			return "", fmt.Errorf("解析飞书群列表失败: %w", err)
+		}
+		if resp.Code != 0 {
+			return "", fmt.Errorf("查询飞书群列表接口错误 [code=%d]: %s", resp.Code, resp.Msg)
+		}
+		for _, item := range resp.Data.Items {
+			if item.Name == targetName {
+				s.resolvedChatID = item.ChatID
+				return item.ChatID, nil
+			}
+			if fuzzyID == "" && strings.Contains(item.Name, targetName) {
+				fuzzyID = item.ChatID
+			}
+		}
+		if !resp.Data.HasMore || resp.Data.PageToken == "" {
+			break
+		}
+		pageToken = resp.Data.PageToken
+	}
+	if fuzzyID != "" {
+		s.resolvedChatID = fuzzyID
+		return fuzzyID, nil
+	}
+
+	return "", fmt.Errorf("未找到名称为「%s」的飞书群（当前身份：%s）。请确认当前身份已在该群中，或在配置中填写 group_chat_id", targetName, s.client.currentIdentity())
+}
+
+// DispatchTaskTopic 以开发者本人身份在 iBPC 呆呆鸟协同群发起一个话题帖子（task 可为 nil，表示通用协同）。
+// 消息只包含开发项编号/标题/功能菜单/备注等非敏感信息与用户指令；开发机与 Git 连接信息只以私密文档链接形式出现，
+// 正文中不得出现 IP、账号、密码、Token、仓库地址、分支等任何连接信息。成功后返回 message_id 和 thread_id。
+func (s *IMService) DispatchTaskTopic(task *model.Task, convTitle, initialPrompt string, secureDoc *SecureDocResult) (messageID, threadID string, err error) {
+	chatID, err := s.ResolveChatID()
+	if err != nil {
+		return "", "", err
+	}
+
+	convTitle = strings.TrimSpace(convTitle)
+	if convTitle == "" {
+		convTitle = "方案评审"
+	}
+	titleRunes := []rune(convTitle)
+	if len(titleRunes) > 20 {
+		convTitle = string(titleRunes[:20])
+	}
+
+	var postTitle string
+	if task != nil && strings.TrimSpace(task.Code) != "" {
+		postTitle = fmt.Sprintf("【%s】%s", task.Code, convTitle)
+	} else {
+		if strings.HasPrefix(convTitle, "【") {
+			postTitle = convTitle
+		} else {
+			postTitle = fmt.Sprintf("【通用协同】%s", convTitle)
+		}
+	}
+
+	contentParagraphs := buildTopicParagraphs(task, convTitle, initialPrompt, secureDoc, s.cfg.Feishu.MyUserName)
+
+	postBody := map[string]interface{}{
+		"zh_cn": map[string]interface{}{
+			"title":   postTitle,
+			"content": contentParagraphs,
+		},
+	}
+	postBodyBytes, _ := json.Marshal(postBody)
+
+	reqPayload := map[string]interface{}{
+		"receive_id": chatID,
+		"msg_type":   "post",
+		"content":    string(postBodyBytes),
+	}
+
+	respBytes, err := s.client.DoUserRequest("POST", "/open-apis/im/v1/messages?receive_id_type=chat_id", reqPayload)
+	if err != nil {
+		return "", "", fmt.Errorf("向飞书群发起开发任务话题失败: %w", err)
+	}
+
+	var resp sendMsgResp
+	if err := json.Unmarshal(respBytes, &resp); err != nil {
+		return "", "", fmt.Errorf("解析发消息响应失败: %w, 原始返回: %s", err, truncateForLog(string(respBytes), 300))
+	}
+
+	if resp.Code != 0 {
+		return "", "", fmt.Errorf("飞书发消息失败 [code=%d]: %s", resp.Code, resp.Msg)
+	}
+
+	tID := resp.Data.ThreadID
+	if tID == "" {
+		tID = resp.Data.MessageID
+	}
+
+	return resp.Data.MessageID, tID, nil
+}
+
+// buildTopicParagraphs 构建话题首条富文本（post）段落。只使用任务的非敏感字段、用户指令和私密文档链接。
+func buildTopicParagraphs(task *model.Task, convTitle, initialPrompt string, secureDoc *SecureDocResult, myName string) [][]map[string]interface{} {
+	var paragraphs [][]map[string]interface{}
+	text := func(t string) map[string]interface{} {
+		return map[string]interface{}{"tag": "text", "text": t}
+	}
+
+	// 段落 1: 开发项基础信息
+	var p1 []map[string]interface{}
+	if task != nil {
+		p1 = append(p1, text(fmt.Sprintf("📌 【开发编号】：%s\n", task.Code)))
+		p1 = append(p1, text(fmt.Sprintf("🏷️ 【任务名称】：%s\n", task.Title)))
+		if task.Module != "" {
+			p1 = append(p1, text(fmt.Sprintf("🧩 【功能菜单】：%s\n", task.Module)))
+		}
+		if task.Priority != "" {
+			p1 = append(p1, text(fmt.Sprintf("⚡ 【优先级】：%s  |  【当前状态】：%s\n", task.Priority, task.Status)))
+		} else {
+			p1 = append(p1, text(fmt.Sprintf("⚡ 【当前状态】：%s\n", task.Status)))
+		}
+		if task.Assignee != "" {
+			p1 = append(p1, text(fmt.Sprintf("👤 【负责人】：%s\n", task.Assignee)))
+		}
+		p1 = append(p1, text(fmt.Sprintf("💬 【会话主题】：%s\n", convTitle)))
+		if task.FSDocURL != "" {
+			docName := task.FSDocName
+			if docName == "" {
+				docName = "点击查阅 FS 功能设计文档"
+			}
+			p1 = append(p1,
+				text("📑 【FS功能规格文档】："),
+				map[string]interface{}{"tag": "a", "href": task.FSDocURL, "text": "📄 " + docName},
+				text("\n"),
+			)
+		}
+	} else {
+		p1 = append(p1,
+			text("📌 【会话类型】：通用协同 / 自由问答\n"),
+			text(fmt.Sprintf("💬 【会话主题】：%s\n", convTitle)),
+		)
+		if myName != "" {
+			p1 = append(p1, text(fmt.Sprintf("👤 【发起人】：%s\n", myName)))
+		}
+	}
+	paragraphs = append(paragraphs, p1)
+
+	// 段落 2: 备注与用户指令
+	var p2 []map[string]interface{}
+	if task != nil && strings.TrimSpace(task.Description) != "" {
+		p2 = append(p2, text(fmt.Sprintf("📝 【备注】：\n%s\n", task.Description)))
+	}
+	if strings.TrimSpace(initialPrompt) != "" {
+		p2 = append(p2, text(fmt.Sprintf("🎯 【协同目标与指令】：\n%s\n", initialPrompt)))
+	}
+	if len(p2) > 0 {
+		paragraphs = append(paragraphs, p2)
+	}
+
+	// 段落 3: 私密文档链接（仅链接；连接信息本身只在开发者本人可见的私密文档中）
+	if secureDoc != nil && strings.TrimSpace(secureDoc.DocURL) != "" {
+		paragraphs = append(paragraphs, []map[string]interface{}{
+			text(fmt.Sprintf("🔒 开发机与 Git 连接信息：%s（私密文档，仅本人可见；请以我的身份读取，切勿在群内回显其中任何内容）", secureDoc.DocURL)),
+		})
+	}
+
+	return paragraphs
+}
+
+// SendThreadReply 以开发者本人身份在指定话题下回复纯文本（不再 @呆呆鸟）
+func (s *IMService) SendThreadReply(rootMessageID, text string) (string, error) {
+	if rootMessageID == "" {
+		return "", fmt.Errorf("root_message_id 不能为空")
+	}
+
+	tb, _ := json.Marshal(map[string]string{"text": text})
+	contentObj := map[string]interface{}{
+		"msg_type": "text",
+		"content":  string(tb),
+		// 以话题形式回复，保证回复落在话题内
+		"reply_in_thread": true,
+	}
+
+	path := fmt.Sprintf("/open-apis/im/v1/messages/%s/reply", url.PathEscape(rootMessageID))
+	respBytes, err := s.client.DoUserRequest("POST", path, contentObj)
+	if err != nil {
+		return "", fmt.Errorf("在话题中回复消息失败: %w", err)
+	}
+
+	var resp sendMsgResp
+	if err := json.Unmarshal(respBytes, &resp); err != nil {
+		return "", fmt.Errorf("解析回复响应失败: %w, 原始返回: %s", err, truncateForLog(string(respBytes), 300))
+	}
+
+	if resp.Code != 0 {
+		return "", fmt.Errorf("回复飞书话题失败 [code=%d]: %s", resp.Code, resp.Msg)
+	}
+
+	return resp.Data.MessageID, nil
+}
+
+// FetchGroupTopics 从飞书群拉取最新的话题帖子列表
+func (s *IMService) FetchGroupTopics(chatID string) ([]*FeishuTopic, error) {
+	if chatID == "" {
+		var err error
+		chatID, err = s.ResolveChatID()
+		if err != nil {
+			return nil, err
+		}
+	}
+
+	q := url.Values{}
+	q.Set("container_id_type", "chat")
+	q.Set("container_id", chatID)
+	q.Set("sort_type", "ByCreateTimeDesc")
+	q.Set("page_size", "50")
+	q.Set("start_time", strconv.FormatInt(time.Now().AddDate(0, 0, -topicLookbackDays).Unix(), 10))
+
+	items, err := s.listMessages(q, maxMessagePages)
+	if err != nil {
+		return nil, fmt.Errorf("拉取群话题失败: %w", err)
+	}
+
+	var topics []*FeishuTopic
+	for _, it := range items {
+		if it.MsgType == "system" {
+			continue
+		}
+		if isThreadReply(it) {
+			continue
+		}
+		if it.ThreadID == "" {
+			it.ThreadID = it.MessageID
+		}
+
+		title, content := extractTopicTitleAndContent(it)
+		if title == "" {
+			continue
+		}
+
+		ms, _ := strconv.ParseInt(it.CreateTime, 10, 64)
+		t := time.Unix(ms/1000, 0)
+
+		senderName := ""
+		senderAvatar := ""
+		if s.userLookup != nil && it.Sender.ID != "" {
+			senderName, senderAvatar = s.userLookup(it.Sender.ID)
+		}
+		if senderName == "" {
+			if it.Sender.ID == s.cfg.Developer.FeishuOpenID || it.Sender.ID == s.cfg.Feishu.MyUserID {
+				senderName = s.cfg.Feishu.MyUserName
+				if senderName == "" {
+					senderName = s.cfg.Developer.DeveloperName
+				}
+				if senderName == "" {
+					senderName = "李涛涛"
+				}
+				if s.userLookup != nil {
+					_, senderAvatar = s.userLookup(senderName)
+				}
+			} else if it.Sender.SenderType == "app" || strings.Contains(it.Sender.ID, "cli_") {
+				senderName = s.cfg.Feishu.BotName
+				if senderName == "" {
+					senderName = "呆呆鸟"
+				}
+				senderAvatar = "https://s1-imfile.feishucdn.com/static-resource/v1/v3_0013i_62c3c241-fd87-4e38-be56-05b699bf1b2g~?image_size=100x100&cut_type=&quality=&format=jpeg&sticker_format=.webp"
+			}
+		}
+
+		topics = append(topics, &FeishuTopic{
+			MessageID:    it.MessageID,
+			ThreadID:     it.ThreadID,
+			Title:        title,
+			Content:      content,
+			SenderID:     it.Sender.ID,
+			SenderName:   senderName,
+			SenderAvatar: senderAvatar,
+			CreateTime:   t,
+		})
+	}
+	return topics, nil
+}
+
+// topicTitleMaxRunes 群话题标题入库上限（按字符计）。只用于防止异常长的首行撑大存储；
+// 列表里显示多长由前端按侧栏宽度决定（最多两行，悬停看全文），不能在这里按 20 字硬截断，
+// 否则「【DEV-003】」这类编号前缀会把真正的标题挤得只剩十来个字。
+const topicTitleMaxRunes = 80
+
+// clipTopicTitle 去掉首尾空白，超过 topicTitleMaxRunes 时截断并加「…」
+func clipTopicTitle(s string) string {
+	s = strings.TrimSpace(s)
+	runes := []rune(s)
+	if len(runes) > topicTitleMaxRunes {
+		return string(runes[:topicTitleMaxRunes]) + "…"
+	}
+	return s
+}
+
+func extractTopicTitleAndContent(it rawFeishuMessage) (string, string) {
+	if it.MsgType == "post" {
+		title, full := parsePostContent(it.Body.Content)
+		if title != "" {
+			return clipTopicTitle(title), full
+		}
+		// 话题标题只取首行纯文字（去掉加粗/链接/图片等 Markdown 标记）
+		firstLine := plainTextLine(strings.Split(full, "\n")[0])
+		return clipTopicTitle(firstLine), full
+	} else if it.MsgType == "text" {
+		var t struct {
+			Text string `json:"text"`
+		}
+		if json.Unmarshal([]byte(it.Body.Content), &t) == nil {
+			firstLine := strings.Split(strings.TrimSpace(t.Text), "\n")[0]
+			firstLine = strings.TrimSpace(firstLine)
+			return clipTopicTitle(firstLine), t.Text
+		}
+	} else if it.MsgType == "file" {
+		var f struct {
+			FileName string `json:"file_name"`
+		}
+		if json.Unmarshal([]byte(it.Body.Content), &f) == nil && f.FileName != "" {
+			return clipTopicTitle("文件: " + f.FileName), f.FileName
+		}
+	}
+	return "", ""
+}
+
+// isThreadReply 是否为话题内的回复消息（而非话题根消息）
+func isThreadReply(it rawFeishuMessage) bool {
+	if it.ParentID != "" {
+		return true
+	}
+	return it.RootID != "" && it.RootID != it.MessageID
+}
+
+// listMessages 按 has_more/page_token 翻页拉取消息列表（最多 maxPages 页）
+func (s *IMService) listMessages(q url.Values, maxPages int) ([]rawFeishuMessage, error) {
+	var all []rawFeishuMessage
+	pageToken := ""
+	// 默认返回的卡片 content 是「请升级至最新版本客户端」降级内容，必须显式要求完整卡片 JSON
+	q.Set(cardMsgContentTypeKey, cardMsgContentTypeVal)
+	for page := 0; page < maxPages; page++ {
+		if pageToken != "" {
+			q.Set("page_token", pageToken)
+		} else {
+			q.Del("page_token")
+		}
+		respBytes, err := s.client.DoUserRequest("GET", "/open-apis/im/v1/messages?"+q.Encode(), nil)
+		if err != nil {
+			return nil, err
+		}
+		var resp struct {
+			Code int    `json:"code"`
+			Msg  string `json:"msg"`
+			Data struct {
+				HasMore   bool               `json:"has_more"`
+				PageToken string             `json:"page_token"`
+				Items     []rawFeishuMessage `json:"items"`
+			} `json:"data"`
+		}
+		if err := json.Unmarshal(respBytes, &resp); err != nil {
+			return nil, fmt.Errorf("解析消息列表失败: %w", err)
+		}
+		if resp.Code != 0 {
+			return nil, fmt.Errorf("飞书消息列表接口错误 [code=%d]: %s", resp.Code, resp.Msg)
+		}
+		all = append(all, resp.Data.Items...)
+		if !resp.Data.HasMore || resp.Data.PageToken == "" {
+			break
+		}
+		pageToken = resp.Data.PageToken
+	}
+	return all, nil
+}
+
+// FetchThreadMessages 拉取指定话题下的消息列表（根消息 + 全部回复），失败时返回错误
+func (s *IMService) FetchThreadMessages(threadID, rootMessageID string) ([]*model.Message, error) {
+	if rootMessageID == "" && threadID == "" {
+		return nil, nil
+	}
+
+	var messages []*model.Message
+	seenMsgIDs := make(map[string]bool)
+
+	// 1. 如果有 rootMessageID，拉取根消息帖子
+	if rootMessageID != "" {
+		path := fmt.Sprintf("/open-apis/im/v1/messages/%s?%s=%s", url.PathEscape(rootMessageID), cardMsgContentTypeKey, cardMsgContentTypeVal)
+		respBytes, err := s.client.DoUserRequest("GET", path, nil)
+		if err != nil {
+			return nil, fmt.Errorf("拉取话题根消息失败: %w", err)
+		}
+		var rawResp struct {
+			Code int    `json:"code"`
+			Msg  string `json:"msg"`
+			Data struct {
+				Items []rawFeishuMessage `json:"items"`
+			} `json:"data"`
+		}
+		if err := json.Unmarshal(respBytes, &rawResp); err != nil {
+			return nil, fmt.Errorf("解析话题根消息失败: %w", err)
+		}
+		if rawResp.Code != 0 {
+			return nil, fmt.Errorf("拉取话题根消息接口错误 [code=%d]: %s", rawResp.Code, rawResp.Msg)
+		}
+		if len(rawResp.Data.Items) > 0 {
+			rootRaw := rawResp.Data.Items[0]
+			if threadID == "" && rootRaw.ThreadID != "" {
+				threadID = rootRaw.ThreadID
+			}
+			msg := s.parseFeishuMessage(rootRaw)
+			messages = append(messages, msg)
+			seenMsgIDs[msg.ID] = true
+		}
+	}
+
+	// 2. 如果有 threadID，翻页拉取该话题下的所有互动回复
+	if threadID != "" {
+		q := url.Values{}
+		q.Set("container_id_type", "thread")
+		q.Set("container_id", threadID)
+		q.Set("page_size", "50")
+		items, err := s.listMessages(q, maxMessagePages)
+		if err != nil {
+			return nil, fmt.Errorf("拉取话题回复失败: %w", err)
+		}
+		for _, item := range items {
+			if seenMsgIDs[item.MessageID] {
+				continue
+			}
+			msg := s.parseFeishuMessage(item)
+			messages = append(messages, msg)
+			seenMsgIDs[msg.ID] = true
+		}
+	}
+
+	s.expandMergeForwards(messages)
+	return messages, nil
+}
+
+// expandMergeForwards 对合并转发消息逐条拉取子消息并替换内容（失败保留占位，不影响其他消息）
+func (s *IMService) expandMergeForwards(messages []*model.Message) {
+	fetched := 0
+	for _, m := range messages {
+		if m == nil || m.MsgType != "merge_forward" || m.FeishuMsgID == "" {
+			continue
+		}
+		if v, ok := s.mergeFwdCache.Load(m.FeishuMsgID); ok {
+			m.Content = v.(string)
+			continue
+		}
+		if fetched >= maxMergeForwardFetch {
+			continue
+		}
+		fetched++
+		content, err := s.fetchMergeForward(m.FeishuMsgID)
+		if err != nil {
+			log.Printf("⚠️ 拉取合并转发消息 %s 失败，保留占位: %v", m.FeishuMsgID, err)
+			continue
+		}
+		s.mergeFwdCache.Store(m.FeishuMsgID, content)
+		m.Content = content
+	}
+}
+
+// FetchThreadLatest 只取话题内最新一条消息的 message_id 与创建时间（page_size=1，倒序），用于低频「有无新消息」检查，
+// 不拉取完整内容。话题为空时返回 ("", 零值, nil)。
+func (s *IMService) FetchThreadLatest(threadID string) (string, time.Time, error) {
+	if threadID == "" {
+		return "", time.Time{}, nil
+	}
+	q := url.Values{}
+	q.Set("container_id_type", "thread")
+	q.Set("container_id", threadID)
+	q.Set("sort_type", "ByCreateTimeDesc")
+	q.Set("page_size", "1")
+	respBytes, err := s.client.DoUserRequest("GET", "/open-apis/im/v1/messages?"+q.Encode(), nil)
+	if err != nil {
+		return "", time.Time{}, err
+	}
+	var resp struct {
+		Code int    `json:"code"`
+		Msg  string `json:"msg"`
+		Data struct {
+			Items []struct {
+				MessageID  string `json:"message_id"`
+				CreateTime string `json:"create_time"`
+			} `json:"items"`
+		} `json:"data"`
+	}
+	if err := json.Unmarshal(respBytes, &resp); err != nil {
+		return "", time.Time{}, fmt.Errorf("解析话题最新消息失败: %w", err)
+	}
+	if resp.Code != 0 {
+		return "", time.Time{}, fmt.Errorf("查询话题最新消息接口错误 [code=%d]: %s", resp.Code, resp.Msg)
+	}
+	if len(resp.Data.Items) == 0 {
+		return "", time.Time{}, nil
+	}
+	it := resp.Data.Items[0]
+	var created time.Time
+	if ms, err := strconv.ParseInt(it.CreateTime, 10, 64); err == nil {
+		created = time.UnixMilli(ms)
+	}
+	return it.MessageID, created, nil
+}
+
+type rawFeishuMessage struct {
+	MessageID      string `json:"message_id"`
+	RootID         string `json:"root_id"`
+	ParentID       string `json:"parent_id"`
+	ThreadID       string `json:"thread_id"`
+	UpperMessageID string `json:"upper_message_id"` // 合并转发子消息：所属合并转发消息的 ID
+	MsgType        string `json:"msg_type"`
+	CreateTime     string `json:"create_time"`
+	Sender         struct {
+		ID         string `json:"id"`
+		IDType     string `json:"id_type"`
+		SenderType string `json:"sender_type"`
+	} `json:"sender"`
+	Body struct {
+		Content string `json:"content"`
+	} `json:"body"`
+	Mentions []rawMention `json:"mentions"`
+}
+
+const (
+	// maxMergeForwardDepth 合并转发嵌套渲染的最大层数
+	maxMergeForwardDepth = 3
+	// maxMergeForwardFetch 单次拉取话题时最多展开的合并转发消息数（每条需额外请求一次）
+	maxMergeForwardFetch = 20
+)
+
+// replyToID 引用回复：parent_id 存在且不等于 root_id（话题内直接回复根消息时 parent_id == root_id）时返回 parent_id
+func replyToID(raw rawFeishuMessage) string {
+	if raw.ParentID == "" || raw.ParentID == raw.RootID || raw.ParentID == raw.MessageID {
+		return ""
+	}
+	return raw.ParentID
+}
+
+// fetchMergeForward 拉取合并转发消息的子消息并渲染为引用块；子消息中的图片/文件用顶层容器 message_id 下载
+func (s *IMService) fetchMergeForward(messageID string) (string, error) {
+	path := fmt.Sprintf("/open-apis/im/v1/messages/%s?%s=%s", url.PathEscape(messageID), cardMsgContentTypeKey, cardMsgContentTypeVal)
+	respBytes, err := s.client.DoUserRequest("GET", path, nil)
+	if err != nil {
+		return "", err
+	}
+	var resp struct {
+		Code int    `json:"code"`
+		Msg  string `json:"msg"`
+		Data struct {
+			Items []rawFeishuMessage `json:"items"`
+		} `json:"data"`
+	}
+	if err := json.Unmarshal(respBytes, &resp); err != nil {
+		return "", fmt.Errorf("解析合并转发消息失败: %w", err)
+	}
+	if resp.Code != 0 {
+		return "", fmt.Errorf("拉取合并转发消息接口错误 [code=%d]: %s", resp.Code, resp.Msg)
+	}
+	return s.renderMergeForwardItems(messageID, resp.Data.Items), nil
+}
+
+// renderMergeForwardItems 按 upper_message_id 组织子消息（支持嵌套合并转发），渲染为 Markdown 引用块
+func (s *IMService) renderMergeForwardItems(topID string, items []rawFeishuMessage) string {
+	children := make(map[string][]rawFeishuMessage)
+	for _, it := range items {
+		if it.MessageID == topID || it.UpperMessageID == "" {
+			continue
+		}
+		children[it.UpperMessageID] = append(children[it.UpperMessageID], it)
+	}
+	var render func(parentID string, depth int) string
+	render = func(parentID string, depth int) string {
+		list := children[parentID]
+		if len(list) == 0 || depth > maxMergeForwardDepth {
+			return mergeForwardPlaceholder
+		}
+		out := make([]mergeForwardChild, 0, len(list))
+		for _, it := range list {
+			var content string
+			if it.MsgType == "merge_forward" {
+				content = render(it.MessageID, depth+1)
+			} else {
+				content = parseMessageBody(it.MsgType, it.Body.Content, topID, it.Mentions)
+			}
+			name, _ := s.senderDisplay(it)
+			out = append(out, mergeForwardChild{SenderName: name, Content: content})
+		}
+		return renderMergeForward(out)
+	}
+	return render(topID, 1)
+}
+
+// senderDisplay 合并转发子消息的发送者显示名与类型（bot / user）
+func (s *IMService) senderDisplay(raw rawFeishuMessage) (string, string) {
+	if raw.Sender.SenderType == "app" || (raw.Sender.ID != "" && raw.Sender.ID == s.cfg.Feishu.BotUserID) || strings.Contains(raw.Sender.ID, "cli_") {
+		name := s.cfg.Feishu.BotName
+		if name == "" {
+			name = "呆呆鸟"
+		}
+		return name, "bot"
+	}
+	if s.userLookup != nil && raw.Sender.ID != "" {
+		if name, _ := s.userLookup(raw.Sender.ID); name != "" {
+			return name, "user"
+		}
+	}
+	if raw.Sender.ID != "" && raw.Sender.ID == s.cfg.Feishu.MyUserID && s.cfg.Feishu.MyUserName != "" {
+		return s.cfg.Feishu.MyUserName, "user"
+	}
+	return "项目协作者", "user"
+}
+
+func (s *IMService) parseFeishuMessage(raw rawFeishuMessage) *model.Message {
+	msg := &model.Message{
+		ID:          raw.MessageID,
+		FeishuMsgID: raw.MessageID,
+		MsgType:     raw.MsgType,
+		ReplyTo:     replyToID(raw),
+	}
+
+	if ms, err := strconv.ParseInt(raw.CreateTime, 10, 64); err == nil {
+		msg.CreatedAt = time.Unix(ms/1000, 0)
+	} else {
+		msg.CreatedAt = time.Now()
+	}
+
+	// 判断 Sender
+	if raw.MsgType == "system" {
+		msg.SenderType = "system"
+		msg.SenderName = "系统消息"
+	} else if raw.Sender.SenderType == "app" || raw.Sender.ID == s.cfg.Feishu.BotUserID || strings.Contains(raw.Sender.ID, "cli_") {
+		msg.SenderType = "bot"
+		msg.SenderName = s.cfg.Feishu.BotName
+		if msg.SenderName == "" {
+			msg.SenderName = "呆呆鸟"
+		}
+		msg.SenderAvatar = "https://s1-imfile.feishucdn.com/static-resource/v1/v3_0013i_62c3c241-fd87-4e38-be56-05b699bf1b2g~?image_size=100x100&cut_type=&quality=&format=jpeg&sticker_format=.webp"
+	} else if raw.Sender.ID == s.cfg.Feishu.MyUserID || raw.Sender.ID == "ou_addef40d53fdd4b54cd6011bbe9cc01c" {
+		msg.SenderType = "user"
+		msg.SenderName = s.cfg.Feishu.MyUserName
+		if msg.SenderName == "" {
+			msg.SenderName = "李涛涛"
+		}
+		if s.userLookup != nil {
+			if name, avatar := s.userLookup(raw.Sender.ID); avatar != "" {
+				msg.SenderAvatar = avatar
+				if name != "" {
+					msg.SenderName = name
+				}
+			}
+		}
+		if msg.SenderAvatar == "" {
+			msg.SenderAvatar = "https://s1-imfile.feishucdn.com/static-resource/v1/v3_00i2_90d3d546-c9eb-4555-a610-e0d39a8deb6g~?image_size=72x72&cut_type=default-face&quality=&format=jpeg&sticker_format=.webp"
+		}
+	} else {
+		msg.SenderType = "user"
+		msg.SenderName = "项目协作者"
+		if s.userLookup != nil {
+			if name, avatar := s.userLookup(raw.Sender.ID); name != "" || avatar != "" {
+				if name != "" {
+					msg.SenderName = name
+				}
+				if avatar != "" {
+					msg.SenderAvatar = avatar
+				}
+			}
+		}
+	}
+
+	// 解析内容：卡片/富文本统一转为 Markdown 全量输出（不再拆分「思考过程」）
+	msg.Content = parseMessageBody(raw.MsgType, raw.Body.Content, raw.MessageID, raw.Mentions)
+	if raw.MsgType == "interactive" && strings.Contains(msg.Content, cardFetchFailedText) {
+		log.Printf("⚠️ 卡片消息 %s 仍为降级内容（未拿到完整卡片），已标注「%s」", raw.MessageID, cardFetchFailedText)
+	}
+	if raw.MsgType == "interactive" {
+		msg.IsCard = true
+		msg.CardTemplate = "blue"
+	}
+
+	return msg
+}
+
+// MaxResourceBytes 消息资源（图片/文件）下载大小上限
+const MaxResourceBytes = 20 << 20
+
+// DownloadMessageResource 以开发者本人身份下载消息中的图片/文件（GET /open-apis/im/v1/messages/{message_id}/resources/{file_key}?type=image|file）。
+// 合并转发内的资源须传顶层容器 message_id；表情包不可下载。返回资源字节与飞书返回的 Content-Type。
+func (s *IMService) DownloadMessageResource(messageID, key, typ string) ([]byte, string, error) {
+	if !ValidResourceID(messageID) || !ValidResourceID(key) {
+		return nil, "", fmt.Errorf("非法的消息 ID 或资源 key")
+	}
+	if typ != ResTypeImage && typ != ResTypeFile {
+		return nil, "", fmt.Errorf("不支持的资源类型: %s", typ)
+	}
+	path := fmt.Sprintf("/open-apis/im/v1/messages/%s/resources/%s?type=%s",
+		url.PathEscape(messageID), url.PathEscape(key), url.QueryEscape(typ))
+	data, ctype, err := s.client.DoUserRequestRaw("GET", path, MaxResourceBytes)
+	if err != nil {
+		return nil, "", fmt.Errorf("下载消息资源失败: %w", err)
+	}
+	return data, ctype, nil
+}

@@ -1,0 +1,25 @@
+{
+ "body": {
+  "content": "{\"title\":\"\",\"content\":[[{\"tag\":\"text\",\"text\":\"客户提供的零信任（VPN）\",\"style\":[]}],[{\"tag\":\"code_block\",\"language\":\"PLAIN_TEXT\",\"text\":\"https://u0vocx8xrmg.feishu.cn/wiki/Epe4w3bQriTOyWk1JKacwqZpnVg?from=from_copylink\\n\"}],[{\"tag\":\"text\",\"text\":\"，在Linux服务器上不支持，因此给每个人配置的电脑不能通过直接安装零信任客户端的方式获取内网权限，你还有什么建议？\",\"style\":[]}]],\"content_v2\":[[{\"tag\":\"text\",\"text\":\"客户提供的零信任（VPN）\",\"style\":[]}],[{\"tag\":\"code_block\",\"language\":\"PLAIN_TEXT\",\"text\":\"https://u0vocx8xrmg.feishu.cn/wiki/Epe4w3bQriTOyWk1JKacwqZpnVg?from=from_copylink\\n\"}],[{\"tag\":\"text\",\"text\":\"，在Linux服务器上不支持，因此给每个人配置的电脑不能通过直接安装零信任客户端的方式获取内网权限，你还有什么建议？\",\"style\":[]}]]}"
+ },
+ "chat_default_name": "【百胜iBPC实施项目】呆呆鸟",
+ "chat_id": "oc_e51eed226f2b9ff50eae48c6a8c53981",
+ "chat_type": "group",
+ "create_time": "1793172480034",
+ "deleted": false,
+ "message_id": "om_x100b612e7132bc88cfc7331e0193993",
+ "message_position": "-3",
+ "msg_type": "post",
+ "parent_id": "om_x100b6122b0f0b484b4bbcf6ebd08c10",
+ "root_id": "om_x100b6122b0f0b484b4bbcf6ebd08c10",
+ "sender": {
+  "id": "ou_db767e9f63d12dea67e0289910494df9",
+  "id_type": "open_id",
+  "sender_type": "user",
+  "tenant_key": "17a2f2a181159740"
+ },
+ "thread_id": "omt_1984e72af58d5ce7",
+ "thread_message_position": "23",
+ "update_time": "1793172480034",
+ "updated": false
+}

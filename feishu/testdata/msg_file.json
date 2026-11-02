@@ -1,0 +1,23 @@
+{
+ "body": {
+  "content": "{\"file_key\":\"file_v3_0016r_93a8b31c-d66b-45ac-ac0c-cfddfb1a566g\",\"file_name\":\"YumIDP-源码精简版.zip\"}"
+ },
+ "chat_default_name": "【百胜iBPC实施项目】呆呆鸟",
+ "chat_id": "oc_e51eed226f2b9ff50eae48c6a8c53981",
+ "chat_type": "group",
+ "create_time": "1792983984054",
+ "deleted": false,
+ "message_id": "om_x100b62d875cdaca0cef8d6e0d6d56b2",
+ "message_position": "8",
+ "msg_type": "file",
+ "sender": {
+  "id": "ou_4eaff280b9a0b3fb7580f14f70c5941b",
+  "id_type": "open_id",
+  "sender_type": "user",
+  "tenant_key": "17a2f2a181159740"
+ },
+ "thread_id": "omt_19bb4b79240f1b43",
+ "thread_message_position": "-1",
+ "update_time": "1792983988710",
+ "updated": true
+}

@@ -1,0 +1,152 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+  <meta charset="UTF-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+  <meta name="format-detection" content="telephone=no">
+  <meta name="theme-color" content="#3370FF">
+  <title>登录 · iBPC 开发工作台</title>
+  <link rel="icon" type="image/png" href="/favicon-dolphin.png">
+  <style>
+    :root {
+      --primary: #3370FF;
+      --primary-hover: #245BDB;
+      --bg: #F5F6F7;
+      --surface: #fff;
+      --text: #1F2329;
+      --text-2: #646A73;
+      --text-3: #8F959E;
+      --border: #E5E6EB;
+      --font: -apple-system, "PingFang SC", "Microsoft YaHei", sans-serif;
+    }
+    * { box-sizing: border-box; }
+    html { -webkit-text-size-adjust: 100%; }
+    body {
+      margin: 0;
+      min-height: 100vh;
+      min-height: 100dvh;
+      display: flex;
+      align-items: center;
+      justify-content: center;
+      padding: calc(24px + env(safe-area-inset-top)) 16px calc(24px + env(safe-area-inset-bottom));
+      background:
+        radial-gradient(900px 420px at 50% -10%, rgba(51, 112, 255, 0.16), transparent 60%),
+        var(--bg);
+      font-family: var(--font);
+      color: var(--text);
+      overflow-x: hidden;
+    }
+    .card {
+      width: min(440px, 100%);
+      background: var(--surface);
+      border: 1px solid var(--border);
+      border-radius: 16px;
+      padding: 32px 28px 24px;
+      box-shadow: 0 12px 40px rgba(31, 35, 41, 0.08);
+    }
+    .brand { display: flex; gap: 12px; align-items: center; margin-bottom: 22px; }
+    .brand img { width: 44px; height: 44px; border-radius: 10px; }
+    h1 { margin: 0; font-size: 18px; font-weight: 650; }
+    .sub { margin: 2px 0 0; color: var(--text-2); font-size: 13px; }
+    p.lead { margin: 0 0 18px; font-size: 14px; line-height: 1.65; color: var(--text-2); }
+    a.btn, button.btn {
+      display: flex;
+      align-items: center;
+      justify-content: center;
+      width: 100%;
+      min-height: 48px;
+      height: auto;
+      padding: 12px 16px;
+      border-radius: 8px;
+      font-size: 16px;
+      font-weight: 600;
+      text-decoration: none;
+      cursor: pointer;
+      border: 1px solid transparent;
+      touch-action: manipulation;
+    }
+    a.primary { background: var(--primary); color: #fff; }
+    a.primary:hover { background: var(--primary-hover); }
+    button.ghost {
+      margin-top: 10px;
+      background: #fff;
+      color: var(--text);
+      border-color: var(--border);
+    }
+    button.ghost:hover { background: #F7F8FA; }
+    .redir {
+      margin-top: 18px;
+      padding-top: 14px;
+      border-top: 1px solid var(--border);
+      font-size: 12px;
+      line-height: 1.6;
+      color: var(--text-3);
+    }
+    code {
+      display: block;
+      margin-top: 6px;
+      padding: 8px 10px;
+      background: #F7F8FA;
+      border-radius: 6px;
+      color: var(--text-2);
+      white-space: nowrap;
+      overflow-x: auto;
+      font-family: "SF Mono", Menlo, Consolas, monospace;
+      font-size: 12px;
+    }
+    .err { margin-top: 10px; color: #D83931; font-size: 13px; display: none; }
+  </style>
+</head>
+<body>
+  <main class="card">
+    <div class="brand">
+      <img src="/brand-dolphin.png" width="44" height="44" alt="iBPC">
+      <div>
+        <h1>iBPC 开发工作台</h1>
+        <p class="sub">百胜集团 · 人才发展协同</p>
+      </div>
+    </div>
+    <p class="lead">使用飞书账号登录后才能进入控制台。手机浏览器可直接使用；会话绑定你的 Open ID，管理员与成员的权限不同。</p>
+    <a class="btn primary" href="/api/auth/login">使用飞书账号登录</a>
+    <button type="button" class="btn ghost" id="mockLogin" hidden>离线模拟登录（种子管理员）</button>
+    <p class="err" id="loginErr"></p>
+    <div class="redir">
+      飞书开放平台「安全设置 → 重定向 URL」需与下面的回调地址逐字一致：
+      <code id="redirText">加载中…</code>
+    </div>
+  </main>
+  <script>
+    var err = document.getElementById('loginErr');
+    var mockBtn = document.getElementById('mockLogin');
+    fetch('/api/auth/options').then(function (r) { return r.json(); }).then(function (j) {
+      var data = j && j.data || {};
+      if (data.oauth_redirect_uri) document.getElementById('redirText').textContent = data.oauth_redirect_uri;
+      if (data.mock) mockBtn.hidden = false;
+    }).catch(function () {
+      document.getElementById('redirText').textContent = '无法读取回调地址，请确认工作台已启动';
+    });
+    mockBtn.addEventListener('click', function () {
+      mockBtn.disabled = true;
+      err.style.display = 'none';
+      fetch('/api/auth/mock-login', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: '{}'
+      }).then(function (r) { return r.json().then(function (j) { return { ok: r.ok, j: j }; }); })
+        .then(function (res) {
+          if (res.ok && res.j && res.j.code === 0) {
+            window.location.href = '/';
+            return;
+          }
+          err.textContent = (res.j && res.j.msg) || '模拟登录失败';
+          err.style.display = 'block';
+          mockBtn.disabled = false;
+        }).catch(function () {
+          err.textContent = '网络异常';
+          err.style.display = 'block';
+          mockBtn.disabled = false;
+        });
+    });
+  </script>
+</body>
+</html>

@@ -1,0 +1,21 @@
+{
+ "body": {
+  "content": "{\"template\":\"{from_user} invited {to_chatters} to the group. New members can view all chat history.\",\"from_user\":[\"刘军\"],\"to_chatters\":[\"熊小亮\",\"陶雨\",\"李涛涛\",\"胡建飞\",\"马丽蓉\",\"葛尧\"],\"divider_text\":{}}"
+ },
+ "chat_default_name": "【百胜iBPC实施项目】呆呆鸟",
+ "chat_id": "oc_e51eed226f2b9ff50eae48c6a8c53981",
+ "chat_type": "group",
+ "create_time": "1792730694358",
+ "deleted": false,
+ "message_id": "om_x100b629a2aa8f0a4cf2f80c7a6f6f9e",
+ "message_position": "3",
+ "msg_type": "system",
+ "sender": {
+  "id": "",
+  "id_type": "",
+  "sender_type": "",
+  "tenant_key": ""
+ },
+ "update_time": "1792730694358",
+ "updated": false
+}

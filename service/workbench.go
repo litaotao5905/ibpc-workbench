@@ -1,0 +1,1309 @@
+package service
+
+import (
+	"context"
+	"encoding/json"
+	"errors"
+	"fmt"
+	"log"
+	"sort"
+	"strconv"
+	"strings"
+	"sync"
+	"time"
+
+	"ibpc-workbench/config"
+	"ibpc-workbench/feishu"
+	"ibpc-workbench/model"
+	"ibpc-workbench/storage"
+)
+
+// ErrWritebackFailed 回写飞书多维表格失败（调用方可用 errors.Is 判断）。
+// 旧 UpdateTaskStatus：本地已更新、仅回写失败（按「警告」处理）；UpdateTaskStatusOption：回写失败时本地未修改。
+var ErrWritebackFailed = errors.New("回写多维表格失败")
+
+// ErrTaskNotFound 要绑定的开发项不存在。
+var ErrTaskNotFound = errors.New("开发项不存在")
+
+// authKeepInterval 个人授权后台续期检查间隔
+const authKeepInterval = 5 * time.Minute
+
+// devStatusOptions 「开发清单」开发状态列的真实选项（mock/离线时使用的静态列表）
+var devStatusOptions = []string{
+	"未开始",
+	"进行中 10%", "进行中 20%", "进行中 30%", "进行中 40%", "进行中 50%",
+	"进行中 60%", "进行中 70%", "进行中 80%", "进行中 90%",
+	"已完成", "已延迟", "已取消", "不涉及", "暂缓",
+}
+
+const (
+	// topicSyncInterval 群话题列表同步节流间隔（只拿根消息列表发现新话题，不拉话题内容）
+	topicSyncInterval = 60 * time.Second
+	// threadFetchInterval 单个会话拉取飞书话题全量消息的节流间隔（前端只对当前打开的会话每 5 秒拉一次）
+	threadFetchInterval = 4 * time.Second
+	// newCheckInterval 其他会话「有无新消息」低频检查间隔
+	newCheckInterval = 30 * time.Second
+	// newCheckMaxConvs 每轮最多检查的最近活跃会话数（按 LastMessageAt 倒序）
+	newCheckMaxConvs = 30
+	// newCheckSkipRecent 最近这段时间内拉过全量的会话（即当前打开的会话）不参与新消息检查
+	newCheckSkipRecent = 30 * time.Second
+)
+
+type WorkbenchService struct {
+	cfg            *config.AppConfig
+	store          *storage.Store
+	client         *feishu.Client
+	bitableService *feishu.BitableService
+	imService      *feishu.IMService
+	driveSecure    *feishu.DriveSecureService
+	simulator      *feishu.Simulator
+
+	// createDevDoc 创建个人凭据私密云文档（默认 driveSecure.CreateEncryptedDevEnvDoc；测试可替换以避免依赖真实飞书）
+	createDevDoc func(task *model.Task, dev *model.DeveloperProfile) (*feishu.SecureDocResult, error)
+	// devDocMu 串行化「检查复用/新建/保存」凭据文档，避免并发发起时重复新建
+	devDocMu sync.Mutex
+
+	// 群话题同步：10 秒节流 + 单飞（同一时刻只跑一个，其余直接返回上次结果）
+	topicMu      sync.Mutex
+	topicRunning bool
+	topicLastRun time.Time
+	topicLastErr error
+
+	// 会话消息拉取：按会话 4 秒节流 + 单飞
+	threadMu      sync.Mutex
+	threadLastRun map[string]time.Time
+	threadRunning map[string]bool
+
+	// 其他会话新消息检查：30 秒节流 + 单飞，后台 goroutine 执行，不阻塞会话列表接口
+	newCheckMu      sync.Mutex
+	newCheckRunning bool
+	newCheckLastRun time.Time
+	// fetchThreadLatest 取话题最新一条消息（默认 imService.FetchThreadLatest；测试可替换）
+	fetchThreadLatest func(threadID string) (string, time.Time, error)
+	// fetchGroupTopics 拉取群话题列表（默认 imService.FetchGroupTopics；测试可替换。为 nil 时 mock 模式不访问飞书）
+	fetchGroupTopics func(chatID string) ([]*feishu.FeishuTopic, error)
+	// downloadResource 以本人身份下载消息图片/文件（默认 imService.DownloadMessageResource；测试可替换）
+	downloadResource func(msgID, key, typ string) ([]byte, string, error)
+
+	// actorMu 串行化「当前飞书个人令牌」的切换。多用户各自的 user_access_token 存在 store 里，
+	// 请求与后台续期在这把锁内把 client 切到对应用户，避免并发覆盖。
+	actorMu sync.Mutex
+}
+
+func NewWorkbenchService(cfg *config.AppConfig, store *storage.Store) *WorkbenchService {
+	snap := cfg.Snapshot()
+
+	client := feishu.NewClient(cfg)
+	// 载入持久化的飞书个人身份凭据
+	if userAuth := store.GetUserAuth(); userAuth != nil && (userAuth.AccessToken != "" || userAuth.RefreshToken != "") {
+		// access_token 为空但 refresh_token 还在时（旧版刷新 bug 遗留），交给 client 首次请求时自动刷新
+		client.SetUserAuth(userAuth)
+		log.Printf("🔑 已加载飞书个人身份凭据: %s (auth_type=%s)", userAuth.Name, userAuth.AuthType)
+	}
+	// 令牌自动刷新后落盘，避免重启后仍使用过期凭据
+	client.SetAuthPersistHook(func(a *model.FeishuUserAuth) {
+		if a == nil {
+			return
+		}
+		if err := store.SaveUserAuth(a); err != nil {
+			log.Printf("⚠️ 刷新后的飞书个人授权落盘失败: %v", err)
+		}
+	})
+
+	// 本地 Fields 状态列名与多维表格配置保持一致
+	store.SetStatusFieldName(snap.Bitable.FieldMapping.Status)
+
+	// 演示种子数据只在 mock/离线模式下灌入
+	if snap.Server.Mock {
+		if err := store.SeedDemoDataIfEmpty(); err != nil {
+			log.Printf("⚠️ 灌入演示种子数据失败: %v", err)
+		}
+	}
+
+	bitableSvc := feishu.NewBitableService(client, cfg)
+	imSvc := feishu.NewIMService(client, cfg)
+	driveSecureSvc := feishu.NewDriveSecureService(client, cfg)
+	sim := feishu.NewSimulator()
+
+	// 注册人员头像与姓名反查器
+	imSvc.SetUserLookup(func(idOrName string) (string, string) {
+		member := store.GetProjectMember(idOrName)
+		if member != nil {
+			return member.Name, member.AvatarURL
+		}
+		avatar := store.GetUserAvatar(idOrName)
+		return "", avatar
+	})
+
+	return &WorkbenchService{
+		cfg:            cfg,
+		store:          store,
+		client:         client,
+		bitableService: bitableSvc,
+		imService:      imSvc,
+		driveSecure:    driveSecureSvc,
+		simulator:      sim,
+		createDevDoc:   driveSecureSvc.CreateEncryptedDevEnvDoc,
+		threadLastRun:  make(map[string]time.Time),
+		threadRunning:  make(map[string]bool),
+
+		fetchThreadLatest: imSvc.FetchThreadLatest,
+		downloadResource:  imSvc.DownloadMessageResource,
+	}
+}
+
+// StartAuthKeeper 启动后台个人授权续期：启动时立即执行一次，之后每 5 分钟调用一次 KeepUserAuthFresh，ctx 取消后退出。
+// 飞书规定授权满 365 天须重新授权，这是续期上限；未授权时不刷屏，只在错误内容变化时记录一次日志（不打印令牌）。
+func (s *WorkbenchService) StartAuthKeeper(ctx context.Context) {
+	go func() {
+		ticker := time.NewTicker(authKeepInterval)
+		defer ticker.Stop()
+		lastErrMsg := ""
+		for {
+			if err := s.KeepPersonalAuthsFresh(); err != nil {
+				if msg := err.Error(); msg != lastErrMsg {
+					lastErrMsg = msg
+					if errors.Is(err, feishu.ErrUserAuthRequired) {
+						log.Printf("ℹ️ 个人授权续期跳过: 尚未完成飞书个人授权")
+					} else {
+						log.Printf("⚠️ 个人授权自动续期失败: %v", err)
+					}
+				}
+			} else if lastErrMsg != "" {
+				lastErrMsg = ""
+				log.Printf("✅ 个人授权自动续期已恢复正常")
+			}
+			select {
+			case <-ctx.Done():
+				return
+			case <-ticker.C:
+			}
+		}
+	}()
+}
+
+// AuthInfo 个人授权有效期信息（透传 feishu.Client）
+func (s *WorkbenchService) AuthInfo() feishu.AuthInfo {
+	return s.client.AuthInfo()
+}
+
+// isOffline mock 模式或飞书应用/群未配置时视为离线：只有离线时才使用本地模拟器生成呆呆鸟回复
+func isOffline(snap *config.AppConfig) bool {
+	return snap.Server.Mock || strings.TrimSpace(snap.Feishu.AppID) == "" || strings.TrimSpace(snap.Feishu.GroupChatID) == ""
+}
+
+// bitableConfigured 多维表格是否已配置为可访问的真实表
+func bitableConfigured(snap *config.AppConfig) bool {
+	return snap.Bitable.AppToken != "" && snap.Bitable.TableID != "" && !strings.HasPrefix(snap.Bitable.AppToken, "bascnAbCd")
+}
+
+// NeedsReauth 个人授权是否已失效、需要用户重新授权（透传 feishu.Client）
+func (s *WorkbenchService) NeedsReauth() bool {
+	return s.client.UserAuthNeedsReauth()
+}
+
+// GetConversation 获取单个会话（副本），不存在返回 nil
+func (s *WorkbenchService) GetConversation(convID string) *model.Conversation {
+	return s.store.GetConversationByID(convID)
+}
+
+// ForceStartupSync 服务启动时强制刷新多维表格字段定义与任务记录
+func (s *WorkbenchService) ForceStartupSync() {
+	s.actorMu.Lock()
+	defer s.actorMu.Unlock()
+	log.Printf("🔄 服务启动自检: 正在强制从飞书多维表格同步最新列定义与开发项...")
+	count, err := s.SyncFromBitable(false, true)
+	if err != nil {
+		log.Printf("⚠️ 启动强制同步未完成 (继续使用本地缓存): %v", err)
+	} else {
+		log.Printf("✅ 启动自检完成: 成功加载 %d 项开发任务并更新动态列结构", count)
+	}
+}
+
+// SyncFromBitable 从飞书多维表格同步开发项与动态字段列定义
+func (s *WorkbenchService) SyncFromBitable(onlyMine bool, forceRefresh bool) (int, error) {
+	snap := s.cfg.Snapshot()
+	s.store.SetStatusFieldName(snap.Bitable.FieldMapping.Status)
+
+	// 0. 同步通讯录成员信息与真实头像
+	if members, err := s.bitableService.FetchProjectMembers(); err == nil && len(members) > 0 {
+		if saveErr := s.store.SaveProjectMembers(members); saveErr != nil {
+			log.Printf("⚠️ 保存项目通讯录成员失败: %v", saveErr)
+		} else {
+			log.Printf("👥 成功同步项目通讯录成员 %d 位及其飞书头像", len(members))
+		}
+	}
+
+	// 1. 同步飞书多维表格字段列定义
+	fields, err := s.bitableService.FetchTableFields(forceRefresh)
+	if err == nil && len(fields) > 0 {
+		if saveErr := s.store.SaveBitableFields(fields); saveErr != nil {
+			log.Printf("⚠️ 保存多维表格字段定义失败: %v", saveErr)
+		}
+	}
+
+	if snap.Server.Mock || !bitableConfigured(&snap) {
+		if snap.Server.Mock {
+			if seedErr := s.store.SeedDemoDataIfEmpty(); seedErr != nil {
+				log.Printf("⚠️ 灌入演示种子数据失败: %v", seedErr)
+			}
+		}
+		tasks := s.store.GetTasks("", "")
+		return len(tasks), nil
+	}
+
+	// 2. 同步任务数据行
+	remoteTasks, err := s.bitableService.FetchTasks(onlyMine)
+	if err != nil {
+		return 0, fmt.Errorf("拉取多维表格失败: %w", err)
+	}
+
+	// 远端返回 0 条而本地非空：多半是权限或视图过滤问题，拒绝用空结果清空本地
+	if len(remoteTasks) == 0 && len(s.store.GetAllTasks()) > 0 {
+		return 0, errors.New("远端返回 0 条开发项，已保留本地数据（可能是权限或视图过滤导致）")
+	}
+
+	// 强制刷新或全量同步时，完全替换本地任务，彻底清理切换表格前遗留的历史任务
+	if forceRefresh || !onlyMine {
+		if err := s.store.ReplaceTasks(remoteTasks); err != nil {
+			return 0, fmt.Errorf("保存多维表格任务失败: %w", err)
+		}
+	} else {
+		if err := s.store.BatchUpsertTasks(remoteTasks); err != nil {
+			return 0, fmt.Errorf("保存多维表格任务失败: %w", err)
+		}
+	}
+
+	return len(remoteTasks), nil
+}
+
+// GetBitableFields 获取多维表格的动态列结构元数据
+func (s *WorkbenchService) GetBitableFields() []model.BitableField {
+	fields, err := s.bitableService.FetchTableFields(false)
+	if err == nil && len(fields) > 0 {
+		return fields
+	}
+	return s.store.GetBitableFields()
+}
+
+// GetTasks 获取任务列表。「和我相关」默认用配置里的当前开发者姓名。
+func (s *WorkbenchService) GetTasks(onlyMine bool, status string) []*model.Task {
+	return s.GetTasksFor(onlyMine, status, "", "")
+}
+
+// GetTasksFor 获取任务列表。onlyMine 时优先用登录用户的姓名（其次 open_id），不再把全员过滤绑死在同一条配置上。
+func (s *WorkbenchService) GetTasksFor(onlyMine bool, status, actorName, actorOpenID string) []*model.Task {
+	var filterAssignee string
+	if onlyMine {
+		filterAssignee = strings.TrimSpace(actorName)
+		if filterAssignee == "" {
+			filterAssignee = strings.TrimSpace(actorOpenID)
+		}
+		if filterAssignee == "" {
+			snap := s.cfg.Snapshot()
+			filterAssignee = snap.Bitable.CurrentUser
+			if filterAssignee == "" {
+				filterAssignee = snap.Feishu.MyUserName
+			}
+		}
+	}
+	return s.store.GetTasks(filterAssignee, status)
+}
+
+// GetTaskByID 获取单个任务详情
+func (s *WorkbenchService) GetTaskByID(taskID string) *model.Task {
+	return s.store.GetTaskByID(taskID)
+}
+
+// UpdateTaskStatus 更新任务状态（并可选写回多维表格）。
+// 本地更新成功但回写失败时，返回 (任务副本, 包装了 ErrWritebackFailed 的错误)。
+func (s *WorkbenchService) UpdateTaskStatus(taskID string, status model.TaskStatus, syncToBitable bool) (*model.Task, error) {
+	snap := s.cfg.Snapshot()
+	task, err := s.store.UpdateTaskStatusWithField(taskID, status, snap.Bitable.FieldMapping.Status)
+	if err != nil {
+		return nil, err
+	}
+
+	// 同步写回多维表格
+	var writebackErr error
+	if syncToBitable && !snap.Server.Mock && task.BitableRecordID != "" && bitableConfigured(&snap) {
+		if err := s.bitableService.UpdateRecordStatus(task.BitableRecordID, status); err != nil {
+			log.Printf("⚠️ 任务 %s 状态回写多维表格失败: %v", task.Code, err)
+			writebackErr = fmt.Errorf("%w: %v", ErrWritebackFailed, err)
+		}
+	}
+
+	// 向当前任务的所有活跃会话追加一条系统状态变更消息
+	convs := s.store.GetConversationsByTaskID(taskID)
+	for _, c := range convs {
+		sysMsg := &model.Message{
+			ID:             fmt.Sprintf("msg_sys_%d", time.Now().UnixNano()),
+			ConversationID: c.ID,
+			TaskCode:       task.Code,
+			SenderType:     "system",
+			SenderName:     "系统通知",
+			MsgType:        "text",
+			Content:        fmt.Sprintf("📌 任务状态已更新为：**%s**", mapStatusText(status)),
+			CreatedAt:      time.Now(),
+		}
+		if err := s.store.AddMessage(sysMsg); err != nil {
+			log.Printf("⚠️ 追加状态变更系统消息失败 (会话 %s): %v", c.ID, err)
+		}
+	}
+
+	if writebackErr != nil {
+		return task, writebackErr
+	}
+	return task, nil
+}
+
+// GetStatusOptions 「开发状态」列的可选项：mock/离线时返回静态的真实选项列表，否则实时读取多维表格字段选项
+func (s *WorkbenchService) GetStatusOptions() ([]string, error) {
+	snap := s.cfg.Snapshot()
+	if isOffline(&snap) {
+		out := make([]string, len(devStatusOptions))
+		copy(out, devStatusOptions)
+		return out, nil
+	}
+	return s.bitableService.GetFieldOptions(snap.Bitable.FieldMapping.Status)
+}
+
+// progressFromOption 由状态选项推断进度：「进行中 30%」→30、已完成→100、未开始→0；无法推断返回 -1（不改进度）
+func progressFromOption(option string) int {
+	o := strings.TrimSpace(option)
+	switch o {
+	case "已完成":
+		return 100
+	case "未开始":
+		return 0
+	}
+	if i := strings.IndexAny(o, "%％"); i > 0 {
+		j := i
+		for j > 0 && o[j-1] >= '0' && o[j-1] <= '9' {
+			j--
+		}
+		if n, err := strconv.Atoi(o[j:i]); err == nil && n >= 0 && n <= 100 {
+			return n
+		}
+	}
+	return -1
+}
+
+// UpdateTaskStatusOption 按多维表格「开发状态」真实选项修改任务状态。
+// 注意与旧 UpdateTaskStatus 的语义不同：非离线时先回写多维表格，回写失败直接返回（包装 ErrWritebackFailed）且不改本地，
+// 避免本地与多维表格的选项不一致；回写成功后才更新本地 Fields[状态列]/Status 并向该任务的会话追加系统消息。返回任务副本。
+func (s *WorkbenchService) UpdateTaskStatusOption(taskID, option string) (*model.Task, error) {
+	option = strings.TrimSpace(option)
+	task := s.store.GetTaskByID(taskID)
+	if task == nil {
+		return nil, fmt.Errorf("任务不存在: %s", taskID)
+	}
+
+	options, err := s.GetStatusOptions()
+	if err != nil {
+		return nil, fmt.Errorf("读取开发状态选项失败: %w", err)
+	}
+	valid := false
+	for _, o := range options {
+		if o == option {
+			valid = true
+			break
+		}
+	}
+	if !valid || option == "" {
+		return nil, fmt.Errorf("无此状态选项：%s", option)
+	}
+
+	snap := s.cfg.Snapshot()
+	statusField := snap.Bitable.FieldMapping.Status
+	if !isOffline(&snap) {
+		if task.BitableRecordID == "" {
+			return nil, fmt.Errorf("%w: 任务 %s 未关联多维表格记录", ErrWritebackFailed, task.Code)
+		}
+		if err := s.bitableService.UpdateRecordSelect(task.BitableRecordID, statusField, option); err != nil {
+			log.Printf("⚠️ 任务 %s 状态选项回写多维表格失败（本地未修改）: %v", task.Code, err)
+			return nil, fmt.Errorf("%w: %v", ErrWritebackFailed, err)
+		}
+	}
+
+	updated, err := s.store.UpdateTaskStatusOption(taskID, statusField, option, feishu.ParseStatusText(option), progressFromOption(option))
+	if err != nil {
+		return nil, err
+	}
+
+	// 向当前任务的所有会话追加一条系统状态变更消息
+	for _, c := range s.store.GetConversationsByTaskID(taskID) {
+		sysMsg := &model.Message{
+			ID:             fmt.Sprintf("msg_sys_%d", time.Now().UnixNano()),
+			ConversationID: c.ID,
+			TaskCode:       updated.Code,
+			SenderType:     "system",
+			SenderName:     "系统通知",
+			MsgType:        "text",
+			Content:        fmt.Sprintf("📌 任务状态已更新为：**%s**", option),
+			CreatedAt:      time.Now(),
+		}
+		if err := s.store.AddMessage(sysMsg); err != nil {
+			log.Printf("⚠️ 追加状态变更系统消息失败 (会话 %s): %v", c.ID, err)
+		}
+	}
+	return updated, nil
+}
+
+// devDocMockMode 与 feishu.DriveSecureService 判断是否生成模拟文档的条件保持一致
+func devDocMockMode(snap *config.AppConfig) bool {
+	return snap.Server.Mock || strings.TrimSpace(snap.Feishu.AppID) == ""
+}
+
+// currentOpenID 当前个人授权用户的 Open ID（未授权返回空）
+func (s *WorkbenchService) currentOpenID() string {
+	if a := s.client.GetUserAuth(); a != nil {
+		return a.OpenID
+	}
+	return ""
+}
+
+// ensureDevDoc 获取个人凭据私密云文档：已存文档的凭据摘要相同（且同一授权人、同一模式）则直接复用，否则新建并保存。
+func (s *WorkbenchService) ensureDevDoc(task *model.Task, snap *config.AppConfig) (*feishu.SecureDocResult, error) {
+	s.devDocMu.Lock()
+	defer s.devDocMu.Unlock()
+
+	dev := snap.Developer
+	hash := feishu.DevProfileHash(&dev)
+	mock := devDocMockMode(snap)
+	openID := s.currentOpenID()
+
+	if rec := s.store.GetDevDoc(); rec != nil && rec.Token != "" && rec.Hash == hash && rec.Mock == mock &&
+		(rec.OwnerOpenID == "" || openID == "" || rec.OwnerOpenID == openID) {
+		return &feishu.SecureDocResult{
+			DocToken:    rec.Token,
+			DocURL:      rec.URL,
+			Summary:     "开发机与 Git 连接信息已写入私密文档（仅本人可见，复用已有文档）",
+			ContentHash: rec.Hash,
+		}, nil
+	}
+
+	doc, err := s.createDevDoc(task, &dev)
+	if err != nil {
+		return nil, err
+	}
+	if doc == nil {
+		return nil, errors.New("凭据文档创建结果为空")
+	}
+	if doc.ContentHash == "" {
+		doc.ContentHash = hash
+	}
+	rec := &model.DevDocRecord{
+		Token:       doc.DocToken,
+		URL:         doc.DocURL,
+		Hash:        doc.ContentHash,
+		OwnerOpenID: openID,
+		Mock:        mock,
+		CreatedAt:   time.Now(),
+	}
+	if err := s.store.SaveDevDoc(rec); err != nil {
+		// 文档已建好，本次照常使用；只是下次无法复用
+		log.Printf("⚠️ 保存凭据文档记录失败（下次将重新创建）: %v", err)
+	}
+	return doc, nil
+}
+
+// GetDevDocInfo 当前保存的个人凭据私密云文档（供页面展示），没有则 ok=false
+func (s *WorkbenchService) GetDevDocInfo() (url string, createdAt time.Time, ok bool) {
+	rec := s.store.GetDevDoc()
+	if rec == nil || rec.URL == "" {
+		return "", time.Time{}, false
+	}
+	return rec.URL, rec.CreatedAt, true
+}
+
+// RotateDevDoc 清掉已保存的凭据文档记录，下次附带凭据发起时重新生成
+func (s *WorkbenchService) RotateDevDoc() error {
+	s.devDocMu.Lock()
+	defer s.devDocMu.Unlock()
+	return s.store.ClearDevDoc()
+}
+
+// DispatchTask 向飞书「iBPC呆呆鸟群」发起新的开发任务话题；req.AttachDevProfile 为 true 时把个人开发机与 Git 信息加密打包送达呆呆鸟。
+// 当 req.TaskID 为空或为 general 时，发起不关联特定开发项的通用协同话题（类似呆呆鸟）
+func (s *WorkbenchService) DispatchTask(req model.DispatchTaskReq) (*model.Conversation, *model.Message, error) {
+	snap := s.cfg.Snapshot()
+
+	var task *model.Task
+	reqTaskID := strings.TrimSpace(req.TaskID)
+	if reqTaskID != "" && reqTaskID != "general" && reqTaskID != "none" {
+		task = s.store.GetTaskByID(reqTaskID)
+		if task == nil {
+			return nil, nil, fmt.Errorf("开发任务不存在: %s", reqTaskID)
+		}
+	}
+
+	title := strings.TrimSpace(req.ConversationTitle)
+	if title == "" {
+		if task != nil {
+			existingConvs := s.store.GetConversationsByTask(task.ID, task.Code)
+			baseTitle := fmt.Sprintf("%s 方案协同", task.Code)
+			if strings.TrimSpace(task.Title) != "" {
+				baseTitle = fmt.Sprintf("%s %s", task.Code, task.Title)
+			}
+			if len(existingConvs) >= 1 {
+				title = fmt.Sprintf("%s-%d", baseTitle, len(existingConvs)+1)
+			} else {
+				title = baseTitle
+			}
+		} else {
+			title = "通用协同会话"
+		}
+	}
+	titleRunes := []rune(title)
+	if len(titleRunes) > 20 {
+		title = string(titleRunes[:20])
+	}
+
+	// 严格按请求决定是否附带个人凭据私密文档（通用会话同样支持）；凭据未变化时复用同一份文档。
+	// 创建失败则中止发起，不使用假链接兜底
+	var secureDoc *feishu.SecureDocResult
+	if req.AttachDevProfile {
+		doc, err := s.ensureDevDoc(task, &snap)
+		if err != nil {
+			return nil, nil, fmt.Errorf("创建凭据私密文档失败，已中止发起: %w", err)
+		}
+		secureDoc = doc
+	}
+
+	var rootMsgID, threadID string
+	var err error
+
+	if !snap.Server.Mock && snap.Feishu.AppID != "" && snap.Feishu.GroupChatID != "" {
+		rootMsgID, threadID, err = s.imService.DispatchTaskTopic(task, title, req.InitialPrompt, secureDoc)
+		if err != nil {
+			return nil, nil, fmt.Errorf("向飞书群【%s】发起话题失败: %w", snap.Feishu.GroupName, err)
+		}
+	} else if snap.Server.Mock {
+		rootMsgID = fmt.Sprintf("om_mock_%d", time.Now().UnixNano())
+		threadID = fmt.Sprintf("omt_mock_%d", time.Now().UnixNano())
+	} else {
+		return nil, nil, fmt.Errorf("未配置飞书群聊或 AppID，无法发起真实话题")
+	}
+
+	now := time.Now()
+	convID := fmt.Sprintf("conv_%s", rootMsgID)
+	taskID := ""
+	taskCode := ""
+	if task != nil {
+		taskID = task.ID
+		taskCode = task.Code
+	}
+
+	creatorID := snap.Developer.FeishuOpenID
+	creatorName := snap.Developer.DeveloperName
+	creatorAvatar := s.store.GetUserAvatar(creatorName)
+	if task != nil && task.Assignee != "" {
+		primary := strings.TrimSpace(strings.Split(strings.Split(task.Assignee, ",")[0], "，")[0])
+		if primary != "" {
+			creatorName = primary
+			creatorAvatar = s.store.GetUserAvatar(primary)
+		}
+	}
+
+	conv := &model.Conversation{
+		ID:       convID,
+		TaskID:   taskID,
+		TaskCode: taskCode,
+		// 新建时用户已在弹窗里选定开发项或「不关联」。同步不要再按标题里的编号改写这次选择。
+		BindingManual: true,
+		Title:         title,
+		RootMessageID: rootMsgID,
+		ThreadID:      threadID,
+		ChatID:        snap.Feishu.GroupChatID,
+		CreatorID:     creatorID,
+		CreatorName:   creatorName,
+		CreatorAvatar: creatorAvatar,
+		Status:        "active",
+		MessageCount:  1,
+		LastMessageAt: now,
+		CreatedAt:     now,
+		UpdatedAt:     now,
+	}
+
+	if secureDoc != nil {
+		conv.DocToken = secureDoc.DocToken
+		conv.DocURL = secureDoc.DocURL
+	}
+
+	// AddConversation 落盘失败时会自行回滚内存插入
+	if err := s.store.AddConversation(conv); err != nil {
+		return nil, nil, fmt.Errorf("保存新会话失败: %w", err)
+	}
+
+	userContent := req.InitialPrompt
+	if userContent == "" {
+		if task == nil {
+			var sb strings.Builder
+			sb.WriteString("【通用技术协同】\n")
+			sb.WriteString(fmt.Sprintf("会话主题: %s\n\n", title))
+			if secureDoc != nil {
+				sb.WriteString("请查收私密开发机与Git环境文档，并针对上述主题协助解答或梳理技术实现方案！")
+			} else {
+				sb.WriteString("请针对上述主题协助解答或梳理技术实现方案！")
+			}
+			userContent = sb.String()
+		} else {
+			existingConvs := s.store.GetConversationsByTask(task.ID, task.Code)
+			priorCount := len(existingConvs) - 1
+			if priorCount < 0 {
+				priorCount = 0
+			}
+
+			var sb strings.Builder
+			if priorCount == 0 {
+				sb.WriteString("【开发任务协同】\n")
+				sb.WriteString(fmt.Sprintf("开发编号: %s\n", task.Code))
+				sb.WriteString(fmt.Sprintf("任务名称: %s\n", task.Title))
+				if task.Module != "" {
+					sb.WriteString(fmt.Sprintf("所属模块: %s\n", task.Module))
+				}
+				if task.FSDocURL != "" {
+					sb.WriteString(fmt.Sprintf("FS功能文档: %s\n", task.FSDocURL))
+				}
+				sb.WriteString(fmt.Sprintf("需求描述: %s\n\n", task.Description))
+				if secureDoc != nil {
+					sb.WriteString("请结合上述FS功能说明书与需求，查收私密开发机与Git环境文档并推进开发！")
+				} else {
+					sb.WriteString("请结合上述FS功能说明书与需求推进开发！")
+				}
+			} else {
+				sb.WriteString(fmt.Sprintf("【阶段协同与交接推进 - 第 %d 轮】\n", priorCount+1))
+				sb.WriteString(fmt.Sprintf("开发编号: %s\n", task.Code))
+				sb.WriteString(fmt.Sprintf("任务名称: %s\n", task.Title))
+				if task.Module != "" {
+					sb.WriteString(fmt.Sprintf("所属模块: %s\n", task.Module))
+				}
+				// 注意：conv.DocURL 是个人凭据私密文档（会复用同一份），不是阶段交接文档，不能当作交接文档展示
+				var prevTitle string
+				for _, c := range existingConvs {
+					if c.ID != conv.ID {
+						prevTitle = c.Title
+					}
+				}
+				if prevTitle != "" {
+					sb.WriteString(fmt.Sprintf("前期会话: %s\n", prevTitle))
+				}
+				sb.WriteString("交接文档: [阶段交接与成果文档]\n")
+				if task.FSDocURL != "" {
+					sb.WriteString(fmt.Sprintf("FS功能文档: %s\n", task.FSDocURL))
+				}
+				sb.WriteString(fmt.Sprintf("需求描述: %s\n\n", task.Description))
+				sb.WriteString("本轮为增量阶段协同，请结合【前期交接文档】与上一轮成果继续推进！")
+			}
+			userContent = sb.String()
+		}
+	}
+
+	userMsg := &model.Message{
+		ID:             fmt.Sprintf("msg_%d", now.UnixNano()),
+		ConversationID: conv.ID,
+		TaskCode:       taskCode,
+		FeishuMsgID:    rootMsgID,
+		SenderType:     "user",
+		SenderName:     snap.Feishu.MyUserName,
+		SenderAvatar:   s.getUserAvatarByName(snap.Feishu.MyUserName),
+		MsgType:        "text",
+		Content:        userContent,
+		CreatedAt:      now,
+	}
+	if err := s.store.AddMessage(userMsg); err != nil {
+		// 话题已在飞书发出，不能整体失败；消息仍保留在内存中，下次落盘时写入
+		log.Printf("⚠️ 保存发起消息失败 (会话 %s): %v", conv.ID, err)
+	}
+
+	// 只有 mock/离线模式才用本地模拟器生成呆呆鸟回复（每条用户消息都回复）；真实模式等待飞书里的真实回复同步回来
+	if isOffline(&snap) {
+		dev := snap.Developer
+		if botMsg := s.simulator.GenerateReply(task, conv, userContent, &dev); botMsg != nil {
+			if err := s.store.AddMessage(botMsg); err != nil {
+				log.Printf("⚠️ 保存模拟回复失败 (会话 %s): %v", conv.ID, err)
+			}
+		}
+	}
+
+	// 不再在发起会话时自动改状态：开发状态只由用户按多维表格真实选项显式修改，避免写入表中不存在的选项
+	return conv, userMsg, nil
+}
+
+// CreateConversation 为开发任务增加新的关联会话
+func (s *WorkbenchService) CreateConversation(taskID, title, prompt string, attachDevProfile bool) (*model.Conversation, error) {
+	req := model.DispatchTaskReq{
+		TaskID:            taskID,
+		ConversationTitle: title,
+		InitialPrompt:     prompt,
+		AttachDevProfile:  attachDevProfile,
+	}
+	conv, _, err := s.DispatchTask(req)
+	return conv, err
+}
+
+// BindConversation 把会话绑定到开发项，或在 taskID 为空 / general / none 时去掉绑定。
+// 话题本身保留，之后仍可收发消息。用户这次选择会记为手动绑定，飞书同步不再按标题改写。
+// taskID 可以是任务 ID，也可以是开发编号。登录用户（admin 与 member）均可调用，与发消息同一写权限。
+func (s *WorkbenchService) BindConversation(convID, taskID string) (*model.Conversation, error) {
+	convID = strings.TrimSpace(convID)
+	if s.store.GetConversationByID(convID) == nil {
+		return nil, fmt.Errorf("%w: %s", storage.ErrConversationNotFound, convID)
+	}
+
+	taskID = strings.TrimSpace(taskID)
+	unbind := taskID == "" || strings.EqualFold(taskID, "general") || strings.EqualFold(taskID, "none")
+
+	var task *model.Task
+	if !unbind {
+		task = s.store.GetTaskByID(taskID)
+		if task == nil {
+			task = s.store.GetTaskByCode(taskID)
+		}
+		if task == nil {
+			return nil, fmt.Errorf("%w: %s", ErrTaskNotFound, taskID)
+		}
+	}
+
+	if err := s.store.UpdateConversationFn(convID, func(c *model.Conversation) {
+		c.BindingManual = true
+		if unbind {
+			c.TaskID = ""
+			c.TaskCode = ""
+			return
+		}
+		c.TaskID = task.ID
+		c.TaskCode = task.Code
+	}); err != nil {
+		return nil, err
+	}
+	return s.store.GetConversationByID(convID), nil
+}
+
+// SyncGroupTopicsFromFeishu 从飞书群拉取话题帖子并与本地会话同步。
+// 10 秒节流 + 单飞：同一时刻只跑一个，节流期内或已有同步在跑时直接返回上次结果。
+func (s *WorkbenchService) SyncGroupTopicsFromFeishu() error {
+	s.topicMu.Lock()
+	if s.topicRunning || (!s.topicLastRun.IsZero() && time.Since(s.topicLastRun) < topicSyncInterval) {
+		err := s.topicLastErr
+		s.topicMu.Unlock()
+		return err
+	}
+	s.topicRunning = true
+	s.topicMu.Unlock()
+
+	err := s.syncGroupTopicsOnce()
+
+	s.topicMu.Lock()
+	s.topicRunning = false
+	s.topicLastRun = time.Now()
+	s.topicLastErr = err
+	s.topicMu.Unlock()
+	return err
+}
+
+func (s *WorkbenchService) syncGroupTopicsOnce() error {
+	snap := s.cfg.Snapshot()
+	fetch := s.fetchGroupTopics
+	if fetch == nil {
+		if snap.Server.Mock || s.imService == nil {
+			return nil
+		}
+		fetch = s.imService.FetchGroupTopics
+	}
+
+	topics, err := fetch(snap.Feishu.GroupChatID)
+	if err != nil {
+		return err
+	}
+
+	allTasks := s.store.GetAllTasks()
+	matchTask := func(text string) (string, string) {
+		text = strings.ToUpper(text)
+		for _, task := range allTasks {
+			cleanCode := strings.ToUpper(strings.TrimSpace(task.Code))
+			if cleanCode != "" && strings.Contains(text, cleanCode) {
+				return task.ID, task.Code
+			}
+		}
+		return "", ""
+	}
+
+	now := time.Now()
+	return s.store.BatchConversations(func(b *storage.ConversationBatch) {
+		for _, topic := range topics {
+			if topic == nil || topic.MessageID == "" {
+				continue
+			}
+			existing := b.FindByRootOrThread(topic.MessageID, topic.ThreadID)
+
+			if existing != nil {
+				before := *existing
+				// 尚未绑定、且用户没有手动清空过时，才按标题/正文里的开发编号补绑定。
+				// 已有绑定，或 BindingManual（用户选定 / 去掉绑定）时，同步绝不改写。
+				if !existing.BindingManual && existing.TaskID == "" {
+					if id, code := matchTask(topic.Title + " " + topic.Content); id != "" {
+						if existing.TaskCode == "" || strings.EqualFold(strings.TrimSpace(existing.TaskCode), strings.TrimSpace(code)) {
+							existing.TaskID = id
+							existing.TaskCode = code
+						}
+					}
+				}
+				if topic.Title != "" {
+					existing.Title = topic.Title
+				}
+				if topic.ThreadID != "" {
+					existing.ThreadID = topic.ThreadID
+				}
+				if topic.SenderID != "" {
+					existing.CreatorID = topic.SenderID
+				}
+				if topic.SenderName != "" {
+					existing.CreatorName = topic.SenderName
+				}
+				if topic.SenderAvatar != "" {
+					existing.CreatorAvatar = topic.SenderAvatar
+				}
+				if topic.CreateTime.After(existing.LastMessageAt) {
+					existing.LastMessageAt = topic.CreateTime
+				}
+				if *existing != before {
+					existing.UpdatedAt = now
+					b.MarkChanged()
+				}
+				continue
+			}
+
+			matchedTaskID, matchedTaskCode := matchTask(topic.Title + " " + topic.Content)
+			b.Add(&model.Conversation{
+				ID:            fmt.Sprintf("conv_%s", topic.MessageID),
+				TaskID:        matchedTaskID,
+				TaskCode:      matchedTaskCode,
+				Title:         topic.Title,
+				RootMessageID: topic.MessageID,
+				ThreadID:      topic.ThreadID,
+				ChatID:        snap.Feishu.GroupChatID,
+				CreatorID:     topic.SenderID,
+				CreatorName:   topic.SenderName,
+				CreatorAvatar: topic.SenderAvatar,
+				Status:        "active",
+				MessageCount:  1,
+				LastMessageAt: topic.CreateTime,
+				CreatedAt:     topic.CreateTime,
+				UpdatedAt:     now,
+			})
+		}
+	})
+}
+
+// GetTaskConversations 获取某个开发任务关联的所有会话列表（按显式绑定过滤）
+func (s *WorkbenchService) GetTaskConversations(taskID string) []*model.Conversation {
+	s.TriggerNewMessageCheck()
+	if err := s.SyncGroupTopicsFromFeishu(); err != nil {
+		log.Printf("⚠️ 同步飞书群话题失败: %v", err)
+	}
+
+	task := s.store.GetTaskByID(taskID)
+	if task == nil {
+		task = s.store.GetTaskByCode(taskID)
+	}
+
+	taskCode := ""
+	realTaskID := taskID
+	if task != nil {
+		taskCode = task.Code
+		realTaskID = task.ID
+	}
+
+	convs := s.store.GetConversationsByTask(realTaskID, taskCode)
+	if convs == nil {
+		return []*model.Conversation{}
+	}
+	return convs
+}
+
+// GetAllConversations 获取所有会话列表
+func (s *WorkbenchService) GetAllConversations() []*model.Conversation {
+	s.TriggerNewMessageCheck()
+	if err := s.SyncGroupTopicsFromFeishu(); err != nil {
+		log.Printf("⚠️ 同步飞书群话题失败: %v", err)
+	}
+	convs := s.store.GetAllConversations()
+	if convs == nil {
+		return []*model.Conversation{}
+	}
+	return convs
+}
+
+// GetGeneralConversations 获取不关联开发项的通用会话列表
+func (s *WorkbenchService) GetGeneralConversations() []*model.Conversation {
+	s.TriggerNewMessageCheck()
+	if err := s.SyncGroupTopicsFromFeishu(); err != nil {
+		log.Printf("⚠️ 同步飞书群话题失败: %v", err)
+	}
+	convs := s.store.GetGeneralConversations()
+	if convs == nil {
+		return []*model.Conversation{}
+	}
+	return convs
+}
+
+// isRemoteRoot 根消息是否为真实飞书消息（非 mock/种子/测试）
+func isRemoteRoot(rootID string) bool {
+	return rootID != "" && strings.HasPrefix(rootID, "om_") &&
+		!strings.HasPrefix(rootID, "om_mock_") &&
+		!strings.HasPrefix(rootID, "om_seed_") &&
+		!strings.HasPrefix(rootID, "om_test_")
+}
+
+// beginThreadFetch 会话级 5 秒节流 + 单飞；返回 true 表示本次需要真正拉取
+func (s *WorkbenchService) beginThreadFetch(convID string) bool {
+	s.threadMu.Lock()
+	defer s.threadMu.Unlock()
+	if s.threadRunning[convID] {
+		return false
+	}
+	if last, ok := s.threadLastRun[convID]; ok && time.Since(last) < threadFetchInterval {
+		return false
+	}
+	s.threadRunning[convID] = true
+	return true
+}
+
+func (s *WorkbenchService) endThreadFetch(convID string) {
+	s.threadMu.Lock()
+	defer s.threadMu.Unlock()
+	delete(s.threadRunning, convID)
+	s.threadLastRun[convID] = time.Now()
+}
+
+// GetConversationMessages 获取会话历史消息（即「打开/刷新当前会话」）：清除新消息标记，
+// 再从飞书话题拉取全量消息并与本地消息合并（拉取失败时保留本地）
+func (s *WorkbenchService) GetConversationMessages(convID string) []*model.Message {
+	conv := s.store.GetConversationByID(convID)
+	if conv == nil {
+		return nil
+	}
+	if conv.HasNew {
+		if err := s.store.ClearConversationNew(conv.ID); err != nil {
+			log.Printf("⚠️ 清除会话新消息标记失败 (会话 %s): %v", conv.ID, err)
+		}
+	}
+
+	snap := s.cfg.Snapshot()
+	if !snap.Server.Mock && isRemoteRoot(conv.RootMessageID) && s.beginThreadFetch(conv.ID) {
+		feishuMsgs, err := s.imService.FetchThreadMessages(conv.ThreadID, conv.RootMessageID)
+		s.endThreadFetch(conv.ID)
+		if err != nil {
+			log.Printf("⚠️ 拉取飞书话题消息失败 (会话 %s)，保留本地消息: %v", conv.ID, err)
+		} else if len(feishuMsgs) > 0 {
+			for _, m := range feishuMsgs {
+				if m == nil {
+					continue
+				}
+				m.ConversationID = conv.ID
+				m.TaskCode = conv.TaskCode
+			}
+			merged, mergeErr := s.store.MergeConversationMessages(conv.ID, feishuMsgs)
+			if mergeErr != nil {
+				log.Printf("⚠️ 合并飞书话题消息失败 (会话 %s): %v", conv.ID, mergeErr)
+			} else {
+				return withResourceURLs(conv.ID, merged)
+			}
+		}
+	}
+
+	return withResourceURLs(conv.ID, s.store.GetMessagesByConversationID(convID))
+}
+
+// TriggerNewMessageCheck 触发一次其他会话的「有无新消息」低频检查：30 秒节流 + 单飞，在后台 goroutine 执行，立即返回。
+// 检查结果写回会话的 has_new，下一次拉会话列表时可见。mock 模式不检查。
+func (s *WorkbenchService) TriggerNewMessageCheck() {
+	snap := s.cfg.Snapshot()
+	if snap.Server.Mock || s.fetchThreadLatest == nil {
+		return
+	}
+	s.newCheckMu.Lock()
+	if s.newCheckRunning || (!s.newCheckLastRun.IsZero() && time.Since(s.newCheckLastRun) < newCheckInterval) {
+		s.newCheckMu.Unlock()
+		return
+	}
+	s.newCheckRunning = true
+	s.newCheckMu.Unlock()
+
+	go func() {
+		defer func() {
+			if r := recover(); r != nil {
+				log.Printf("⚠️ 新消息检查异常: %v", r)
+			}
+			s.newCheckMu.Lock()
+			s.newCheckRunning = false
+			s.newCheckLastRun = time.Now()
+			s.newCheckMu.Unlock()
+		}()
+		s.actorMu.Lock()
+		defer s.actorMu.Unlock()
+		s.checkNewMessagesOnce()
+	}()
+}
+
+// recentlyFetched 会话在 d 时间内拉过全量消息（当前打开的会话）
+func (s *WorkbenchService) recentlyFetched(convID string, d time.Duration) bool {
+	s.threadMu.Lock()
+	defer s.threadMu.Unlock()
+	if s.threadRunning[convID] {
+		return true
+	}
+	last, ok := s.threadLastRun[convID]
+	return ok && time.Since(last) < d
+}
+
+// checkNewMessagesOnce 对最近活跃的会话（最多 30 个）各取话题最新一条消息并与本地比较，有新消息则标记 has_new。
+// 未授权/授权失效时静默结束；单个会话失败不影响其他会话，失败只汇总记一条日志。返回本轮新标记的会话数。
+func (s *WorkbenchService) checkNewMessagesOnce() int {
+	convs := s.store.GetAllConversations()
+	sort.SliceStable(convs, func(i, j int) bool {
+		return convs[i].LastMessageAt.After(convs[j].LastMessageAt)
+	})
+
+	var updates []storage.RemoteLatest
+	failed := 0
+	var firstErr error
+	checked := 0
+	for _, c := range convs {
+		if checked >= newCheckMaxConvs {
+			break
+		}
+		// 只检查真实飞书话题（thread_id 形如 omt_xxx；部分旧数据用根消息 ID 兜底，不能作为 thread 容器查询）
+		if !isRemoteRoot(c.RootMessageID) || !strings.HasPrefix(c.ThreadID, "omt_") {
+			continue
+		}
+		checked++
+		if s.recentlyFetched(c.ID, newCheckSkipRecent) {
+			continue // 当前打开的会话由 5 秒全量拉取负责
+		}
+		msgID, at, err := s.fetchThreadLatest(c.ThreadID)
+		if err != nil {
+			if errors.Is(err, feishu.ErrUserAuthRequired) || errors.Is(err, feishu.ErrUserAuthExpired) {
+				return 0 // 未授权：静默跳过本轮
+			}
+			failed++
+			if firstErr == nil {
+				firstErr = err
+			}
+			continue
+		}
+		if msgID != "" {
+			updates = append(updates, storage.RemoteLatest{ConvID: c.ID, MsgID: msgID, At: at})
+		}
+	}
+	if failed > 0 {
+		log.Printf("⚠️ 新消息检查：%d 个会话查询失败（首个错误: %v）", failed, firstErr)
+	}
+	if len(updates) == 0 {
+		return 0
+	}
+	flagged, err := s.store.ApplyRemoteLatest(updates)
+	if err != nil {
+		log.Printf("⚠️ 新消息检查结果保存失败: %v", err)
+		return 0
+	}
+	return len(flagged)
+}
+
+// SendMessage 在工作台对话框中发送消息（类似网页呆呆鸟），与飞书话题双向互通
+func (s *WorkbenchService) SendMessage(convID string, req model.SendMessageReq) (*model.Message, *model.Message, error) {
+	conv := s.store.GetConversationByID(convID)
+	if conv == nil {
+		return nil, nil, fmt.Errorf("会话不存在: %s", convID)
+	}
+	snap := s.cfg.Snapshot()
+
+	var task *model.Task
+	if conv.TaskID != "" {
+		task = s.store.GetTaskByID(conv.TaskID)
+	}
+	if task == nil && conv.TaskCode != "" {
+		task = s.store.GetTaskByCode(conv.TaskCode)
+	}
+
+	now := time.Now()
+	userMsg := &model.Message{
+		ID:             fmt.Sprintf("msg_%d", now.UnixNano()),
+		ConversationID: conv.ID,
+		TaskCode:       conv.TaskCode,
+		SenderType:     "user",
+		SenderName:     snap.Feishu.MyUserName,
+		SenderAvatar:   s.getUserAvatarByName(snap.Feishu.MyUserName),
+		MsgType:        "text",
+		Content:        req.Content,
+		CreatedAt:      now,
+	}
+
+	isLocalOrMock := snap.Server.Mock ||
+		strings.HasPrefix(conv.RootMessageID, "om_mock_") ||
+		strings.HasPrefix(conv.RootMessageID, "om_seed_") ||
+		strings.HasPrefix(conv.RootMessageID, "om_test_") ||
+		strings.HasPrefix(conv.ID, "conv_test_") ||
+		conv.RootMessageID == ""
+
+	if !isLocalOrMock {
+		replyMsgID, err := s.imService.SendThreadReply(conv.RootMessageID, req.Content)
+		if err != nil {
+			// 未授权/授权过期：原样包装返回，便于调用方 errors.Is 判断并提示去授权
+			if errors.Is(err, feishu.ErrUserAuthRequired) || errors.Is(err, feishu.ErrUserAuthExpired) {
+				return nil, nil, fmt.Errorf("发送消息到飞书群话题失败: %w", err)
+			}
+			errStr := err.Error()
+			// 如果是飞书侧报 99992354 (message_id not exist)，说明远端消息不存在或被删除，平滑降级为本地协同流
+			if strings.Contains(errStr, "99992354") || strings.Contains(errStr, "not exist") {
+				log.Printf("[SendMessage] 话题根消息 %s 在飞书群中不存在(已删除或已失效)，降级为本地协同记录: %v", conv.RootMessageID, err)
+			} else {
+				return nil, nil, fmt.Errorf("发送消息到飞书群话题失败: %w", err)
+			}
+		} else {
+			userMsg.FeishuMsgID = replyMsgID
+		}
+	}
+
+	if err := s.store.AddMessage(userMsg); err != nil {
+		return nil, nil, err
+	}
+
+	// 通用会话（task == nil）同样需要回复；但只有 mock/离线模式才用本地模拟器生成（每条用户消息都回复），
+	// 真实模式不插入模拟回复，等待飞书话题里呆呆鸟的真实回复同步回来
+	var botMsg *model.Message
+	if isOffline(&snap) {
+		dev := snap.Developer
+		botMsg = s.simulator.GenerateReply(task, conv, req.Content, &dev)
+		if botMsg != nil {
+			if err := s.store.AddMessage(botMsg); err != nil {
+				log.Printf("⚠️ 保存模拟回复失败 (会话 %s): %v", conv.ID, err)
+			}
+		}
+	}
+
+	return userMsg, botMsg, nil
+}
+
+func mapStatusText(status model.TaskStatus) string {
+	switch status {
+	case model.StatusPending:
+		return "待开发"
+	case model.StatusInProgress:
+		return "进行中"
+	case model.StatusReview:
+		return "联调中"
+	case model.StatusDone:
+		return "已完成"
+	case model.StatusBlocked:
+		return "已挂起"
+	default:
+		return string(status)
+	}
+}
+
+// GetUserAuth 获取当前用户的飞书个人身份授权状态
+func (s *WorkbenchService) GetUserAuth() *model.FeishuUserAuth {
+	return s.client.GetUserAuth()
+}
+
+// GenerateOAuthURL 生成引导用户在飞书网页端授权的 URL
+func (s *WorkbenchService) GenerateOAuthURL(redirectURI, state string) string {
+	return s.client.GenerateOAuthURL(redirectURI, state)
+}
+
+// GetBitableTables 获取当前凭证可见的所有多维表格工作表
+func (s *WorkbenchService) GetBitableTables() ([]model.BitableTableInfo, error) {
+	snap := s.cfg.Snapshot()
+	return s.bitableService.GetTables(snap.Bitable.AppToken)
+}
+
+// TestBitableAccess 测试当前凭证对指定多维表格的读取权限
+func (s *WorkbenchService) TestBitableAccess() (map[string]interface{}, error) {
+	snap := s.cfg.Snapshot()
+	appToken := snap.Bitable.AppToken
+	if appToken == "" {
+		return nil, fmt.Errorf("多维表格 app_token 未配置")
+	}
+
+	path := fmt.Sprintf("/open-apis/bitable/v1/apps/%s/tables?page_size=100", appToken)
+	respBytes, err := s.client.DoRequest("GET", path, nil)
+	if err != nil {
+		return nil, err
+	}
+
+	var resp struct {
+		Code int    `json:"code"`
+		Msg  string `json:"msg"`
+		Data struct {
+			Items []struct {
+				TableID string `json:"table_id"`
+				Name    string `json:"name"`
+			} `json:"items"`
+		} `json:"data"`
+	}
+	if err := json.Unmarshal(respBytes, &resp); err != nil {
+		return nil, fmt.Errorf("解析飞书多维表格响应失败: %w", err)
+	}
+	if resp.Code != 0 {
+		return nil, fmt.Errorf("飞书接口返回错误 [code=%d]: %s", resp.Code, resp.Msg)
+	}
+
+	auth := s.client.GetUserAuth()
+	operator := "企业自建应用 (WorkBuddy)"
+	if auth != nil && auth.AccessToken != "" {
+		name := auth.Name
+		if name == "" {
+			name = snap.Bitable.CurrentUser
+		}
+		if auth.OpenID != "" {
+			operator = fmt.Sprintf("个人身份 (%s / %s)", name, auth.OpenID)
+		} else {
+			operator = fmt.Sprintf("个人身份 (%s)", name)
+		}
+	}
+
+	return map[string]interface{}{
+		"success":     true,
+		"operator":    operator,
+		"table_count": len(resp.Data.Items),
+		"tables":      resp.Data.Items,
+	}, nil
+}
+
+func (s *WorkbenchService) getUserAvatarByName(name string) string {
+	if avatar := s.store.GetUserAvatar(name); avatar != "" {
+		return avatar
+	}
+	if name == "李涛涛" || name == "" {
+		return "https://s1-imfile.feishucdn.com/static-resource/v1/v3_00i2_90d3d546-c9eb-4555-a610-e0d39a8deb6g~?image_size=72x72&cut_type=default-face&quality=&format=jpeg&sticker_format=.webp"
+	}
+	return ""
+}
+
+// GetUserAvatars 获取通讯录人员姓名与飞书头像映射字典
+func (s *WorkbenchService) GetUserAvatars() map[string]string {
+	members := s.store.GetProjectMembers()
+	avatars := make(map[string]string)
+	for _, m := range members {
+		if m.Name != "" && m.AvatarURL != "" {
+			avatars[m.Name] = m.AvatarURL
+		}
+		if m.OpenID != "" && m.AvatarURL != "" {
+			avatars[m.OpenID] = m.AvatarURL
+		}
+	}
+	// 呆呆鸟官方头像与李涛涛兜底
+	avatars["呆呆鸟"] = "https://s1-imfile.feishucdn.com/static-resource/v1/v3_0013i_62c3c241-fd87-4e38-be56-05b699bf1b2g~?image_size=100x100&cut_type=&quality=&format=jpeg&sticker_format=.webp"
+	if _, ok := avatars["李涛涛"]; !ok {
+		avatars["李涛涛"] = "https://s1-imfile.feishucdn.com/static-resource/v1/v3_00i2_90d3d546-c9eb-4555-a610-e0d39a8deb6g~?image_size=72x72&cut_type=default-face&quality=&format=jpeg&sticker_format=.webp"
+	}
+	return avatars
+}
+
+// GetProjectMembers 获取所有缓存的项目成员
+func (s *WorkbenchService) GetProjectMembers() map[string]model.UserProfileInfo {
+	return s.store.GetProjectMembers()
+}

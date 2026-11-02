@@ -1,0 +1,1327 @@
+package feishu
+
+import (
+	"encoding/json"
+	"fmt"
+	"net/url"
+	"regexp"
+	"strconv"
+	"strings"
+	"sync"
+	"time"
+
+	"ibpc-workbench/config"
+	"ibpc-workbench/model"
+)
+
+const (
+	// maxBitablePages 多维表格列表接口翻页上限（防止 page_token 异常导致死循环）
+	maxBitablePages = 50
+	// fieldSelectSingle / fieldSelectMulti 多维表格单选 / 多选字段类型
+	fieldSelectSingle = 3
+	fieldSelectMulti  = 4
+)
+
+// cstZone 多维表格日期统一按东八区换算
+var cstZone = time.FixedZone("CST", 8*3600)
+
+type BitableService struct {
+	client *Client
+	cfg    *config.AppConfig
+
+	fieldMu       sync.RWMutex
+	cachedFields  []model.BitableField
+	lastFieldSync time.Time
+
+	memberMu      sync.RWMutex
+	cachedMembers map[string]model.UserProfileInfo
+	// memberByRecord 通讯录 record_id → 人员（用于解析关联字段只返回 record_ids 的情况）
+	memberByRecord map[string]model.UserProfileInfo
+
+	// tableMu 保护 appToken+表名 → table_id 的解析缓存
+	tableMu    sync.Mutex
+	tableCache map[string]string
+}
+
+func NewBitableService(client *Client, cfg *config.AppConfig) *BitableService {
+	return &BitableService{
+		client:         client,
+		cfg:            cfg,
+		cachedMembers:  make(map[string]model.UserProfileInfo),
+		memberByRecord: make(map[string]model.UserProfileInfo),
+		tableCache:     make(map[string]string),
+	}
+}
+
+// bitableFieldItem 字段定义（含单选/多选选项）
+type bitableFieldItem struct {
+	FieldID   string `json:"field_id"`
+	FieldName string `json:"field_name"`
+	Type      int    `json:"type"`
+	UIType    string `json:"ui_type"`
+	IsPrimary bool   `json:"is_primary"`
+	Property  *struct {
+		Options []struct {
+			ID   string `json:"id"`
+			Name string `json:"name"`
+		} `json:"options"`
+	} `json:"property"`
+}
+
+func (f bitableFieldItem) optionNames() []string {
+	if f.Property == nil {
+		return nil
+	}
+	names := make([]string, 0, len(f.Property.Options))
+	for _, o := range f.Property.Options {
+		if o.Name != "" {
+			names = append(names, o.Name)
+		}
+	}
+	return names
+}
+
+type bitableRecordItem struct {
+	RecordID string                 `json:"record_id"`
+	Fields   map[string]interface{} `json:"fields"`
+}
+
+// bitablePageEnvelope 多维表格列表接口通用分页响应
+type bitablePageEnvelope struct {
+	Code int    `json:"code"`
+	Msg  string `json:"msg"`
+	Data struct {
+		HasMore   bool            `json:"has_more"`
+		PageToken string          `json:"page_token"`
+		Items     json.RawMessage `json:"items"`
+	} `json:"data"`
+}
+
+// requestErr 包装请求错误：网络错误（netError）与飞书接口错误（apiError / ErrUserAuthExpired）保留原始类型，信息中不含「网络异常」误导
+func requestErr(what string, err error) error {
+	return fmt.Errorf("请求%s失败: %w", what, err)
+}
+
+// fetchAllPages 按 has_more/page_token 循环翻页 GET basePath，每页 items 交给 onItems 解析
+func (b *BitableService) fetchAllPages(basePath string, q url.Values, what string, onItems func(items json.RawMessage) error) error {
+	if q == nil {
+		q = url.Values{}
+	}
+	pageToken := ""
+	for page := 0; page < maxBitablePages; page++ {
+		if pageToken != "" {
+			q.Set("page_token", pageToken)
+		} else {
+			q.Del("page_token")
+		}
+		respBytes, err := b.client.DoRequest("GET", basePath+"?"+q.Encode(), nil)
+		if err != nil {
+			return requestErr(what, err)
+		}
+		var env bitablePageEnvelope
+		if err := json.Unmarshal(respBytes, &env); err != nil {
+			return fmt.Errorf("解析%s响应失败: %w", what, err)
+		}
+		if env.Code != 0 {
+			return fmt.Errorf("%s接口返回错误 [code=%d]: %s", what, env.Code, env.Msg)
+		}
+		if len(env.Data.Items) > 0 && string(env.Data.Items) != "null" {
+			if err := onItems(env.Data.Items); err != nil {
+				return fmt.Errorf("解析%s数据失败: %w", what, err)
+			}
+		}
+		if !env.Data.HasMore || env.Data.PageToken == "" {
+			return nil
+		}
+		pageToken = env.Data.PageToken
+	}
+	return fmt.Errorf("%s翻页超过 %d 页上限，已中止", what, maxBitablePages)
+}
+
+// listTables 翻页拉取多维表格下全部可见数据表
+func (b *BitableService) listTables(appToken string) ([]model.BitableTableInfo, error) {
+	var tables []model.BitableTableInfo
+	q := url.Values{}
+	q.Set("page_size", "100")
+	path := fmt.Sprintf("/open-apis/bitable/v1/apps/%s/tables", url.PathEscape(appToken))
+	err := b.fetchAllPages(path, q, "多维表格数据表列表", func(items json.RawMessage) error {
+		var page []model.BitableTableInfo
+		if err := json.Unmarshal(items, &page); err != nil {
+			return err
+		}
+		tables = append(tables, page...)
+		return nil
+	})
+	if err != nil {
+		return nil, err
+	}
+	return tables, nil
+}
+
+// listRecords 翻页拉取数据表全部记录
+func (b *BitableService) listRecords(appToken, tableID, viewID, what string) ([]bitableRecordItem, error) {
+	var records []bitableRecordItem
+	q := url.Values{}
+	q.Set("page_size", "500")
+	if viewID != "" {
+		q.Set("view_id", viewID)
+	}
+	path := fmt.Sprintf("/open-apis/bitable/v1/apps/%s/tables/%s/records", url.PathEscape(appToken), url.PathEscape(tableID))
+	err := b.fetchAllPages(path, q, what, func(items json.RawMessage) error {
+		var page []bitableRecordItem
+		if err := json.Unmarshal(items, &page); err != nil {
+			return err
+		}
+		records = append(records, page...)
+		return nil
+	})
+	if err != nil {
+		return nil, err
+	}
+	return records, nil
+}
+
+// listFieldDefs 翻页拉取数据表全部字段定义（含选项）
+func (b *BitableService) listFieldDefs(appToken, tableID string) ([]bitableFieldItem, error) {
+	var defs []bitableFieldItem
+	q := url.Values{}
+	q.Set("page_size", "100")
+	path := fmt.Sprintf("/open-apis/bitable/v1/apps/%s/tables/%s/fields", url.PathEscape(appToken), url.PathEscape(tableID))
+	err := b.fetchAllPages(path, q, "多维表格字段定义", func(items json.RawMessage) error {
+		var page []bitableFieldItem
+		if err := json.Unmarshal(items, &page); err != nil {
+			return err
+		}
+		defs = append(defs, page...)
+		return nil
+	})
+	if err != nil {
+		return nil, err
+	}
+	return defs, nil
+}
+
+// ExtractTableIDFromInput 从用户输入中提取 table_id 或表名 (支持直接传 tbl_xxx、表名、或包含 ?table=tbl_xxx 的完整飞书链接)
+func ExtractTableIDFromInput(input string) string {
+	input = strings.TrimSpace(input)
+	if strings.Contains(input, "table=") {
+		u, err := url.Parse(input)
+		if err == nil {
+			if tbl := u.Query().Get("table"); tbl != "" {
+				return tbl
+			}
+		}
+	}
+	return input
+}
+
+// identityLabel 当前请求身份的可读描述
+func (b *BitableService) identityLabel() string {
+	id := b.client.currentIdentity()
+	if name, ok := strings.CutPrefix(id, "user:"); ok {
+		return "用户 " + name
+	}
+	return "应用身份"
+}
+
+// resolveTableID 解析目标数据表 ID（若配置的是表名如“开发清单”，通过飞书 OpenAPI 精确匹配查询其真实 table_id，结果按 appToken+表名缓存）
+func (b *BitableService) resolveTableID(appToken, tableIDOrName string) (string, error) {
+	tableIDOrName = ExtractTableIDFromInput(tableIDOrName)
+	if strings.HasPrefix(tableIDOrName, "tbl") {
+		return tableIDOrName, nil
+	}
+	if tableIDOrName == "" {
+		tableIDOrName = "开发清单"
+	}
+
+	cacheKey := appToken + "\x00" + tableIDOrName
+	b.tableMu.Lock()
+	if id, ok := b.tableCache[cacheKey]; ok {
+		b.tableMu.Unlock()
+		return id, nil
+	}
+	b.tableMu.Unlock()
+
+	tables, err := b.listTables(appToken)
+	if err != nil {
+		return "", err
+	}
+
+	var available []string
+	for _, item := range tables {
+		available = append(available, fmt.Sprintf("「%s」", item.Name))
+		if item.Name == tableIDOrName {
+			b.tableMu.Lock()
+			if b.tableCache == nil {
+				b.tableCache = make(map[string]string)
+			}
+			b.tableCache[cacheKey] = item.TableID
+			b.tableMu.Unlock()
+			return item.TableID, nil
+		}
+	}
+
+	visible := "无"
+	if len(available) > 0 {
+		visible = strings.Join(available, "、")
+	}
+	return "", fmt.Errorf("未在多维表格中找到名为「%s」的数据表（本次使用身份：%s；该身份可见的数据表：%s）。建议：在多维表格高级权限中给应用所在角色开通该表，或完成个人授权；也可在配置中直接填写 table_id（tbl 开头）",
+		tableIDOrName, b.identityLabel(), visible)
+}
+
+// GetTables 获取当前多维表格应用下所有可见的数据表列表
+func (b *BitableService) GetTables(appToken string) ([]model.BitableTableInfo, error) {
+	if appToken == "" {
+		appToken = b.cfg.Bitable.AppToken
+	}
+	return b.listTables(appToken)
+}
+
+// FetchTableFields 获取飞书多维表格的所有字段定义（支持缓存与定期/强制刷新；网络请求不持有锁）
+func (b *BitableService) FetchTableFields(forceRefresh bool) ([]model.BitableField, error) {
+	b.fieldMu.RLock()
+	if !forceRefresh && len(b.cachedFields) > 0 && time.Since(b.lastFieldSync) < 10*time.Minute {
+		fields := b.cachedFields
+		b.fieldMu.RUnlock()
+		return fields, nil
+	}
+	b.fieldMu.RUnlock()
+
+	appToken := b.cfg.Bitable.AppToken
+	tableID := b.cfg.Bitable.TableID
+
+	var fields []model.BitableField
+	// 若处于 Mock 或未填写表格 Token，返回标准预设字段
+	if b.cfg.Server.Mock || appToken == "" || tableID == "" || strings.HasPrefix(appToken, "bascnAbCd") {
+		fields = getDefaultSchemaFields(b.cfg)
+	} else {
+		realTableID, err := b.resolveTableID(appToken, tableID)
+		if err != nil {
+			return nil, err
+		}
+		defs, err := b.listFieldDefs(appToken, realTableID)
+		if err != nil {
+			return nil, fmt.Errorf("获取多维表格字段定义失败: %w", err)
+		}
+		for _, item := range defs {
+			fields = append(fields, model.BitableField{
+				FieldID:   item.FieldID,
+				FieldName: item.FieldName,
+				Type:      item.Type,
+				UIType:    item.UIType,
+				IsPrimary: item.IsPrimary,
+			})
+		}
+	}
+
+	b.fieldMu.Lock()
+	b.cachedFields = fields
+	b.lastFieldSync = time.Now()
+	b.fieldMu.Unlock()
+	return fields, nil
+}
+
+// SetCachedMembers 设置或更新项目成员缓存
+func (b *BitableService) SetCachedMembers(members map[string]model.UserProfileInfo) {
+	b.memberMu.Lock()
+	defer b.memberMu.Unlock()
+	b.cachedMembers = members
+}
+
+// FetchProjectMembers 从多维表格的「通讯录」数据表中拉取全部项目人员的真实飞书头像与信息
+func (b *BitableService) FetchProjectMembers() (map[string]model.UserProfileInfo, error) {
+	appToken := b.cfg.Bitable.AppToken
+	if appToken == "" {
+		return nil, fmt.Errorf("多维表格 app_token 未配置")
+	}
+
+	// 查找通讯录数据表
+	contactsTableID, err := b.resolveTableID(appToken, "通讯录")
+	if err != nil {
+		contactsTableID, err = b.resolveTableID(appToken, "tblkW28telFFo43o")
+		if err != nil {
+			return nil, fmt.Errorf("解析通讯录数据表失败: %w", err)
+		}
+	}
+
+	records, err := b.listRecords(appToken, contactsTableID, "", "通讯录记录")
+	if err != nil {
+		return nil, fmt.Errorf("拉取通讯录失败: %w", err)
+	}
+
+	members := make(map[string]model.UserProfileInfo)
+	byRecord := make(map[string]model.UserProfileInfo)
+
+	// 预置呆呆鸟
+	botAvatar := "https://s1-imfile.feishucdn.com/static-resource/v1/v3_0013i_62c3c241-fd87-4e38-be56-05b699bf1b2g~?image_size=100x100&cut_type=&quality=&format=jpeg&sticker_format=.webp"
+	members["呆呆鸟"] = model.UserProfileInfo{
+		Name:      "呆呆鸟",
+		AvatarURL: botAvatar,
+		Role:      "AI 智能研发助手",
+	}
+
+	for _, item := range records {
+		var name string
+		if n, ok := item.Fields["姓名"].(string); ok {
+			name = strings.TrimSpace(n)
+		}
+		var role string
+		if r, ok := item.Fields["角色"].(string); ok {
+			role = strings.TrimSpace(r)
+		}
+		var email string
+		if e, ok := item.Fields["邮箱"].(string); ok {
+			email = strings.TrimSpace(e)
+		}
+		var mobile string
+		if m, ok := item.Fields["手机"].(string); ok {
+			mobile = strings.TrimSpace(m)
+		}
+
+		var openID string
+		var avatarURL string
+		var feishuName string
+
+		// 解析飞书用户
+		if uVal, ok := item.Fields["飞书用户"]; ok && uVal != nil {
+			switch uList := uVal.(type) {
+			case []interface{}:
+				if len(uList) > 0 {
+					if uMap, ok := uList[0].(map[string]interface{}); ok {
+						if a, ok := uMap["avatar_url"].(string); ok {
+							avatarURL = a
+						}
+						if id, ok := uMap["id"].(string); ok {
+							openID = id
+						}
+						if fn, ok := uMap["name"].(string); ok {
+							feishuName = strings.TrimSpace(fn)
+						}
+					}
+				}
+			case map[string]interface{}:
+				if a, ok := uList["avatar_url"].(string); ok {
+					avatarURL = a
+				}
+				if id, ok := uList["id"].(string); ok {
+					openID = id
+				}
+				if fn, ok := uList["name"].(string); ok {
+					feishuName = strings.TrimSpace(fn)
+				}
+			}
+		}
+
+		if name == "" && feishuName != "" {
+			name = feishuName
+		}
+		if name == "" {
+			continue
+		}
+
+		info := model.UserProfileInfo{
+			Name:      name,
+			OpenID:    openID,
+			AvatarURL: avatarURL,
+			Role:      role,
+			Email:     email,
+			Mobile:    mobile,
+		}
+
+		members[name] = info
+		if item.RecordID != "" {
+			byRecord[item.RecordID] = info
+		}
+		if feishuName != "" && feishuName != name {
+			members[feishuName] = info
+		}
+		if openID != "" {
+			members[openID] = info
+		}
+		if en, ok := item.Fields["英文名/别名"].(string); ok && strings.TrimSpace(en) != "" {
+			members[strings.TrimSpace(en)] = info
+		}
+	}
+
+	b.memberMu.Lock()
+	b.cachedMembers = members
+	b.memberByRecord = byRecord
+	b.memberMu.Unlock()
+
+	return members, nil
+}
+
+// FetchTasks 从飞书多维表格获取开发任务列表（动态保留全部原始多维表格列）
+func (b *BitableService) FetchTasks(filterOnlyMine bool) ([]*model.Task, error) {
+	appToken := b.cfg.Bitable.AppToken
+	tableID := b.cfg.Bitable.TableID
+
+	if appToken == "" || tableID == "" {
+		return nil, fmt.Errorf("多维表格 app_token 或 table_id 未配置")
+	}
+
+	realTableID, err := b.resolveTableID(appToken, tableID)
+	if err != nil {
+		return nil, err
+	}
+	records, err := b.listRecords(appToken, realTableID, b.cfg.Bitable.ViewID, "多维表格记录")
+	if err != nil {
+		return nil, err
+	}
+
+	mapping := b.cfg.Bitable.FieldMapping
+	currentUser := strings.TrimSpace(b.cfg.Bitable.CurrentUser)
+	currentUserID := strings.TrimSpace(b.cfg.Feishu.MyUserID)
+
+	b.memberMu.RLock()
+	hasMembers := len(b.cachedMembers) > 0
+	hasRecordIndex := len(b.memberByRecord) > 0
+	b.memberMu.RUnlock()
+	// 成员缓存为空，或有关联字段只返回 record_ids 而尚无通讯录 record_id 索引时，拉取通讯录
+	if !hasMembers || (!hasRecordIndex && recordsHaveBareLinks(records, b.assigneeColumns(mapping))) {
+		_, _ = b.FetchProjectMembers()
+	}
+
+	var tasks []*model.Task
+	for _, item := range records {
+		task := b.mapRecordToTask(item, mapping)
+
+		// 如果要求只看“和我相关”，进行匹配
+		if filterOnlyMine && currentUser != "" {
+			assignee := strings.ToLower(task.Assignee)
+			assigneeID := strings.ToLower(task.AssigneeID)
+			target := strings.ToLower(currentUser)
+			targetID := strings.ToLower(currentUserID)
+
+			matched := strings.Contains(assignee, target) || (targetID != "" && strings.Contains(assigneeID, targetID))
+			if !matched && task.Fields != nil {
+				for _, col := range []string{"创建人", "FS顾问", "测试顾问", "开发人员", "最后更新人"} {
+					if v := task.Fields[col]; v != nil {
+						if strings.Contains(strings.ToLower(fmt.Sprintf("%v", v)), target) {
+							matched = true
+							break
+						}
+					}
+				}
+			}
+
+			if !matched {
+				continue
+			}
+		}
+
+		tasks = append(tasks, task)
+	}
+
+	return tasks, nil
+}
+
+// statusFieldCandidates 状态列候选（与 mapRecordToTask 读取顺序一致）
+func statusFieldCandidates(m config.FieldMapping) []string {
+	var cands []string
+	if m.Status != "" {
+		cands = append(cands, m.Status)
+	}
+	for _, k := range []string{"开发状态", "状态", "流程状态", "进度状态"} {
+		if k != m.Status {
+			cands = append(cands, k)
+		}
+	}
+	return cands
+}
+
+// statusOptionKeywords 内部状态 → 多维表格选项名匹配关键词（按优先级）
+var statusOptionKeywords = map[model.TaskStatus][]string{
+	model.StatusPending:    {"待开发", "未开始", "待开始", "待处理", "待"},
+	model.StatusInProgress: {"开发中", "进行中", "处理中", "进行", "开发"},
+	model.StatusReview:     {"联调", "提测", "测试", "评审", "审核"},
+	model.StatusDone:       {"已完成", "已上线", "已验收", "已交付", "完成", "上线"},
+	model.StatusBlocked:    {"挂起", "暂停", "暂缓", "阻塞", "搁置", "已延迟", "延期"},
+}
+
+// matchStatusOption 在状态列已有选项中找出与内部状态对应的选项名；找不到返回空串。
+// 候选选项必须能被 parseStatusFromChinese 解析回同一状态，避免「开发」误匹配「待开发」。
+func matchStatusOption(status model.TaskStatus, options []string) string {
+	want := mapStatusToChinese(status)
+	for _, opt := range options {
+		if strings.TrimSpace(opt) == want {
+			return opt
+		}
+	}
+	for _, kw := range statusOptionKeywords[status] {
+		for _, opt := range options {
+			if strings.Contains(opt, kw) && parseStatusFromChinese(opt) == status {
+				return opt
+			}
+		}
+	}
+	return ""
+}
+
+// UpdateRecordStatus 将工作台中的状态更新同步回写到飞书多维表格（单选列只写入已存在的选项，不新增选项）
+func (b *BitableService) UpdateRecordStatus(recordID string, status model.TaskStatus) error {
+	appToken := b.cfg.Bitable.AppToken
+	tableID := b.cfg.Bitable.TableID
+	if appToken == "" || tableID == "" || recordID == "" {
+		return fmt.Errorf("无法回写多维表格：缺少 app_token、table_id 或 record_id")
+	}
+
+	realTableID, err := b.resolveTableID(appToken, tableID)
+	if err != nil {
+		return fmt.Errorf("解析数据表失败: %w", err)
+	}
+
+	defs, err := b.listFieldDefs(appToken, realTableID)
+	if err != nil {
+		return fmt.Errorf("读取状态列定义失败: %w", err)
+	}
+	byName := make(map[string]bitableFieldItem, len(defs))
+	for _, d := range defs {
+		byName[d.FieldName] = d
+	}
+	var statusField *bitableFieldItem
+	cands := statusFieldCandidates(b.cfg.Bitable.FieldMapping)
+	for _, name := range cands {
+		if d, ok := byName[name]; ok {
+			statusField = &d
+			break
+		}
+	}
+	if statusField == nil {
+		return fmt.Errorf("多维表格中未找到状态列（已尝试：%s）", strings.Join(cands, "、"))
+	}
+
+	var value interface{} = mapStatusToChinese(status)
+	if statusField.Type == fieldSelectSingle || statusField.Type == fieldSelectMulti {
+		options := statusField.optionNames()
+		opt := matchStatusOption(status, options)
+		if opt == "" {
+			return fmt.Errorf("多维表格状态列无对应选项：%s（状态列「%s」现有选项：%s）", mapStatusToChinese(status), statusField.FieldName, strings.Join(options, "、"))
+		}
+		if statusField.Type == fieldSelectMulti {
+			value = []string{opt}
+		} else {
+			value = opt
+		}
+	}
+
+	path := fmt.Sprintf("/open-apis/bitable/v1/apps/%s/tables/%s/records/%s", url.PathEscape(appToken), url.PathEscape(realTableID), url.PathEscape(recordID))
+	body := map[string]interface{}{
+		"fields": map[string]interface{}{
+			statusField.FieldName: value,
+		},
+	}
+
+	respBytes, err := b.client.DoRequest("PUT", path, body)
+	if err != nil {
+		return fmt.Errorf("回写多维表格失败: %w", err)
+	}
+
+	var resp struct {
+		Code int    `json:"code"`
+		Msg  string `json:"msg"`
+	}
+	if err := json.Unmarshal(respBytes, &resp); err != nil {
+		return fmt.Errorf("解析多维表格回写响应失败: %w", err)
+	}
+	if resp.Code != 0 {
+		return fmt.Errorf("多维表格回写错误 [code=%d]: %s", resp.Code, resp.Msg)
+	}
+
+	return nil
+}
+
+// findFieldDef 在配置的开发清单数据表中查找指定字段定义，返回字段、appToken 与真实 table_id
+func (b *BitableService) findFieldDef(fieldName string) (*bitableFieldItem, string, string, error) {
+	appToken := b.cfg.Bitable.AppToken
+	tableID := b.cfg.Bitable.TableID
+	if appToken == "" || tableID == "" {
+		return nil, "", "", fmt.Errorf("多维表格 app_token 或 table_id 未配置")
+	}
+	fieldName = strings.TrimSpace(fieldName)
+	if fieldName == "" {
+		return nil, "", "", fmt.Errorf("字段名不能为空")
+	}
+	realTableID, err := b.resolveTableID(appToken, tableID)
+	if err != nil {
+		return nil, "", "", fmt.Errorf("解析数据表失败: %w", err)
+	}
+	defs, err := b.listFieldDefs(appToken, realTableID)
+	if err != nil {
+		return nil, "", "", fmt.Errorf("读取多维表格字段定义失败: %w", err)
+	}
+	for i := range defs {
+		if defs[i].FieldName == fieldName {
+			d := defs[i]
+			return &d, appToken, realTableID, nil
+		}
+	}
+	return nil, "", "", fmt.Errorf("多维表格中未找到字段【%s】", fieldName)
+}
+
+// GetFieldOptions 返回单选/多选字段的选项名（按飞书原顺序）；字段不是单选/多选时返回错误
+func (b *BitableService) GetFieldOptions(fieldName string) ([]string, error) {
+	field, _, _, err := b.findFieldDef(fieldName)
+	if err != nil {
+		return nil, err
+	}
+	if field.Type != fieldSelectSingle && field.Type != fieldSelectMulti {
+		return nil, fmt.Errorf("多维表格字段【%s】不是单选/多选字段", field.FieldName)
+	}
+	opts := field.optionNames()
+	if opts == nil {
+		opts = []string{}
+	}
+	return opts, nil
+}
+
+// UpdateRecordSelect 将单选/多选字段写为指定选项（选项必须已存在，不新增选项）；单选写字符串、多选写 []string
+func (b *BitableService) UpdateRecordSelect(recordID, fieldName, option string) error {
+	if strings.TrimSpace(recordID) == "" {
+		return fmt.Errorf("无法回写多维表格：缺少 record_id")
+	}
+	field, appToken, realTableID, err := b.findFieldDef(fieldName)
+	if err != nil {
+		return err
+	}
+	if field.Type != fieldSelectSingle && field.Type != fieldSelectMulti {
+		return fmt.Errorf("多维表格字段【%s】不是单选/多选字段", field.FieldName)
+	}
+	option = strings.TrimSpace(option)
+	found := false
+	for _, o := range field.optionNames() {
+		if o == option {
+			found = true
+			break
+		}
+	}
+	if !found {
+		return fmt.Errorf("多维表格【%s】无此选项：%s", field.FieldName, option)
+	}
+
+	var value interface{} = option
+	if field.Type == fieldSelectMulti {
+		value = []string{option}
+	}
+	return b.putRecordFields(appToken, realTableID, recordID, map[string]interface{}{field.FieldName: value})
+}
+
+// putRecordFields 更新一条记录的指定字段
+func (b *BitableService) putRecordFields(appToken, tableID, recordID string, fields map[string]interface{}) error {
+	path := fmt.Sprintf("/open-apis/bitable/v1/apps/%s/tables/%s/records/%s", url.PathEscape(appToken), url.PathEscape(tableID), url.PathEscape(recordID))
+	respBytes, err := b.client.DoRequest("PUT", path, map[string]interface{}{"fields": fields})
+	if err != nil {
+		return fmt.Errorf("回写多维表格失败: %w", err)
+	}
+	var resp struct {
+		Code int    `json:"code"`
+		Msg  string `json:"msg"`
+	}
+	if err := json.Unmarshal(respBytes, &resp); err != nil {
+		return fmt.Errorf("解析多维表格回写响应失败: %w", err)
+	}
+	if resp.Code != 0 {
+		return fmt.Errorf("多维表格回写错误 [code=%d]: %s", resp.Code, resp.Msg)
+	}
+	return nil
+}
+
+func (b *BitableService) mapRecordToTask(item bitableRecordItem, m config.FieldMapping) *model.Task {
+	now := time.Now()
+	task := &model.Task{
+		ID:              fmt.Sprintf("task_bt_%s", item.RecordID),
+		BitableRecordID: item.RecordID,
+		Fields:          item.Fields, // 完整保留多维表格全部动态列
+		LastSyncedAt:    now,
+		CreatedAt:       now,
+		UpdatedAt:       now,
+	}
+
+	// 1. 开发编号 (Code): 优先自定义映射 -> 序号 -> WBS编号 -> 开发编号 -> 任务编号 -> 编号 -> ID
+	code := extractString(item.Fields[m.Code])
+	if code == "" {
+		for _, k := range []string{"序号", "WBS编号", "开发编号", "任务编号", "编号", "编码", "ID"} {
+			if v := extractString(item.Fields[k]); v != "" {
+				code = v
+				break
+			}
+		}
+	}
+	if code != "" {
+		// 纯数字序号（如 3）自动格式化为标准工程编号 DEV-003
+		if n, err := strconv.Atoi(code); err == nil {
+			code = fmt.Sprintf("DEV-%03d", n)
+		}
+	} else {
+		rid := item.RecordID
+		if len(rid) > 6 {
+			rid = rid[len(rid)-6:]
+		}
+		code = fmt.Sprintf("DEV-%s", rid)
+	}
+	task.Code = code
+
+	// 2. 任务标题 (Title): 优先自定义映射 -> 开发项描述 -> 任务 -> 任务名称 -> 任务描述 -> 标题 -> 需求名称 -> 功能菜单
+	title := extractString(item.Fields[m.Title])
+	if title == "" {
+		for _, k := range []string{"开发项描述", "任务", "任务名称", "任务描述", "标题", "需求名称", "开发项", "功能菜单"} {
+			if v := extractString(item.Fields[k]); v != "" {
+				title = v
+				break
+			}
+		}
+	}
+	if title == "" {
+		title = "未命名开发项 (" + task.Code + ")"
+	}
+	task.Title = title
+
+	// 3. 需求描述 (Description): 优先自定义映射 -> 备注 -> 任务描述 -> 需求描述 -> 详细说明
+	desc := extractString(item.Fields[m.Description])
+	if desc == "" {
+		for _, k := range []string{"备注", "任务描述", "需求描述", "需求说明", "详细说明"} {
+			if v := extractString(item.Fields[k]); v != "" {
+				desc = v
+				break
+			}
+		}
+	}
+	task.Description = desc
+
+	// 4. 状态 (Status): 优先自定义映射 -> 开发状态 -> 状态 -> 流程状态 -> 进度状态
+	rawStatus := extractString(item.Fields[m.Status])
+	if rawStatus == "" {
+		for _, k := range []string{"开发状态", "状态", "流程状态", "进度状态"} {
+			if v := extractString(item.Fields[k]); v != "" {
+				rawStatus = v
+				break
+			}
+		}
+	}
+	task.Status = parseStatusFromChinese(rawStatus)
+
+	// 5. 优先级 (Priority)
+	// 仅接受可解析为 P0~P3 的值，否则留空（MVP 为模块列，不作为优先级候选）
+	priority := normalizePriority(extractString(item.Fields[m.Priority]))
+	if priority == "" {
+		for _, k := range []string{"优先级", "Priority", "重要程度"} {
+			if v := normalizePriority(extractString(item.Fields[k])); v != "" {
+				priority = v
+				break
+			}
+		}
+	}
+	task.Priority = priority
+
+	// 6. 负责人 (Assignee): 自动多源合并 (开发人员、HAND负责人、Yum负责人、FS顾问、测试顾问、参与人、负责人等)
+	// 「开发人员」等可能是关联「通讯录」的关联字段：优先取 text/text_arr，只有 record_ids 时按通讯录 record_id 映射成姓名
+	var assignees []string
+	var assigneeIDs []string
+	addAssignee := func(v interface{}) {
+		n, id := b.resolveAssignee(v)
+		if n != "" {
+			assignees = append(assignees, n)
+		}
+		if id != "" {
+			assigneeIDs = append(assigneeIDs, id)
+		}
+	}
+
+	for _, col := range b.assigneeColumns(m) {
+		if item.Fields[col] != nil {
+			addAssignee(item.Fields[col])
+		}
+	}
+
+	if len(assignees) == 0 && item.Fields["创建人"] != nil {
+		addAssignee(item.Fields["创建人"])
+	}
+
+	task.Assignee = cleanAndJoinNames(assignees)
+	task.AssigneeID = strings.Join(assigneeIDs, ", ")
+
+	// 填充责任人详情与真实飞书头像
+	if task.Assignee != "" {
+		b.memberMu.RLock()
+		members := b.cachedMembers
+		b.memberMu.RUnlock()
+
+		parts := strings.Split(task.Assignee, ",")
+		for _, p := range parts {
+			p = strings.TrimSpace(p)
+			if p == "" {
+				continue
+			}
+			au := model.AssigneeUser{Name: p}
+			if mem, ok := members[p]; ok && mem.AvatarURL != "" {
+				au.AvatarURL = mem.AvatarURL
+				au.OpenID = mem.OpenID
+			}
+			task.AssigneeUsers = append(task.AssigneeUsers, au)
+		}
+	}
+
+	// 7. 开始日期 (StartDate): 开发开始时间 -> 开始时间 -> 开始日期 -> FS开始时间 -> 计划开始时间
+	startDate := extractDate(item.Fields["开发开始时间"])
+	if startDate == "" {
+		for _, k := range []string{"开始时间", "开始日期", "FS开始时间", "计划开始时间"} {
+			if v := extractDate(item.Fields[k]); v != "" {
+				startDate = v
+				break
+			}
+		}
+	}
+	task.StartDate = startDate
+
+	// 8. 截止/结束日期 (Deadline): 优先自定义映射 -> 开发完成时间 -> 完成时间 -> 截止日期 -> 结束时间
+	deadline := extractDate(item.Fields[m.Deadline])
+	if deadline == "" {
+		for _, k := range []string{"开发完成时间", "完成时间", "截止日期", "结束时间", "期望交付时间"} {
+			if v := extractDate(item.Fields[k]); v != "" {
+				deadline = v
+				break
+			}
+		}
+	}
+	task.Deadline = deadline
+
+	// 9. 进度 (Progress: 0-100)
+	task.Progress = extractProgress(item.Fields, task.Status)
+
+	// 10. 所属模块 (Module): 优先自定义映射 -> 功能菜单 -> MVP -> 阶段 -> 所属模块 -> 模块
+	module := extractString(item.Fields[m.Module])
+	if module == "" {
+		for _, k := range []string{"功能菜单", "MVP", "阶段", "所属模块", "模块", "业务域"} {
+			if v := extractString(item.Fields[k]); v != "" {
+				module = v
+				break
+			}
+		}
+	}
+	if module == "" {
+		module = "默认模块"
+	}
+	task.Module = module
+
+	// 11. FS文档 (FSDocURL / FSDocName): 自动从多维表格开发清单中关联字段或链接提取
+	fsDocURL, fsDocName := extractFSDoc(item.Fields)
+	task.FSDocURL = fsDocURL
+	task.FSDocName = fsDocName
+
+	return task
+}
+
+// assigneeColumns 负责人候选列（自定义映射优先，去重）
+func (b *BitableService) assigneeColumns(m config.FieldMapping) []string {
+	var cols []string
+	if m.Assignee != "" {
+		cols = append(cols, m.Assignee)
+	}
+	for _, col := range []string{"开发人员", "HAND负责人", "Yum负责人", "FS顾问", "测试顾问", "参与人", "负责人", "指派给", "Owner"} {
+		if col != m.Assignee {
+			cols = append(cols, col)
+		}
+	}
+	return cols
+}
+
+// resolveAssignee 解析人员/关联字段为姓名（逗号分隔）与 ID：有文本用文本，只有通讯录 record_id 时查缓存映射
+func (b *BitableService) resolveAssignee(v interface{}) (name, id string) {
+	names, ids, recordIDs := extractAssigneeParts(v)
+	if len(names) == 0 && len(recordIDs) > 0 {
+		b.memberMu.RLock()
+		for _, rid := range recordIDs {
+			if mem, ok := b.memberByRecord[rid]; ok && mem.Name != "" {
+				names = append(names, mem.Name)
+				if mem.OpenID != "" {
+					ids = append(ids, mem.OpenID)
+				}
+			}
+		}
+		b.memberMu.RUnlock()
+	}
+	return cleanAndJoinNames(names), strings.Join(ids, ", ")
+}
+
+// recordsHaveBareLinks 是否有记录的负责人列只有关联 record_ids 而没有文本
+func recordsHaveBareLinks(records []bitableRecordItem, cols []string) bool {
+	for _, item := range records {
+		for _, col := range cols {
+			v := item.Fields[col]
+			if v == nil {
+				continue
+			}
+			names, _, recordIDs := extractAssigneeParts(v)
+			if len(names) == 0 && len(recordIDs) > 0 {
+				return true
+			}
+		}
+	}
+	return false
+}
+
+func extractFSDoc(fields map[string]interface{}) (string, string) {
+	if fields == nil {
+		return "", ""
+	}
+
+	// 1. 优先从候选列提取：FS文档、FS文档链接、FS链接、FS设计文档、FS说明书、FS、方案设计文档等
+	candidateCols := []string{
+		"FS文档", "FS文档链接", "FS链接", "FS设计文档", "FS说明书",
+		"FS", "功能说明书", "方案设计文档", "设计文档", "方案文档", "业务方案",
+	}
+	for _, col := range candidateCols {
+		if v, ok := fields[col]; ok && v != nil {
+			if u, n := extractURLAndTitle(v); u != "" {
+				if n == "" {
+					n = "FS 功能设计文档"
+				}
+				return u, n
+			}
+		}
+	}
+
+	// 2. 遍历字段名包含 "FS" 或 "说明书" 且排除时间/顾问/状态等元数据的列
+	for k, v := range fields {
+		kUpper := strings.ToUpper(k)
+		if (strings.Contains(kUpper, "FS") || strings.Contains(kUpper, "说明书") || strings.Contains(kUpper, "设计文档")) && v != nil {
+			if strings.Contains(k, "时间") || strings.Contains(k, "顾问") || strings.Contains(k, "状态") || strings.Contains(k, "人员") {
+				continue
+			}
+			if u, n := extractURLAndTitle(v); u != "" {
+				if n == "" {
+					n = k
+				}
+				return u, n
+			}
+		}
+	}
+
+	// 3. 兜底从备注中探测云文档链接
+	if v, ok := fields["备注"]; ok && v != nil {
+		if s := extractString(v); s != "" {
+			urlRe := regexp.MustCompile(`https?://[^\s)\]>"']+`)
+			if loc := urlRe.FindString(s); loc != "" && (strings.Contains(loc, "feishu.cn") || strings.Contains(loc, "larksuite.com") || strings.Contains(loc, "doc")) {
+				return loc, "备注关联设计文档"
+			}
+		}
+	}
+
+	return "", ""
+}
+
+func extractURLAndTitle(v interface{}) (string, string) {
+	if v == nil {
+		return "", ""
+	}
+	switch val := v.(type) {
+	case string:
+		s := strings.TrimSpace(val)
+		if strings.HasPrefix(s, "http://") || strings.HasPrefix(s, "https://") {
+			return s, ""
+		}
+		urlRe := regexp.MustCompile(`https?://[^\s)\]>"']+`)
+		if loc := urlRe.FindString(s); loc != "" {
+			return loc, ""
+		}
+	case map[string]interface{}:
+		link, _ := val["link"].(string)
+		if link == "" {
+			link, _ = val["url"].(string)
+		}
+		text, _ := val["text"].(string)
+		if text == "" {
+			text, _ = val["name"].(string)
+		}
+		if link != "" {
+			return strings.TrimSpace(link), strings.TrimSpace(text)
+		}
+		if text != "" {
+			if strings.HasPrefix(text, "http://") || strings.HasPrefix(text, "https://") {
+				return text, ""
+			}
+		}
+	case []interface{}:
+		for _, it := range val {
+			u, t := extractURLAndTitle(it)
+			if u != "" {
+				return u, t
+			}
+		}
+	}
+	return "", ""
+}
+
+func cleanAndJoinNames(names []string) string {
+	seen := make(map[string]bool)
+	var list []string
+	for _, n := range names {
+		for _, part := range strings.Split(n, ",") {
+			part = strings.TrimSpace(part)
+			if part != "" && !seen[part] {
+				seen[part] = true
+				list = append(list, part)
+			}
+		}
+	}
+	return strings.Join(list, ", ")
+}
+
+func getDefaultSchemaFields(cfg *config.AppConfig) []model.BitableField {
+	m := cfg.Bitable.FieldMapping
+	return []model.BitableField{
+		{FieldName: m.Code, UIType: "Text", IsPrimary: true},
+		{FieldName: m.Title, UIType: "Text"},
+		{FieldName: m.Status, UIType: "SingleSelect"},
+		{FieldName: m.Priority, UIType: "SingleSelect"},
+		{FieldName: m.Assignee, UIType: "User"},
+		{FieldName: m.Deadline, UIType: "DateTime"},
+		{FieldName: m.Module, UIType: "Text"},
+		{FieldName: m.Description, UIType: "Text"},
+	}
+}
+
+// 辅助字段解析方法
+func extractString(v interface{}) string {
+	if v == nil {
+		return ""
+	}
+	switch val := v.(type) {
+	case string:
+		return strings.TrimSpace(val)
+	case float64:
+		return strconv.FormatFloat(val, 'f', -1, 64)
+	case int64:
+		return strconv.FormatInt(val, 10)
+	case []interface{}:
+		var sb strings.Builder
+		for _, item := range val {
+			if s, ok := item.(string); ok {
+				sb.WriteString(s + " ")
+			} else if m, ok := item.(map[string]interface{}); ok {
+				if text, ok := m["text"].(string); ok {
+					sb.WriteString(text + " ")
+				}
+			}
+		}
+		return strings.TrimSpace(sb.String())
+	case map[string]interface{}:
+		if name, ok := val["name"].(string); ok {
+			return name
+		}
+		if text, ok := val["text"].(string); ok {
+			return text
+		}
+	}
+	return fmt.Sprintf("%v", v)
+}
+
+// stringList 将 []interface{} / []string 中的非空字符串取出
+func stringList(v interface{}) []string {
+	var out []string
+	switch arr := v.(type) {
+	case []interface{}:
+		for _, it := range arr {
+			if s, ok := it.(string); ok && strings.TrimSpace(s) != "" {
+				out = append(out, strings.TrimSpace(s))
+			}
+		}
+	case []string:
+		for _, s := range arr {
+			if strings.TrimSpace(s) != "" {
+				out = append(out, strings.TrimSpace(s))
+			}
+		}
+	}
+	return out
+}
+
+// extractAssigneeParts 解析人员字段 / 关联字段 / 文本：
+//   - 人员字段：[{"id":"ou_x","name":"张三"}] → names + ids(open_id)
+//   - 关联字段：[{"record_ids":["rec1"],"text":"张三","text_arr":["张三"],"table_id":"tbl"}]（优先 text_arr，其次 text）
+//     或 {"link_record_ids":["rec1"]}（只有 record_ids，交由调用方按通讯录映射）
+//   - 纯文本：原样作为姓名
+func extractAssigneeParts(v interface{}) (names, ids, recordIDs []string) {
+	if v == nil {
+		return nil, nil, nil
+	}
+	fromMap := func(m map[string]interface{}) {
+		var local []string
+		if n, ok := m["name"].(string); ok && strings.TrimSpace(n) != "" {
+			local = append(local, strings.TrimSpace(n))
+		} else if arr := stringList(m["text_arr"]); len(arr) > 0 {
+			local = append(local, arr...)
+		} else if t, ok := m["text"].(string); ok && strings.TrimSpace(t) != "" {
+			local = append(local, strings.TrimSpace(t))
+		}
+		names = append(names, local...)
+		if uid, ok := m["id"].(string); ok && uid != "" {
+			ids = append(ids, uid)
+		}
+		recordIDs = append(recordIDs, stringList(m["record_ids"])...)
+		recordIDs = append(recordIDs, stringList(m["link_record_ids"])...)
+	}
+	switch val := v.(type) {
+	case string:
+		if s := strings.TrimSpace(val); s != "" {
+			names = append(names, s)
+		}
+	case []interface{}:
+		for _, item := range val {
+			if m, ok := item.(map[string]interface{}); ok {
+				fromMap(m)
+			} else if s, ok := item.(string); ok && strings.TrimSpace(s) != "" {
+				names = append(names, strings.TrimSpace(s))
+			}
+		}
+	case map[string]interface{}:
+		fromMap(val)
+	default:
+		names = append(names, fmt.Sprintf("%v", v))
+	}
+	return names, ids, recordIDs
+}
+
+func extractProgress(fields map[string]interface{}, status model.TaskStatus) int {
+	if fields != nil {
+		// 1. 优先从专门的进度字段提取 (如 进度, 开发进度)
+		for _, k := range []string{"进度", "开发进度", "完成度", "Percent"} {
+			if v, ok := fields[k]; ok && v != nil {
+				switch val := v.(type) {
+				case float64:
+					if val <= 1.0 && val > 0 {
+						return int(val * 100)
+					}
+					return int(val)
+				case int:
+					return val
+				case string:
+					s := strings.TrimSpace(strings.TrimSuffix(val, "%"))
+					if p, err := strconv.Atoi(s); err == nil {
+						return p
+					}
+				}
+			}
+		}
+
+		// 2. 从开发状态或阶段文本中提取百分比（例如 "进行中 50%"）
+		for _, k := range []string{"开发状态", "状态"} {
+			if v, ok := fields[k]; ok && v != nil {
+				str := fmt.Sprintf("%v", v)
+				if idx := strings.Index(str, "%"); idx != -1 {
+					start := idx - 1
+					for start >= 0 && (str[start] >= '0' && str[start] <= '9') {
+						start--
+					}
+					numStr := str[start+1 : idx]
+					if p, err := strconv.Atoi(numStr); err == nil {
+						return p
+					}
+				}
+			}
+		}
+	}
+
+	// 3. 根据研发状态基准推断
+	switch status {
+	case model.StatusPending:
+		return 0
+	case model.StatusInProgress:
+		return 40
+	case model.StatusReview:
+		return 80
+	case model.StatusDone:
+		return 100
+	case model.StatusBlocked:
+		return 15
+	default:
+		return 0
+	}
+}
+
+func extractDate(v interface{}) string {
+	if v == nil {
+		return ""
+	}
+	switch val := v.(type) {
+	case float64:
+		sec := int64(val / 1000)
+		t := time.Unix(sec, 0).In(cstZone)
+		return t.Format("2006-01-02")
+	case int64:
+		t := time.Unix(val/1000, 0).In(cstZone)
+		return t.Format("2006-01-02")
+	case string:
+		return strings.TrimSpace(val)
+	}
+	return fmt.Sprintf("%v", v)
+}
+
+var priorityRe = regexp.MustCompile(`(?i)\bP\s*([0-3])\b`)
+
+// normalizePriority 将优先级文本规范为 P0~P3，无法解析返回空串
+func normalizePriority(v string) string {
+	m := priorityRe.FindStringSubmatch(strings.TrimSpace(v))
+	if m == nil {
+		return ""
+	}
+	return "P" + m[1]
+}
+
+func containsAny(s string, kws ...string) bool {
+	for _, kw := range kws {
+		if strings.Contains(s, kw) {
+			return true
+		}
+	}
+	return false
+}
+
+// ParseStatusText 解析多维表格「开发状态」等中文状态文本为内部状态。
+// 真实「开发状态」选项映射：未开始→pending；进行中 10%…90%→in_progress；已完成→done；
+// 暂缓 / 已延迟 / 已取消→blocked；不涉及→done（该开发项无需开发，视为已结清，不计入待办/进行中）；空值→pending。
+func ParseStatusText(s string) model.TaskStatus {
+	return parseStatusFromChinese(s)
+}
+
+// parseStatusFromChinese 解析多维表格状态文本：先匹配具体词，最后才匹配「待」
+func parseStatusFromChinese(raw string) model.TaskStatus {
+	s := strings.TrimSpace(strings.ToLower(raw))
+	switch {
+	case s == "":
+		return model.StatusPending
+	case strings.Contains(s, "不涉及"):
+		return model.StatusDone
+	case containsAny(s, "挂起", "暂停", "暂缓", "阻塞", "搁置", "延迟", "延期", "取消", "block", "cancel"):
+		return model.StatusBlocked
+	case containsAny(s, "已完成", "已上线", "已验收", "已交付", "done") ||
+		(strings.Contains(s, "完成") && !containsAny(s, "未完成", "待完成")) ||
+		(strings.Contains(s, "上线") && !strings.Contains(s, "待上线")):
+		return model.StatusDone
+	case containsAny(s, "测试", "提测", "联调", "评审", "审核", "review", "test"):
+		return model.StatusReview
+	case containsAny(s, "开发中", "进行中", "处理中", "进行", "progress", "doing"):
+		return model.StatusInProgress
+	case containsAny(s, "待", "未开始", "未完成", "草稿", "pending", "todo"):
+		return model.StatusPending
+	default:
+		return model.StatusInProgress
+	}
+}
+
+func mapStatusToChinese(s model.TaskStatus) string {
+	switch s {
+	case model.StatusPending:
+		return "待开发"
+	case model.StatusInProgress:
+		return "进行中"
+	case model.StatusReview:
+		return "联调中"
+	case model.StatusDone:
+		return "已完成"
+	case model.StatusBlocked:
+		return "已挂起"
+	default:
+		return "进行中"
+	}
+}

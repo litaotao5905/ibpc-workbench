@@ -1,0 +1,25 @@
+{
+ "body": {
+  "content": "{\"image_key\":\"img_v3_02170_1ade24dc-0e9b-4da0-861d-69f5c7bdda4g\"}"
+ },
+ "chat_default_name": "【百胜iBPC实施项目】呆呆鸟",
+ "chat_id": "oc_e51eed226f2b9ff50eae48c6a8c53981",
+ "chat_type": "group",
+ "create_time": "1793432151430",
+ "deleted": false,
+ "message_id": "om_x100b616debb830a4cf02bd80f04b11d",
+ "message_position": "-3",
+ "msg_type": "image",
+ "parent_id": "om_x100b616d67fa10acb0e95b69ca52baa",
+ "root_id": "om_x100b616d67fa10acb0e95b69ca52baa",
+ "sender": {
+  "id": "cli_aaba5c24a0f99bd9",
+  "id_type": "app_id",
+  "sender_type": "app",
+  "tenant_key": "17a2f2a181159740"
+ },
+ "thread_id": "omt_19801a5a5fcfdca2",
+ "thread_message_position": "7",
+ "update_time": "1793432151430",
+ "updated": false
+}

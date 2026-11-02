@@ -1,0 +1,305 @@
+package api
+
+import (
+	"encoding/json"
+	"io"
+	"net/http"
+	"net/http/httptest"
+	"net/url"
+	"os"
+	"path/filepath"
+	"strings"
+	"testing"
+
+	"ibpc-workbench/config"
+	"ibpc-workbench/model"
+	"ibpc-workbench/service"
+	"ibpc-workbench/storage"
+)
+
+func newAuthStack(t *testing.T, mock bool) (*Handler, *http.ServeMux, *config.AppConfig, func(openID, name string)) {
+	t.Helper()
+	dir := t.TempDir()
+	var currentOpenID, currentName string
+	currentOpenID = model.SeedAdminOpenID
+	currentName = model.SeedAdminName
+	feishu := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("Content-Type", "application/json")
+		switch r.URL.Path {
+		case "/open-apis/authen/v2/oauth/token":
+			_ = json.NewEncoder(w).Encode(map[string]any{
+				"code":                     0,
+				"access_token":             "u-login-" + currentOpenID,
+				"expires_in":               7200,
+				"refresh_token":            "r-login",
+				"refresh_token_expires_in": 86400,
+			})
+		case "/open-apis/authen/v1/user_info":
+			_ = json.NewEncoder(w).Encode(map[string]any{
+				"code": 0,
+				"data": map[string]any{
+					"name":       currentName,
+					"open_id":    currentOpenID,
+					"avatar_url": "https://example.com/a.png",
+				},
+			})
+		default:
+			w.WriteHeader(http.StatusNotFound)
+			_, _ = w.Write([]byte(`{"code":999,"msg":"no"}`))
+		}
+	}))
+	t.Cleanup(feishu.Close)
+
+	cfgPath := filepath.Join(dir, "config.yaml")
+	yaml := "server:\n  addr: 127.0.0.1:8099\n  data_dir: " + dir + "\n  mock: false\nfeishu:\n  app_id: cli_test\n  app_secret: secret-value\n  oauth_redirect_uri: http://127.0.0.1:8099/api/feishu/oauth/callback\n  group_chat_id: oc_test\nbitable:\n  app_token: bascnTESTTOKEN\n  table_id: tbl_test\n"
+	if mock {
+		yaml = strings.Replace(yaml, "mock: false", "mock: true", 1)
+	}
+	if err := os.WriteFile(cfgPath, []byte(yaml), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	cfg, err := config.LoadConfig(cfgPath)
+	if err != nil {
+		t.Fatal(err)
+	}
+	cfg.Feishu.BaseURL = feishu.URL
+	if mock {
+		cfg.Server.Mock = true
+	}
+	store, err := storage.NewStore(dir)
+	if err != nil {
+		t.Fatal(err)
+	}
+	svc := service.NewWorkbenchService(cfg, store)
+	h := NewHandler(cfg, svc)
+	mux := http.NewServeMux()
+	h.RegisterRoutes(mux)
+	setIdentity := func(openID, name string) {
+		currentOpenID, currentName = openID, name
+	}
+	return h, mux, cfg, setIdentity
+}
+
+func do(mux *http.ServeMux, method, target, body string, cookie *http.Cookie) *httptest.ResponseRecorder {
+	var rdr io.Reader
+	if body != "" {
+		rdr = strings.NewReader(body)
+	}
+	req := httptest.NewRequest(method, target, rdr)
+	if method != http.MethodGet && method != http.MethodHead {
+		req.Header.Set("Content-Type", "application/json")
+	}
+	if cookie != nil {
+		req.AddCookie(cookie)
+	}
+	w := httptest.NewRecorder()
+	mux.ServeHTTP(w, req)
+	return w
+}
+
+func cookieFrom(w *httptest.ResponseRecorder) *http.Cookie {
+	for _, c := range w.Result().Cookies() {
+		if c.Name == sessionCookieName {
+			return c
+		}
+	}
+	return nil
+}
+
+func TestGateBlocksAnonymousAPI(t *testing.T) {
+	_, mux, _, _ := newAuthStack(t, false)
+	w := do(mux, http.MethodGet, "/api/tasks", "", nil)
+	if w.Code != http.StatusUnauthorized {
+		t.Fatalf("未登录任务接口应 401，实际 %d %s", w.Code, w.Body.String())
+	}
+	var body map[string]any
+	if err := json.Unmarshal(w.Body.Bytes(), &body); err != nil {
+		t.Fatal(err)
+	}
+	if body["need_login"] != true || body["code"] != float64(codeLoginRequired) {
+		t.Fatalf("应返回 need_login / %d: %s", codeLoginRequired, w.Body.String())
+	}
+	health := do(mux, http.MethodGet, "/api/health", "", nil)
+	if health.Code != http.StatusOK {
+		t.Fatalf("健康检查应公开，实际 %d", health.Code)
+	}
+	cb := do(mux, http.MethodGet, "/api/feishu/oauth/callback", "", nil)
+	if cb.Code == http.StatusUnauthorized {
+		t.Fatal("OAuth 回调不应要求登录")
+	}
+}
+
+func TestOAuthLoginSessionAndRejectStranger(t *testing.T) {
+	h, mux, _, setID := newAuthStack(t, false)
+	w := do(mux, http.MethodGet, "/api/auth/login?format=json", "", nil)
+	if w.Code != http.StatusOK {
+		t.Fatalf("登录地址 %d %s", w.Code, w.Body.String())
+	}
+	var issued struct {
+		Data struct {
+			URL string `json:"url"`
+		} `json:"data"`
+	}
+	if err := json.Unmarshal(w.Body.Bytes(), &issued); err != nil {
+		t.Fatal(err)
+	}
+	u, err := url.Parse(issued.Data.URL)
+	if err != nil {
+		t.Fatal(err)
+	}
+	state := u.Query().Get("state")
+	if !strings.HasPrefix(state, "login_") {
+		t.Fatalf("登录 state 前缀不对: %s", state)
+	}
+	cb := do(mux, http.MethodGet, "/api/feishu/oauth/callback?code=abc&state="+url.QueryEscape(state), "", nil)
+	if cb.Code != http.StatusFound || cb.Header().Get("Location") != "/" {
+		t.Fatalf("登录回调应 302 到 /，实际 %d %s", cb.Code, cb.Header().Get("Location"))
+	}
+	c := cookieFrom(cb)
+	if c == nil || c.HttpOnly == false || c.Value == "" {
+		t.Fatalf("应写入 HttpOnly 会话 cookie: %+v", c)
+	}
+	me := do(mux, http.MethodGet, "/api/auth/me", "", c)
+	if me.Code != http.StatusOK || !strings.Contains(me.Body.String(), model.SeedAdminOpenID) || !strings.Contains(me.Body.String(), `"role":"admin"`) {
+		t.Fatalf("当前用户不对: %d %s", me.Code, me.Body.String())
+	}
+	if auth := h.svc.GetUserAuth(); auth == nil || auth.OpenID != model.SeedAdminOpenID || auth.AccessToken == "" {
+		t.Fatalf("登录应同时保存该用户的个人令牌: %+v", auth)
+	}
+
+	// 未开通的飞书账号不能登录，也不留令牌
+	setID("ou_ffffffffffffffffffffffffffffffff", "路人")
+	w2 := do(mux, http.MethodGet, "/api/auth/login?format=json", "", nil)
+	var issued2 struct {
+		Data struct {
+			URL string `json:"url"`
+		} `json:"data"`
+	}
+	_ = json.Unmarshal(w2.Body.Bytes(), &issued2)
+	u2, _ := url.Parse(issued2.Data.URL)
+	denied := do(mux, http.MethodGet, "/api/feishu/oauth/callback?code=nope&state="+url.QueryEscape(u2.Query().Get("state")), "", nil)
+	if denied.Code != http.StatusForbidden || !strings.Contains(denied.Body.String(), "ou_ffffffffffffffffffffffffffffffff") {
+		t.Fatalf("未开通用户应被拒绝并展示 open_id: %d %s", denied.Code, denied.Body.String())
+	}
+	if cookieFrom(denied) != nil {
+		t.Fatal("拒绝登录不应下发会话")
+	}
+	if auth := h.svc.GetUserAuth(); auth != nil && auth.OpenID == "ou_ffffffffffffffffffffffffffffffff" {
+		t.Fatal("未开通用户的令牌不应留下")
+	}
+}
+
+func TestAdminMemberPermissionsAndMockLogin(t *testing.T) {
+	h, mux, cfg, _ := newAuthStack(t, true)
+	mockRes := do(mux, http.MethodPost, "/api/auth/mock-login", "{}", nil)
+	if mockRes.Code != http.StatusOK {
+		t.Fatalf("模拟登录失败 %d %s", mockRes.Code, mockRes.Body.String())
+	}
+	adminCookie := cookieFrom(mockRes)
+	if adminCookie == nil {
+		t.Fatal("模拟登录没有 cookie")
+	}
+
+	memberID := "ou_11111111111111111111111111111111"
+	add := do(mux, http.MethodPost, "/api/admin/users", `{"open_id":"`+memberID+`","name":"王成员","role":"member"}`, adminCookie)
+	if add.Code != http.StatusOK {
+		t.Fatalf("添加成员失败 %d %s", add.Code, add.Body.String())
+	}
+	badAdmin := do(mux, http.MethodPost, "/api/admin/users", `{"open_id":"`+model.ObsoleteAdminOpenID+`","name":"旧","role":"admin"}`, adminCookie)
+	if badAdmin.Code != http.StatusBadRequest {
+		t.Fatalf("旧 ID 不应能成为管理员: %d %s", badAdmin.Code, badAdmin.Body.String())
+	}
+	demote := do(mux, http.MethodPut, "/api/admin/users/"+model.SeedAdminOpenID, `{"role":"member"}`, adminCookie)
+	if demote.Code != http.StatusBadRequest {
+		t.Fatalf("不能降级种子管理员: %d %s", demote.Code, demote.Body.String())
+	}
+	del := do(mux, http.MethodDelete, "/api/admin/users/"+model.SeedAdminOpenID, "{}", adminCookie)
+	if del.Code != http.StatusBadRequest {
+		t.Fatalf("不能删除种子管理员: %d %s", del.Code, del.Body.String())
+	}
+
+	sess, err := h.svc.CreateSession(memberID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	memberCookie := &http.Cookie{Name: sessionCookieName, Value: sess.ID}
+	forbidden := do(mux, http.MethodGet, "/api/admin/users", "", memberCookie)
+	if forbidden.Code != http.StatusForbidden {
+		t.Fatalf("成员不能管理用户: %d %s", forbidden.Code, forbidden.Body.String())
+	}
+	tasks := do(mux, http.MethodGet, "/api/tasks?only_mine=false", "", memberCookie)
+	if tasks.Code != http.StatusOK {
+		t.Fatalf("成员应能使用工作台: %d %s", tasks.Code, tasks.Body.String())
+	}
+
+	cfg.Feishu.AppID = "cli_original"
+	personal := do(mux, http.MethodPost, "/api/config", `{"server":{"mock":true},"feishu":{"app_id":"cli_hacked","app_secret":"hack"},"developer":{"server":{"host":"10.8.8.8","port":22}},"bitable":{"app_token":"bascnHACK","table_id":"tbl_hack","current_user":"王成员"}}`, memberCookie)
+	if personal.Code != http.StatusOK || !strings.Contains(personal.Body.String(), `"personal_only":true`) {
+		t.Fatalf("成员保存个人配置失败: %d %s", personal.Code, personal.Body.String())
+	}
+	if got := cfg.Snapshot().Feishu.AppID; got != "cli_original" {
+		t.Fatalf("成员改掉了飞书 app_id: %s", got)
+	}
+	if got := cfg.Snapshot().Bitable.AppToken; got == "bascnHACK" {
+		t.Fatal("成员改掉了多维表格 app_token")
+	}
+	if got := cfg.Snapshot().Developer.Server.Host; got != "10.8.8.8" {
+		t.Fatalf("个人开发机未保存: %s", got)
+	}
+
+	out := do(mux, http.MethodPost, "/api/auth/logout", "{}", adminCookie)
+	if out.Code != http.StatusOK {
+		t.Fatal(out.Body.String())
+	}
+	if do(mux, http.MethodGet, "/api/auth/me", "", adminCookie).Code != http.StatusUnauthorized {
+		t.Fatal("退出后会话应失效")
+	}
+}
+
+func TestMockLoginDisabledOutsideMock(t *testing.T) {
+	_, mux, _, _ := newAuthStack(t, false)
+	w := do(mux, http.MethodPost, "/api/auth/mock-login", "{}", nil)
+	if w.Code != http.StatusForbidden {
+		t.Fatalf("非 mock 模式应拒绝模拟登录: %d %s", w.Code, w.Body.String())
+	}
+}
+
+func TestProtectStaticRedirectsGuests(t *testing.T) {
+	h, mux, _, _ := newAuthStack(t, true)
+	var got string
+	next := http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		got = r.URL.Path
+		w.WriteHeader(http.StatusOK)
+		_, _ = io.WriteString(w, "page")
+	})
+	guard := h.ProtectStatic(next)
+	req := httptest.NewRequest(http.MethodGet, "/", nil)
+	req.Header.Set("Accept", "text/html")
+	w := httptest.NewRecorder()
+	guard.ServeHTTP(w, req)
+	if w.Code != http.StatusFound || w.Header().Get("Location") != "/login" {
+		t.Fatalf("未登录首页应跳到 /login，实际 %d %s", w.Code, w.Header().Get("Location"))
+	}
+	req = httptest.NewRequest(http.MethodGet, "/login", nil)
+	w = httptest.NewRecorder()
+	guard.ServeHTTP(w, req)
+	if got != "/login.html" || w.Code != http.StatusOK {
+		t.Fatalf("登录页应改写到 /login.html，path=%s code=%d", got, w.Code)
+	}
+	req = httptest.NewRequest(http.MethodGet, "/app.js", nil)
+	w = httptest.NewRecorder()
+	guard.ServeHTTP(w, req)
+	if w.Code != http.StatusUnauthorized {
+		t.Fatalf("未登录脚本应 401，实际 %d", w.Code)
+	}
+
+	login := do(mux, http.MethodPost, "/api/auth/mock-login", "{}", nil)
+	c := cookieFrom(login)
+	req = httptest.NewRequest(http.MethodGet, "/app.js", nil)
+	req.AddCookie(c)
+	w = httptest.NewRecorder()
+	guard.ServeHTTP(w, req)
+	if w.Code != http.StatusOK || got != "/app.js" {
+		t.Fatalf("登录后应能取到前端资源 path=%s code=%d", got, w.Code)
+	}
+}

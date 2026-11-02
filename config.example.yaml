@@ -1,0 +1,92 @@
+# ==========================================
+# iBPC 开发工作台 - 配置文件模板 (config.example.yaml)
+# 代码分发与异机部署时，请复制为 config.yaml 并按需调整参数
+# ==========================================
+
+server:
+  # 服务监听地址与端口。控制台必须先用飞书登录，默认仍只监听本机回环地址 127.0.0.1:8099。
+  # Docker 部署时容器内需监听 0.0.0.0：docker-compose.yml 已通过环境变量 ADDR=0.0.0.0:8099 覆盖（不会写回本文件），
+  # 并把端口只映射到宿主机 127.0.0.1:8099。不要把这里改成 0.0.0.0 直接裸跑。
+  addr: "127.0.0.1:8099"
+  # 本地持久化数据目录（存储任务状态、多会话记录、离线缓存）
+  data_dir: "data"
+  # 是否开启离线模拟模式（true：无需飞书鉴权，使用内置示例数据和智能呆呆鸟模拟器）
+  mock: false
+
+feishu:
+  # 所有群消息（发起话题、话题内回复）都以开发者本人的飞书身份发送；未完成个人授权时直接报错并提示去授权，不再用应用身份兜底。
+  # 需在飞书开放平台为本应用开通以下「用户身份」权限并发布版本后再授权：
+  #   offline_access、bitable:app、im:message、im:message.send_as_user、im:message:readonly、
+  #   im:chat:read、docx:document、docs:permission.setting:write_only
+  # 授权后工作台在后台自动续期（每 5 分钟检查一次）；飞书规定授权满 365 天须重新授权一次。
+  #
+  # 飞书企业自建应用的 App ID 与 App Secret
+  # app_secret 没有内置默认值；推荐留空并通过环境变量 FEISHU_APP_SECRET 注入（环境变量注入的值不会被写回本文件）
+  app_id: "cli_xxxxxxxxxxxxxxxx"
+  app_secret: ""
+  base_url: "https://open.feishu.cn"
+  # 飞书网页授权回调地址：必须与开放平台「安全设置 → 重定向 URL」逐字一致（协议/主机/端口/路径/末尾斜杠）
+  # 登录和「绑定个人令牌」共用这一条路径。本机用下面这一行；生产改为
+  # https://ibpc.hand-drive.cn/api/feishu/oauth/callback
+  # 也可用环境变量 FEISHU_OAUTH_REDIRECT_URI 覆盖（不会写回本文件）。两套环境都要用时，两个 URL 都要加进白名单。
+  oauth_redirect_uri: "http://127.0.0.1:8099/api/feishu/oauth/callback"
+
+  # 飞书目标群聊：「iBPC呆呆鸟群」的 Chat ID
+  group_chat_id: "oc_xxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx"
+
+  # 呆呆鸟机器人信息（仅用于识别/展示机器人消息；发消息不再 @ 呆呆鸟）
+  bot_user_id: "ou_b57b7cff2d42fc926320f4b1337467e8"
+  bot_name: "呆呆鸟"
+
+  # 当前开发者本人标识。工作台管理员不看这里，而以种子 Open ID 为准：
+  # ou_addef40d53fdd4b54cd6011bbe9cc01c（李涛涛）。旧 ID ou_c43348da78d122f43dc21302b938e30f 已停用，不是管理员。
+  my_user_name: "李涛涛"
+  my_user_id: "ou_addef40d53fdd4b54cd6011bbe9cc01c"
+
+# ========================================================
+# 个人开发机与 Git 全局环境配置 (敏感信息，严禁在群内明文公开)
+# 发起会话勾选「附带开发环境」时，系统以本人身份创建私密云文档（仅本人可见），凭据未变化时复用同一份文档，凭据变化才新建
+# ========================================================
+developer:
+  developer_name: "李涛涛"
+  employee_id: "EMP20261028"
+  feishu_open_id: "ou_addef40d53fdd4b54cd6011bbe9cc01c"
+  
+  # 个人专属开发机
+  server:
+    host: "192.168.1.120"
+    port: 22
+    username: "work"
+    password: "YourDevServerPassword"
+    ssh_key: ""
+    work_dir: "/home/work/workspace/ibpc-project"
+
+  # 个人 Git 代码仓与访问凭据
+  git:
+    repo_url: "https://gitlab.example.com/ibpc/ibpc-core.git"
+    username: "litaotao"
+    token: "replace-with-git-token"
+    branch: "feature/DEV-2026"
+
+  # 扩展环境变量
+  custom_env:
+    GO_VERSION: "go1.22"
+    NODE_ENV: "development"
+
+bitable:
+  enabled: true
+  app_token: "bascnxxxxxxxxxxxxxxxxxxxxxx"
+  table_id: "tblxxxxxxxxxxxxxx"
+  view_id: ""
+  current_user: "李涛涛"
+
+  field_mapping:
+    code: "序号"
+    title: "开发项描述"
+    description: "备注"
+    status: "开发状态"
+    # 注意：不要映射到「MVP」列（其内容是「02 蓝筹」这类批次，不是优先级）
+    priority: "优先级"
+    assignee: "开发人员"
+    deadline: "开发完成时间"
+    module: "功能菜单"

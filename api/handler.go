@@ -1,0 +1,1073 @@
+package api
+
+import (
+	"crypto/rand"
+	"encoding/hex"
+	"encoding/json"
+	"errors"
+	"fmt"
+	"html"
+	"mime"
+	"net/http"
+	"net/url"
+	"strconv"
+	"strings"
+	"sync"
+	"time"
+
+	"ibpc-workbench/config"
+	"ibpc-workbench/feishu"
+	"ibpc-workbench/model"
+	"ibpc-workbench/service"
+	"ibpc-workbench/storage"
+)
+
+type Handler struct {
+	cfg *config.AppConfig
+	svc *service.WorkbenchService
+
+	// oauthStates 记录已签发的 OAuth state（防 CSRF），值为 oauthStateRecord
+	oauthStates sync.Map
+
+	// assumeUser 仅测试使用：非空时，没有会话 cookie 的请求视为该用户已登录。
+	assumeUser *model.WorkbenchUser
+}
+
+// oauthStateRecord 区分工作台登录与个人令牌绑定，二者共用 /api/feishu/oauth/callback。
+type oauthStateRecord struct {
+	purpose   string
+	expiresAt time.Time
+}
+
+const oauthStateTTL = 10 * time.Minute
+
+// oauthRedirectURI 返回配置中固定的回调地址。
+// 授权请求与 code 换 token 必须使用同一个、且与开放平台登记逐字一致的值，
+// 因此不再按浏览器 Origin / Host 动态拼装（localhost、orb.local 访问时会导致 20029）。
+func (h *Handler) oauthRedirectURI() string {
+	if v := strings.TrimSpace(h.cfg.Feishu.OAuthRedirectURI); v != "" {
+		return v
+	}
+	return config.DefaultOAuthRedirectURI
+}
+
+func (h *Handler) issueOAuthState(purpose string) string {
+	if purpose == "" {
+		purpose = oauthPurposeBind
+	}
+	buf := make([]byte, 16)
+	_, _ = rand.Read(buf)
+	st := purpose + "_" + hex.EncodeToString(buf)
+	now := time.Now()
+	h.oauthStates.Range(func(k, v interface{}) bool {
+		rec, ok := v.(oauthStateRecord)
+		if ok && now.After(rec.expiresAt) {
+			h.oauthStates.Delete(k)
+		}
+		return true
+	})
+	h.oauthStates.Store(st, oauthStateRecord{purpose: purpose, expiresAt: now.Add(oauthStateTTL)})
+	return st
+}
+
+func (h *Handler) consumeOAuthState(st string) (string, bool) {
+	if st == "" {
+		return "", false
+	}
+	v, ok := h.oauthStates.LoadAndDelete(st)
+	if !ok {
+		return "", false
+	}
+	rec, ok := v.(oauthStateRecord)
+	if !ok || !time.Now().Before(rec.expiresAt) {
+		return "", false
+	}
+	return rec.purpose, true
+}
+
+// writeOAuthResultPage 输出授权结果页（所有动态内容均已转义）
+func writeOAuthResultPage(w http.ResponseWriter, status int, ok bool, title, detail, userName string) {
+	icon, color := "✕", "#dc2626"
+	if ok {
+		icon, color = "✓", "#16a34a"
+	}
+	nameJSON, _ := json.Marshal(userName)
+	script := ""
+	if ok {
+		script = fmt.Sprintf(`<script>
+  if (window.opener) {
+    try { window.opener.postMessage({ type: 'FEISHU_AUTH_SUCCESS', name: %s }, '*'); } catch (e) {}
+    setTimeout(function () { window.close(); }, 1500);
+  } else {
+    setTimeout(function () { window.location.href = '/?auth_success=1'; }, 1500);
+  }
+</script>`, string(nameJSON))
+	}
+	w.Header().Set("Content-Type", "text/html; charset=utf-8")
+	w.WriteHeader(status)
+	fmt.Fprintf(w, `<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>%s</title>
+<style>
+  body { margin:0; height:100vh; display:flex; align-items:center; justify-content:center; background:#f6f7f9;
+         font-family:-apple-system,BlinkMacSystemFont,"PingFang SC","Segoe UI",Roboto,sans-serif; color:#1f2329; }
+  .card { width:380px; background:#fff; border:1px solid #e5e7eb; border-radius:12px; padding:32px 28px; text-align:center;
+          box-shadow:0 1px 2px rgba(16,24,40,.04),0 8px 24px rgba(16,24,40,.06); }
+  .icon { width:44px; height:44px; margin:0 auto 14px; border-radius:50%%; display:flex; align-items:center; justify-content:center;
+          font-size:22px; font-weight:600; color:#fff; background:%s; }
+  h2 { margin:0 0 8px; font-size:17px; font-weight:600; }
+  p { margin:6px 0 0; font-size:13px; line-height:1.6; color:#646a73; word-break:break-all; }
+</style>
+</head>
+<body><div class="card"><div class="icon">%s</div><h2>%s</h2><p>%s</p></div>%s</body>
+</html>`, html.EscapeString(title), color, icon, html.EscapeString(title), detail, script)
+}
+
+func NewHandler(cfg *config.AppConfig, svc *service.WorkbenchService) *Handler {
+	return &Handler{
+		cfg: cfg,
+		svc: svc,
+	}
+}
+
+// RegisterRoutes 注册 RESTful API 路由。public 路由不要求登录会话（OAuth 开始/回调、健康检查、登录页所需接口）。
+func (h *Handler) RegisterRoutes(mux *http.ServeMux) {
+	routes := []struct {
+		pattern string
+		fn      http.HandlerFunc
+		public  bool
+	}{
+		{"/api/health", h.handleHealth, true},
+		{"/api/auth/options", h.handleAuthOptions, true},
+		{"/api/auth/login", h.handleAuthLogin, true},
+		{"/api/auth/mock-login", h.handleMockLogin, true},
+		{"/api/auth/me", h.handleAuthMe, false},
+		{"/api/auth/logout", h.handleAuthLogout, false},
+		{"/api/config", h.handleConfig, false},
+		{"/api/tasks", h.handleTasks, false},
+		{"/api/tasks/", h.handleTaskByID, false},
+		{"/api/tasks-sync", h.handleSyncBitable, false},
+		{"/api/bitable/fields", h.handleBitableFields, false},
+		{"/api/bitable/tables", h.handleBitableTables, false},
+		{"/api/bitable/status-options", h.handleStatusOptions, false},
+		{"/api/tasks-dispatch", h.handleDispatchTask, false},
+		{"/api/conversations", h.handleConversationsList, false},
+		{"/api/conversations/", h.handleConversations, false},
+
+		// 飞书个人身份授权（绑定令牌需已登录；回调本身公开，用 state 区分登录与绑定）
+		{"/api/feishu/auth/status", h.handleAuthStatus, false},
+		{"/api/feishu/oauth/url", h.handleOAuthURL, false},
+		{"/api/feishu/oauth/callback", h.handleOAuthCallback, true},
+		{"/api/feishu/auth/token", h.handleManualToken, false},
+		{"/api/feishu/auth/clear", h.handleClearAuth, false},
+		{"/api/feishu/auth/test-bitable", h.handleTestBitable, false},
+		{"/api/user-avatars", h.handleUserAvatars, false},
+
+		{"/api/admin/users", h.handleAdminUsers, false},
+		{"/api/admin/users/", h.handleAdminUserByID, false},
+
+		// 本人私密开发信息云文档（开发机 / Git 连接信息，仅本人可见）
+		{"/api/dev-doc", h.handleDevDoc, false},
+		{"/api/dev-doc/rotate", h.handleRotateDevDoc, false},
+	}
+	for _, rt := range routes {
+		mux.HandleFunc(rt.pattern, h.guard(rt.fn, rt.public))
+	}
+}
+
+const (
+	maxRequestBody  = 1 << 20 // 1MB
+	maxErrorMsgRune = 300
+)
+
+// allowedOriginHosts 允许跨 Host 访问写接口的本地来源（端口任意）
+var allowedOriginHosts = map[string]bool{
+	"127.0.0.1":                true,
+	"localhost":                true,
+	"ibpc-workbench.orb.local": true,
+}
+
+func isWriteMethod(m string) bool {
+	switch m {
+	case http.MethodPost, http.MethodPut, http.MethodPatch, http.MethodDelete:
+		return true
+	}
+	return false
+}
+
+// originAllowed 校验 Origin：host 与请求 Host 一致，或为本机/OrbStack 域名（端口任意）
+func originAllowed(origin, reqHost string) bool {
+	u, err := url.Parse(origin)
+	if err != nil || u.Host == "" {
+		return false
+	}
+	if strings.EqualFold(u.Host, reqHost) {
+		return true
+	}
+	return allowedOriginHosts[strings.ToLower(u.Hostname())]
+}
+
+// guard 写接口防护：请求体大小限制、Origin 同源校验、Content-Type 必须为 application/json。
+// public 为 false 时还要求有效登录会话，并把飞书客户端切到该用户的个人令牌。
+func (h *Handler) guard(next http.HandlerFunc, public bool) http.HandlerFunc {
+	return func(w http.ResponseWriter, r *http.Request) {
+		if r.Body != nil {
+			r.Body = http.MaxBytesReader(w, r.Body, maxRequestBody)
+		}
+		if isWriteMethod(r.Method) {
+			if origin := r.Header.Get("Origin"); origin != "" && !originAllowed(origin, r.Host) {
+				h.error(w, http.StatusForbidden, "跨站请求被拒绝")
+				return
+			}
+			mt, _, err := mime.ParseMediaType(r.Header.Get("Content-Type"))
+			if err != nil || mt != "application/json" {
+				h.error(w, http.StatusUnsupportedMediaType, "Content-Type 必须为 application/json")
+				return
+			}
+		}
+		if public {
+			next(w, r)
+			return
+		}
+		user, ok := h.authenticate(r)
+		if !ok {
+			h.loginRequired(w)
+			return
+		}
+		r = r.WithContext(withUser(r.Context(), user))
+		h.svc.WithActor(user.OpenID, func() {
+			next(w, r)
+		})
+	}
+}
+
+// truncateRunes 截断过长文本（避免把飞书原始响应体全文透出）
+func truncateRunes(s string, n int) string {
+	r := []rune(s)
+	if len(r) <= n {
+		return s
+	}
+	return string(r[:n]) + "…"
+}
+
+// publicUserAuth 对外输出的授权信息（不含 access_token / refresh_token）
+type publicUserAuth struct {
+	Name            string    `json:"name"`
+	OpenID          string    `json:"open_id"`
+	AvatarURL       string    `json:"avatar_url,omitempty"`
+	Email           string    `json:"email,omitempty"`
+	AuthType        string    `json:"auth_type"`
+	ExpiresAt       time.Time `json:"expires_at"`
+	RefreshExpireAt time.Time `json:"refresh_expire_at"`
+	AuthorizedAt    time.Time `json:"authorized_at"`
+}
+
+func toPublicUserAuth(a *model.FeishuUserAuth) *publicUserAuth {
+	if a == nil {
+		return nil
+	}
+	return &publicUserAuth{
+		Name:            a.Name,
+		OpenID:          a.OpenID,
+		AvatarURL:       a.AvatarURL,
+		Email:           a.Email,
+		AuthType:        a.AuthType,
+		ExpiresAt:       a.ExpiresAt,
+		RefreshExpireAt: a.RefreshExpireAt,
+		AuthorizedAt:    a.AuthorizedAt,
+	}
+}
+
+// validTaskStatuses 状态更新允许的枚举值（与 model.TaskStatus 一致）
+var validTaskStatuses = map[model.TaskStatus]bool{
+	model.StatusPending:    true,
+	model.StatusInProgress: true,
+	model.StatusReview:     true,
+	model.StatusDone:       true,
+	model.StatusBlocked:    true,
+}
+
+func (h *Handler) json(w http.ResponseWriter, status int, data any) {
+	w.Header().Set("Content-Type", "application/json; charset=utf-8")
+	w.WriteHeader(status)
+	_ = json.NewEncoder(w).Encode(data)
+}
+
+func (h *Handler) error(w http.ResponseWriter, status int, msg string) {
+	h.json(w, status, map[string]interface{}{
+		"code": status,
+		"msg":  truncateRunes(msg, maxErrorMsgRune),
+	})
+}
+
+// codeNeedAuth 未完成 / 已失效个人授权时的业务码（前端据此提示「去授权」）
+const codeNeedAuth = 40100
+
+// isUserAuthError 是否为「需要（重新）完成飞书个人授权」类错误
+func isUserAuthError(err error) bool {
+	return err != nil && (errors.Is(err, feishu.ErrUserAuthRequired) || errors.Is(err, feishu.ErrUserAuthExpired))
+}
+
+// authErrorBody 个人授权缺失 / 失效时的统一响应体（HTTP 401）
+func authErrorBody(err error) map[string]interface{} {
+	return map[string]interface{}{
+		"code":      codeNeedAuth,
+		"msg":       truncateRunes(err.Error(), maxErrorMsgRune),
+		"need_auth": true,
+	}
+}
+
+// serviceError 输出服务层错误：个人授权类错误统一 401 + need_auth，其余按 status 返回 prefix+错误
+func (h *Handler) serviceError(w http.ResponseWriter, status int, prefix string, err error) {
+	if isUserAuthError(err) {
+		h.json(w, http.StatusUnauthorized, authErrorBody(err))
+		return
+	}
+	h.error(w, status, prefix+err.Error())
+}
+
+func (h *Handler) handleHealth(w http.ResponseWriter, r *http.Request) {
+	h.json(w, http.StatusOK, map[string]interface{}{
+		"status":  "ok",
+		"app":     "iBPC开发工作台",
+		"version": "1.0.0",
+		"mock":    h.cfg.Server.Mock,
+	})
+}
+
+func (h *Handler) handleConfig(w http.ResponseWriter, r *http.Request) {
+	switch r.Method {
+	case http.MethodGet:
+		h.json(w, http.StatusOK, map[string]interface{}{
+			"code": 0,
+			"data": h.cfg.ToSafeWeb(),
+		})
+	case http.MethodPost:
+		var req config.SafeConfigForWeb
+		if err := json.NewDecoder(r.Body).Decode(&req); err != nil {
+			h.error(w, http.StatusBadRequest, "解析配置参数失败: "+err.Error())
+			return
+		}
+		if u := userFrom(r); u == nil || u.Role != model.RoleAdmin {
+			if err := h.cfg.UpdatePersonalFromWeb(req.Developer); err != nil {
+				h.error(w, http.StatusInternalServerError, "保存配置失败: "+err.Error())
+				return
+			}
+			h.json(w, http.StatusOK, map[string]interface{}{
+				"code":          0,
+				"msg":           "已保存个人开发机与 Git 配置",
+				"personal_only": true,
+				"data":          h.cfg.ToSafeWeb(),
+			})
+			return
+		}
+		if err := h.cfg.UpdateFromWeb(req); err != nil {
+			h.error(w, http.StatusInternalServerError, "保存配置失败: "+err.Error())
+			return
+		}
+		h.json(w, http.StatusOK, map[string]interface{}{
+			"code": 0,
+			"msg":  "配置已成功保存并生效",
+			"data": h.cfg.ToSafeWeb(),
+		})
+	default:
+		h.error(w, http.StatusMethodNotAllowed, "Method not allowed")
+	}
+}
+
+func (h *Handler) handleTasks(w http.ResponseWriter, r *http.Request) {
+	if r.Method != http.MethodGet {
+		h.error(w, http.StatusMethodNotAllowed, "Method not allowed")
+		return
+	}
+
+	onlyMine := r.URL.Query().Get("only_mine") == "true" || r.URL.Query().Get("only_mine") == "1"
+	status := r.URL.Query().Get("status")
+
+	actorName, actorOpenID := "", ""
+	if u := userFrom(r); u != nil {
+		actorName, actorOpenID = u.Name, u.OpenID
+	}
+	tasks := h.svc.GetTasksFor(onlyMine, status, actorName, actorOpenID)
+	h.json(w, http.StatusOK, map[string]interface{}{
+		"code":  0,
+		"data":  tasks,
+		"total": len(tasks),
+	})
+}
+
+func (h *Handler) handleSyncBitable(w http.ResponseWriter, r *http.Request) {
+	if r.Method != http.MethodPost {
+		h.error(w, http.StatusMethodNotAllowed, "Method not allowed")
+		return
+	}
+
+	onlyMine := r.URL.Query().Get("only_mine") == "true"
+	forceRefresh := r.URL.Query().Get("force") != "false"
+	count, err := h.svc.SyncFromBitable(onlyMine, forceRefresh)
+	if err != nil {
+		h.error(w, http.StatusInternalServerError, "同步多维表格失败: "+err.Error())
+		return
+	}
+
+	fields := h.svc.GetBitableFields()
+
+	h.json(w, http.StatusOK, map[string]interface{}{
+		"code": 0,
+		"msg":  "多维表格开发项与动态字段同步成功",
+		"data": map[string]interface{}{
+			"synced_count": count,
+			"fields":       fields,
+		},
+	})
+}
+
+func (h *Handler) handleBitableFields(w http.ResponseWriter, r *http.Request) {
+	if r.Method != http.MethodGet {
+		h.error(w, http.StatusMethodNotAllowed, "Method not allowed")
+		return
+	}
+	fields := h.svc.GetBitableFields()
+	h.json(w, http.StatusOK, map[string]interface{}{
+		"code": 0,
+		"data": fields,
+	})
+}
+
+func (h *Handler) handleTaskByID(w http.ResponseWriter, r *http.Request) {
+	path := strings.TrimSuffix(strings.TrimPrefix(r.URL.Path, "/api/tasks/"), "/")
+	parts := strings.Split(path, "/")
+	taskID := parts[0]
+
+	if taskID == "" {
+		h.error(w, http.StatusBadRequest, "缺少任务 ID")
+		return
+	}
+	if len(parts) > 2 {
+		h.error(w, http.StatusNotFound, "接口不存在")
+		return
+	}
+
+	// 路由: /api/tasks/{id}
+	if len(parts) == 1 {
+		if r.Method != http.MethodGet {
+			h.error(w, http.StatusMethodNotAllowed, "Method not allowed")
+			return
+		}
+		task := h.svc.GetTaskByID(taskID)
+		if task == nil {
+			h.error(w, http.StatusNotFound, "任务未找到")
+			return
+		}
+		h.json(w, http.StatusOK, map[string]interface{}{
+			"code": 0,
+			"data": task,
+		})
+		return
+	}
+
+	switch parts[1] {
+	case "status":
+		// 路由: /api/tasks/{id}/status
+		h.handleTaskStatus(w, r, taskID)
+	case "conversations":
+		// 路由: /api/tasks/{id}/conversations
+		h.handleTaskConversations(w, r, taskID)
+	default:
+		h.error(w, http.StatusNotFound, "接口不存在")
+	}
+}
+
+// updateTaskStatusReq 状态更新请求：status_option（多维表格「开发状态」真实选项）优先，兼容旧的内部枚举 status
+type updateTaskStatusReq struct {
+	Status        model.TaskStatus `json:"status"`
+	StatusOption  string           `json:"status_option"`
+	SyncToBitable bool             `json:"sync_to_bitable"`
+}
+
+func (h *Handler) handleTaskStatus(w http.ResponseWriter, r *http.Request, taskID string) {
+	if r.Method != http.MethodPut && r.Method != http.MethodPost {
+		h.error(w, http.StatusMethodNotAllowed, "Method not allowed")
+		return
+	}
+	var req updateTaskStatusReq
+	if err := json.NewDecoder(r.Body).Decode(&req); err != nil {
+		h.error(w, http.StatusBadRequest, "参数解析失败: "+err.Error())
+		return
+	}
+	option := strings.TrimSpace(req.StatusOption)
+	if option == "" && !validTaskStatuses[req.Status] {
+		h.error(w, http.StatusBadRequest, "无效的任务状态: "+string(req.Status))
+		return
+	}
+	if h.svc.GetTaskByID(taskID) == nil {
+		h.error(w, http.StatusNotFound, "任务未找到")
+		return
+	}
+
+	if option != "" {
+		h.updateTaskStatusOption(w, taskID, option)
+		return
+	}
+
+	updated, err := h.svc.UpdateTaskStatus(taskID, req.Status, req.SyncToBitable)
+	if err != nil {
+		if errors.Is(err, service.ErrWritebackFailed) {
+			// 旧接口语义：本地已更新成功，仅回写多维表格失败：返回成功并附带警告
+			h.json(w, http.StatusOK, map[string]interface{}{
+				"code":    0,
+				"msg":     "状态已在本地更新，但回写多维表格失败",
+				"warning": truncateRunes(err.Error(), maxErrorMsgRune),
+				"data":    updated,
+			})
+			return
+		}
+		h.serviceError(w, http.StatusInternalServerError, "更新任务状态失败: ", err)
+		return
+	}
+	h.json(w, http.StatusOK, map[string]interface{}{
+		"code": 0,
+		"msg":  "状态更新成功",
+		"data": updated,
+	})
+}
+
+// updateTaskStatusOption 按多维表格真实选项更新状态：先回写多维表格，成功后才更新本地；
+// 回写失败（ErrWritebackFailed）时本地未修改，按失败返回 502。
+func (h *Handler) updateTaskStatusOption(w http.ResponseWriter, taskID, option string) {
+	// 选项列表可取到时先校验，避免把不存在的选项写进单选列
+	if opts, err := h.svc.GetStatusOptions(); err == nil && len(opts) > 0 {
+		found := false
+		for _, o := range opts {
+			if o == option {
+				found = true
+				break
+			}
+		}
+		if !found {
+			h.error(w, http.StatusBadRequest, "无效的开发状态选项: "+option)
+			return
+		}
+	}
+
+	updated, err := h.svc.UpdateTaskStatusOption(taskID, option)
+	if err != nil {
+		if isUserAuthError(err) {
+			h.json(w, http.StatusUnauthorized, authErrorBody(err))
+			return
+		}
+		if errors.Is(err, service.ErrWritebackFailed) {
+			h.error(w, http.StatusBadGateway, "回写多维表格失败，本地状态未修改: "+err.Error())
+			return
+		}
+		h.error(w, http.StatusInternalServerError, "更新任务状态失败: "+err.Error())
+		return
+	}
+	h.json(w, http.StatusOK, map[string]interface{}{
+		"code": 0,
+		"msg":  "状态已更新并回写多维表格",
+		"data": updated,
+	})
+}
+
+// handleStatusOptions 返回多维表格「开发状态」列的真实选项与列名
+func (h *Handler) handleStatusOptions(w http.ResponseWriter, r *http.Request) {
+	if r.Method != http.MethodGet {
+		h.error(w, http.StatusMethodNotAllowed, "Method not allowed")
+		return
+	}
+	opts, err := h.svc.GetStatusOptions()
+	if err != nil {
+		h.serviceError(w, http.StatusBadGateway, "获取开发状态选项失败: ", err)
+		return
+	}
+	if opts == nil {
+		opts = []string{}
+	}
+	snap := h.cfg.Snapshot()
+	h.json(w, http.StatusOK, map[string]interface{}{
+		"code": 0,
+		"data": map[string]interface{}{
+			"options": opts,
+			"field":   snap.Bitable.FieldMapping.Status,
+		},
+	})
+}
+
+func (h *Handler) handleTaskConversations(w http.ResponseWriter, r *http.Request, taskID string) {
+	switch r.Method {
+	case http.MethodGet:
+		convs := h.svc.GetTaskConversations(taskID)
+		h.json(w, http.StatusOK, map[string]interface{}{
+			"code": 0,
+			"data": convs,
+		})
+	case http.MethodPost:
+		var req struct {
+			Title            string `json:"title"`
+			Prompt           string `json:"prompt"`
+			AttachDevProfile bool   `json:"attach_dev_profile"`
+		}
+		if err := json.NewDecoder(r.Body).Decode(&req); err != nil {
+			h.error(w, http.StatusBadRequest, "参数解析失败: "+err.Error())
+			return
+		}
+		conv, err := h.svc.CreateConversation(taskID, req.Title, req.Prompt, req.AttachDevProfile)
+		if err != nil {
+			h.serviceError(w, http.StatusInternalServerError, "创建关联会话失败: ", err)
+			return
+		}
+		h.json(w, http.StatusOK, map[string]interface{}{
+			"code": 0,
+			"msg":  "新会话已成功建立并关联至开发任务",
+			"data": conv,
+		})
+	default:
+		h.error(w, http.StatusMethodNotAllowed, "Method not allowed")
+	}
+}
+
+func (h *Handler) handleDispatchTask(w http.ResponseWriter, r *http.Request) {
+	if r.Method != http.MethodPost {
+		h.error(w, http.StatusMethodNotAllowed, "Method not allowed")
+		return
+	}
+
+	var req model.DispatchTaskReq
+	if err := json.NewDecoder(r.Body).Decode(&req); err != nil {
+		h.error(w, http.StatusBadRequest, "解析请求体失败: "+err.Error())
+		return
+	}
+
+	// 控制会话主题在 20 个字以内（允许不关联开发项，类似呆呆鸟发起自由问答）
+	runes := []rune(strings.TrimSpace(req.ConversationTitle))
+	if len(runes) == 0 {
+		if strings.TrimSpace(req.TaskID) == "" || req.TaskID == "general" {
+			req.ConversationTitle = "通用协同会话"
+		} else {
+			h.error(w, http.StatusBadRequest, "会话主题不能为空")
+			return
+		}
+	} else if len(runes) > 20 {
+		req.ConversationTitle = string(runes[:20])
+	}
+
+	conv, initialMsg, err := h.svc.DispatchTask(req)
+	if err != nil {
+		h.serviceError(w, http.StatusInternalServerError, "发起协同话题失败: ", err)
+		return
+	}
+
+	h.json(w, http.StatusOK, map[string]interface{}{
+		"code": 0,
+		"msg":  "协同话题已成功发起并建立会话",
+		"data": map[string]interface{}{
+			"conversation": conv,
+			"initial_msg":  initialMsg,
+		},
+	})
+}
+
+func (h *Handler) handleConversationsList(w http.ResponseWriter, r *http.Request) {
+	if r.Method != http.MethodGet {
+		h.error(w, http.StatusMethodNotAllowed, "Method not allowed")
+		return
+	}
+
+	taskID := strings.TrimSpace(r.URL.Query().Get("task_id"))
+	if taskID == "general" || taskID == "none" {
+		convs := h.svc.GetGeneralConversations()
+		h.json(w, http.StatusOK, map[string]interface{}{
+			"code": 0,
+			"data": convs,
+		})
+		return
+	}
+
+	if taskID != "" {
+		convs := h.svc.GetTaskConversations(taskID)
+		h.json(w, http.StatusOK, map[string]interface{}{
+			"code": 0,
+			"data": convs,
+		})
+		return
+	}
+
+	allConvs := h.svc.GetAllConversations()
+	h.json(w, http.StatusOK, map[string]interface{}{
+		"code": 0,
+		"data": allConvs,
+	})
+}
+
+func (h *Handler) handleConversations(w http.ResponseWriter, r *http.Request) {
+	path := strings.TrimSuffix(strings.TrimPrefix(r.URL.Path, "/api/conversations/"), "/")
+	parts := strings.Split(path, "/")
+	convID := parts[0]
+
+	if convID == "" {
+		h.error(w, http.StatusBadRequest, "缺少会话 ID")
+		return
+	}
+
+	// 消息资源代理：/api/conversations/{id}/messages/{feishu_msg_id}/resources/{key}?type=image|file
+	if len(parts) == 5 && parts[1] == "messages" && parts[3] == "resources" {
+		h.handleMessageResource(w, r, convID, parts[2], parts[4])
+		return
+	}
+
+	// 话题绑定：/api/conversations/{id}/binding
+	if len(parts) == 2 && parts[1] == "binding" {
+		h.handleConversationBinding(w, r, convID)
+		return
+	}
+
+	// 仅支持 /api/conversations/{id}/messages，其余子路径一律 404
+	if len(parts) != 2 || parts[1] != "messages" {
+		h.error(w, http.StatusNotFound, "接口不存在")
+		return
+	}
+
+	if r.Method != http.MethodGet && r.Method != http.MethodPost {
+		h.error(w, http.StatusMethodNotAllowed, "Method not allowed")
+		return
+	}
+	if h.svc.GetConversation(convID) == nil {
+		h.error(w, http.StatusNotFound, "会话不存在")
+		return
+	}
+
+	// 路由: /api/conversations/{id}/messages
+	if r.Method == http.MethodGet {
+		msgs := h.svc.GetConversationMessages(convID)
+		h.json(w, http.StatusOK, map[string]interface{}{
+			"code": 0,
+			"data": msgs,
+		})
+		return
+	}
+
+	var req model.SendMessageReq
+	if err := json.NewDecoder(r.Body).Decode(&req); err != nil {
+		h.error(w, http.StatusBadRequest, "参数解析失败: "+err.Error())
+		return
+	}
+	if strings.TrimSpace(req.Content) == "" {
+		h.error(w, http.StatusBadRequest, "发送内容不能为空")
+		return
+	}
+
+	userMsg, botMsg, err := h.svc.SendMessage(convID, req)
+	if err != nil {
+		h.serviceError(w, http.StatusInternalServerError, "发送消息失败: ", err)
+		return
+	}
+
+	h.json(w, http.StatusOK, map[string]interface{}{
+		"code": 0,
+		"data": map[string]interface{}{
+			"user_msg": userMsg,
+			"bot_msg":  botMsg,
+		},
+	})
+}
+
+// handleConversationBinding 绑定或去掉话题与开发项的关联。空 task_id、general、none 表示去掉绑定。
+// 与发消息相同：已登录的 admin / member 都可写，不额外要求管理员。
+func (h *Handler) handleConversationBinding(w http.ResponseWriter, r *http.Request, convID string) {
+	if r.Method != http.MethodPost && r.Method != http.MethodPut {
+		h.error(w, http.StatusMethodNotAllowed, "Method not allowed")
+		return
+	}
+	var req struct {
+		TaskID *string `json:"task_id"`
+	}
+	if err := json.NewDecoder(r.Body).Decode(&req); err != nil {
+		h.error(w, http.StatusBadRequest, "参数解析失败: "+err.Error())
+		return
+	}
+	if req.TaskID == nil {
+		h.error(w, http.StatusBadRequest, "请提供 task_id，空字符串表示去掉绑定")
+		return
+	}
+	conv, err := h.svc.BindConversation(convID, *req.TaskID)
+	if err != nil {
+		switch {
+		case errors.Is(err, storage.ErrConversationNotFound):
+			h.error(w, http.StatusNotFound, "会话不存在")
+		case errors.Is(err, service.ErrTaskNotFound):
+			h.error(w, http.StatusBadRequest, "开发项不存在")
+		default:
+			h.serviceError(w, http.StatusInternalServerError, "更新话题绑定失败: ", err)
+		}
+		return
+	}
+	msg := "已去掉话题绑定"
+	if conv != nil && conv.TaskID != "" {
+		msg = "已绑定到开发项 " + conv.TaskCode
+	}
+	h.json(w, http.StatusOK, map[string]interface{}{
+		"code": 0,
+		"msg":  msg,
+		"data": conv,
+	})
+}
+
+// handleMessageResource 以本人身份代理下载会话消息中的图片/文件：只允许 GET；消息须属于该会话且内容引用了该资源（否则 404）；
+// 结果缓存在 data_dir/media/。图片按内容嗅探输出 image/*，文件一律 application/octet-stream + attachment。
+func (h *Handler) handleMessageResource(w http.ResponseWriter, r *http.Request, convID, msgID, key string) {
+	if r.Method != http.MethodGet && r.Method != http.MethodHead {
+		h.error(w, http.StatusMethodNotAllowed, "Method not allowed")
+		return
+	}
+	typ := r.URL.Query().Get("type")
+	if typ == "" {
+		typ = feishu.ResTypeImage
+	}
+	res, err := h.svc.GetMessageResource(convID, msgID, key, typ)
+	if err != nil {
+		switch {
+		case errors.Is(err, service.ErrResourceBadRequest):
+			h.error(w, http.StatusBadRequest, "资源请求参数非法")
+		case errors.Is(err, service.ErrResourceNotFound):
+			h.error(w, http.StatusNotFound, "资源不存在")
+		case errors.Is(err, feishu.ErrResourceTooLarge):
+			h.error(w, http.StatusRequestEntityTooLarge, "资源超过 20MB 上限")
+		default:
+			h.serviceError(w, http.StatusBadGateway, "", err)
+		}
+		return
+	}
+
+	hdr := w.Header()
+	hdr.Set("Content-Type", res.ContentType)
+	hdr.Set("Content-Length", strconv.Itoa(len(res.Data)))
+	hdr.Set("Cache-Control", "private, max-age=86400")
+	hdr.Set("X-Content-Type-Options", "nosniff")
+	hdr.Set("Content-Security-Policy", "default-src 'none'; img-src 'self'; style-src 'unsafe-inline'; sandbox")
+	if typ == feishu.ResTypeFile || !strings.HasPrefix(res.ContentType, "image/") {
+		name := sanitizeDownloadName(r.URL.Query().Get("name"), key)
+		hdr.Set("Content-Disposition", mime.FormatMediaType("attachment", map[string]string{"filename": name}))
+	}
+	w.WriteHeader(http.StatusOK)
+	if r.Method == http.MethodGet {
+		_, _ = w.Write(res.Data)
+	}
+}
+
+// sanitizeDownloadName 下载文件名：去掉路径与控制字符，空时用资源 key
+func sanitizeDownloadName(name, fallback string) string {
+	name = strings.Map(func(r rune) rune {
+		if r < 0x20 || r == 0x7f || r == '/' || r == '\\' || r == '"' {
+			return -1
+		}
+		return r
+	}, strings.TrimSpace(name))
+	if rs := []rune(name); len(rs) > 200 {
+		name = string(rs[:200])
+	}
+	if name == "" || name == "." || name == ".." {
+		name = fallback
+	}
+	return name
+}
+
+// handleAuthStatus 获取当前飞书个人身份授权状态
+func (h *Handler) handleAuthStatus(w http.ResponseWriter, r *http.Request) {
+	if r.Method != http.MethodGet {
+		h.error(w, http.StatusMethodNotAllowed, "Method not allowed")
+		return
+	}
+
+	auth := h.svc.GetUserAuth()
+	isAuth := auth != nil && auth.AccessToken != ""
+	h.json(w, http.StatusOK, map[string]interface{}{
+		"code": 0,
+		"data": map[string]interface{}{
+			"is_authorized":      isAuth,
+			"need_reauth":        h.svc.NeedsReauth(),
+			"auth_info":          h.svc.AuthInfo(),
+			"user_auth":          toPublicUserAuth(auth),
+			"app_id":             h.cfg.Feishu.AppID,
+			"oauth_redirect_uri": h.oauthRedirectURI(),
+		},
+	})
+}
+
+// handleOAuthURL 生成 OAuth2 授权 URL（回调地址固定取配置，忽略前端传入值）
+func (h *Handler) handleOAuthURL(w http.ResponseWriter, r *http.Request) {
+	if r.Method != http.MethodGet {
+		h.error(w, http.StatusMethodNotAllowed, "Method not allowed")
+		return
+	}
+
+	redirectURI := h.oauthRedirectURI()
+	urlStr := h.svc.GenerateOAuthURL(redirectURI, h.issueOAuthState(oauthPurposeBind))
+	h.json(w, http.StatusOK, map[string]interface{}{
+		"code": 0,
+		"data": map[string]interface{}{
+			"url":          urlStr,
+			"redirect_uri": redirectURI,
+			"app_id":       h.cfg.Feishu.AppID,
+		},
+	})
+}
+
+// handleOAuthCallback 处理飞书 OAuth 回调。state 决定是工作台登录还是个人令牌绑定。
+func (h *Handler) handleOAuthCallback(w http.ResponseWriter, r *http.Request) {
+	h.finishOAuthCallback(w, r)
+}
+
+// handleManualToken 校验并保存直接填写的个人 user_access_token
+func (h *Handler) handleManualToken(w http.ResponseWriter, r *http.Request) {
+	if r.Method != http.MethodPost {
+		h.error(w, http.StatusMethodNotAllowed, "Method not allowed")
+		return
+	}
+
+	var req model.ManualTokenReq
+	if err := json.NewDecoder(r.Body).Decode(&req); err != nil {
+		h.error(w, http.StatusBadRequest, "解析参数失败: "+err.Error())
+		return
+	}
+
+	expected := ""
+	if u := userFrom(r); u != nil {
+		expected = u.OpenID
+	}
+	auth, err := h.svc.VerifyAndSaveManualTokenFor(expected, req.AccessToken)
+	if err != nil {
+		h.error(w, http.StatusBadRequest, err.Error())
+		return
+	}
+
+	h.json(w, http.StatusOK, map[string]interface{}{
+		"code": 0,
+		"msg":  "飞书个人身份令牌验证绑定成功！",
+		"data": toPublicUserAuth(auth),
+	})
+}
+
+// handleClearAuth 清除并解除飞书个人身份授权
+func (h *Handler) handleClearAuth(w http.ResponseWriter, r *http.Request) {
+	if r.Method != http.MethodPost {
+		h.error(w, http.StatusMethodNotAllowed, "Method not allowed")
+		return
+	}
+
+	if err := h.svc.ClearUserAuth(); err != nil {
+		h.error(w, http.StatusInternalServerError, "清除个人授权失败: "+err.Error())
+		return
+	}
+
+	h.json(w, http.StatusOK, map[string]interface{}{
+		"code": 0,
+		"msg":  "已成功解除飞书个人身份授权，已恢复为应用身份默认访问",
+	})
+}
+
+// handleTestBitable 测试当前身份对多维表格的读取权限
+func (h *Handler) handleTestBitable(w http.ResponseWriter, r *http.Request) {
+	if r.Method != http.MethodPost {
+		h.error(w, http.StatusMethodNotAllowed, "Method not allowed")
+		return
+	}
+	res, err := h.svc.TestBitableAccess()
+	if err != nil {
+		h.error(w, http.StatusBadRequest, "测试多维表格权限失败: "+err.Error())
+		return
+	}
+
+	h.json(w, http.StatusOK, map[string]interface{}{
+		"code": 0,
+		"msg":  "多维表格连接与权限测试通过！",
+		"data": res,
+	})
+}
+
+// handleBitableTables 获取当前授权可见的多维表格清单
+func (h *Handler) handleBitableTables(w http.ResponseWriter, r *http.Request) {
+	if r.Method != http.MethodGet {
+		h.error(w, http.StatusMethodNotAllowed, "Method not allowed")
+		return
+	}
+
+	tables, err := h.svc.GetBitableTables()
+	if err != nil {
+		h.error(w, http.StatusBadRequest, "获取数据表列表失败: "+err.Error())
+		return
+	}
+
+	auth := h.svc.GetUserAuth()
+	isUserAuth := auth != nil && auth.AccessToken != ""
+
+	h.json(w, http.StatusOK, map[string]interface{}{
+		"code": 0,
+		"data": map[string]interface{}{
+			"tables":         tables,
+			"current_target": h.cfg.Bitable.TableID,
+			"is_user_auth":   isUserAuth,
+		},
+	})
+}
+
+// handleUserAvatars 获取所有团队人员姓名与飞书头像映射
+func (h *Handler) handleUserAvatars(w http.ResponseWriter, r *http.Request) {
+	if r.Method != http.MethodGet {
+		h.error(w, http.StatusMethodNotAllowed, "Method not allowed")
+		return
+	}
+	avatars := h.svc.GetUserAvatars()
+	h.json(w, http.StatusOK, map[string]interface{}{
+		"code": 0,
+		"data": avatars,
+	})
+}
+
+// handleDevDoc 查询本人私密开发信息云文档（开发机 / Git 连接信息）的生成状态
+func (h *Handler) handleDevDoc(w http.ResponseWriter, r *http.Request) {
+	if r.Method != http.MethodGet {
+		h.error(w, http.StatusMethodNotAllowed, "Method not allowed")
+		return
+	}
+	h.json(w, http.StatusOK, map[string]interface{}{
+		"code": 0,
+		"data": h.devDocInfo(),
+	})
+}
+
+// handleRotateDevDoc 重新生成本人私密开发信息云文档（旧文档作废）
+func (h *Handler) handleRotateDevDoc(w http.ResponseWriter, r *http.Request) {
+	if r.Method != http.MethodPost {
+		h.error(w, http.StatusMethodNotAllowed, "Method not allowed")
+		return
+	}
+	if err := h.svc.RotateDevDoc(); err != nil {
+		h.serviceError(w, http.StatusInternalServerError, "重新生成私密云文档失败: ", err)
+		return
+	}
+	h.json(w, http.StatusOK, map[string]interface{}{
+		"code": 0,
+		"msg":  "私密云文档已重新生成",
+		"data": h.devDocInfo(),
+	})
+}
+
+func (h *Handler) devDocInfo() map[string]interface{} {
+	docURL, createdAt, ok := h.svc.GetDevDocInfo()
+	info := map[string]interface{}{
+		"exists":     ok,
+		"url":        "",
+		"created_at": nil,
+	}
+	if ok {
+		info["url"] = docURL
+		if !createdAt.IsZero() {
+			info["created_at"] = createdAt
+		}
+	}
+	return info
+}

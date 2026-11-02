@@ -1,0 +1,32 @@
+{
+ "body": {
+  "content": "{\"title\":\"工作台OAuth与UI\",\"content\":[[{\"tag\":\"at\",\"user_id\":\"@_user_1\",\"user_name\":\"呆呆鸟\",\"style\":[]},{\"tag\":\"text\",\"text\":\" 请处理 iBPC 开发工作台两件事（先读交接手册，再改代码）：\",\"style\":[]}],[{\"tag\":\"text\",\"text\":\"1）飞书 OAuth 报错 20029（重定向 URL 不匹配）。本地访问 \",\"style\":[]},{\"tag\":\"a\",\"href\":\"http://127.0.0.1:8099\",\"text\":\"http://127.0.0.1:8099\",\"style\":[]},{\"tag\":\"text\",\"text\":\"，回调应为 \",\"style\":[]},{\"tag\":\"a\",\"href\":\"http://127.0.0.1:8099/api/feishu/oauth/callback\",\"text\":\"http://127.0.0.1:8099/api/feishu/oauth/callback\",\"style\":[]},{\"tag\":\"text\",\"text\":\"。请核对代码拼装的 redirect_uri 与飞书开放平台登记是否一致并修好。\",\"style\":[]}],[{\"tag\":\"text\",\"text\":\"2）按「简洁、美观、精致」重构一版 UI/UE（页面观感与交互）。\",\"style\":[]}],[{\"tag\":\"text\",\"text\":\"工程目录（本机 OrbStack 部署源）：~/.gemini/antigravity/scratch/ibpc-workbench；容器 ibpc-workbench:8099。\",\"style\":[]}],[{\"tag\":\"text\",\"text\":\"资料已上传飞书云盘「iBPC开发工作台」文件夹，并已向你开通查看权限：\",\"style\":[]}],[{\"tag\":\"a\",\"href\":\"https://u0vocx8xrmg.feishu.cn/drive/folder/Hfykf0O8sltqyidEn8LcB4KynBh\",\"text\":\"文件夹\",\"style\":[]}],[{\"tag\":\"text\",\"text\":\" · \",\"style\":[]},{\"tag\":\"a\",\"href\":\"https://u0vocx8xrmg.feishu.cn/docx/XLxedJZ90onI6Hx8K2Lct2qcnbe\",\"text\":\"交接手册\",\"style\":[]}],[{\"tag\":\"text\",\"text\":\" · \",\"style\":[]},{\"tag\":\"a\",\"href\":\"https://u0vocx8xrmg.feishu.cn/file/BLXqbJwFZoKAD6xvqmAcWMzZnvJ\",\"text\":\"源码包 zip\",\"style\":[]}],[{\"tag\":\"text\",\"text\":\" · \",\"style\":[]},{\"tag\":\"a\",\"href\":\"https://u0vocx8xrmg.feishu.cn/file/V6ylbVXvNoAw1gxPWVpcImF8nlg\",\"text\":\"BUGS.md\",\"style\":[]}],[{\"tag\":\"text\",\"text\":\" · \",\"style\":[]},{\"tag\":\"a\",\"href\":\"https://u0vocx8xrmg.feishu.cn/file/NE55bhvKnol0lwxrI0TcsNe4nCj\",\"text\":\"ATTACH_NOTE.md\",\"style\":[]}],[{\"tag\":\"text\",\"text\":\"改完请在本话题说明改动点与验证步骤。\",\"style\":[]}]],\"content_v2\":[[{\"tag\":\"at\",\"user_id\":\"@_user_1\",\"user_name\":\"呆呆鸟\",\"style\":[]},{\"tag\":\"text\",\"text\":\" 请处理 iBPC 开发工作台两件事（先读交接手册，再改代码）：\",\"style\":[]}],[{\"tag\":\"text\",\"text\":\"1）飞书 OAuth 报错 20029（重定向 URL 不匹配）。本地访问 \",\"style\":[]},{\"tag\":\"a\",\"href\":\"http://127.0.0.1:8099\",\"text\":\"http://127.0.0.1:8099\",\"style\":[]},{\"tag\":\"text\",\"text\":\"，回调应为 \",\"style\":[]},{\"tag\":\"a\",\"href\":\"http://127.0.0.1:8099/api/feishu/oauth/callback\",\"text\":\"http://127.0.0.1:8099/api/feishu/oauth/callback\",\"style\":[]},{\"tag\":\"text\",\"text\":\"。请核对代码拼装的 redirect_uri 与飞书开放平台登记是否一致并修好。\",\"style\":[]}],[{\"tag\":\"text\",\"text\":\"2）按「简洁、美观、精致」重构一版 UI/UE（页面观感与交互）。\",\"style\":[]}],[{\"tag\":\"text\",\"text\":\"工程目录（本机 OrbStack 部署源）：~/.gemini/antigravity/scratch/ibpc-workbench；容器 ibpc-workbench:8099。\",\"style\":[]}],[{\"tag\":\"text\",\"text\":\"资料已上传飞书云盘「iBPC开发工作台」文件夹，并已向你开通查看权限：\",\"style\":[]}],[{\"tag\":\"a\",\"href\":\"https://u0vocx8xrmg.feishu.cn/drive/folder/Hfykf0O8sltqyidEn8LcB4KynBh\",\"text\":\"文件夹\",\"style\":[]}],[{\"tag\":\"text\",\"text\":\" · \",\"style\":[]},{\"tag\":\"a\",\"href\":\"https://u0vocx8xrmg.feishu.cn/docx/XLxedJZ90onI6Hx8K2Lct2qcnbe\",\"text\":\"交接手册\",\"style\":[]}],[{\"tag\":\"text\",\"text\":\" · \",\"style\":[]},{\"tag\":\"a\",\"href\":\"https://u0vocx8xrmg.feishu.cn/file/BLXqbJwFZoKAD6xvqmAcWMzZnvJ\",\"text\":\"源码包 zip\",\"style\":[]}],[{\"tag\":\"text\",\"text\":\" · \",\"style\":[]},{\"tag\":\"a\",\"href\":\"https://u0vocx8xrmg.feishu.cn/file/V6ylbVXvNoAw1gxPWVpcImF8nlg\",\"text\":\"BUGS.md\",\"style\":[]}],[{\"tag\":\"text\",\"text\":\" · \",\"style\":[]},{\"tag\":\"a\",\"href\":\"https://u0vocx8xrmg.feishu.cn/file/NE55bhvKnol0lwxrI0TcsNe4nCj\",\"text\":\"ATTACH_NOTE.md\",\"style\":[]}],[{\"tag\":\"text\",\"text\":\"改完请在本话题说明改动点与验证步骤。\",\"style\":[]}]]}"
+ },
+ "chat_default_name": "【百胜iBPC实施项目】呆呆鸟",
+ "chat_id": "oc_e51eed226f2b9ff50eae48c6a8c53981",
+ "chat_type": "group",
+ "create_time": "1793430163773",
+ "deleted": false,
+ "mentions": [
+  {
+   "id": "ou_e82ff642b4b2b7d7a5772d11f4f22a9d",
+   "id_type": "open_id",
+   "key": "@_user_1",
+   "name": "呆呆鸟",
+   "tenant_key": "17a2f2a181159740"
+  }
+ ],
+ "message_id": "om_x100b616d67fa10acb0e95b69ca52baa",
+ "message_position": "36",
+ "msg_type": "post",
+ "sender": {
+  "id": "ou_db767e9f63d12dea67e0289910494df9",
+  "id_type": "open_id",
+  "sender_type": "user",
+  "tenant_key": "17a2f2a181159740"
+ },
+ "thread_id": "omt_19801a5a5fcfdca2",
+ "thread_message_position": "-1",
+ "update_time": "1793430165033",
+ "updated": true
+}

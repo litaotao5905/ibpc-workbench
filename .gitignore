@@ -1,0 +1,16 @@
+# 本地配置（含密钥）与运行数据，禁止提交
+config.yaml
+cfg/config.yaml
+data/
+
+# 编译产物
+ibpc-workbench
+ibpc-workbench-*
+dist/
+
+# 临时压缩包与补丁文件
+*.zip
+*.patch
+*.bak
+*.tgz
+*_README.txt

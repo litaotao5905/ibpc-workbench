@@ -1,0 +1,23 @@
+{
+ "body": {
+  "content": "{\"text\":\"你来看一下项目 RFP，看看移动端要做哪些内容？\"}"
+ },
+ "chat_default_name": "【百胜iBPC实施项目】呆呆鸟",
+ "chat_id": "oc_e51eed226f2b9ff50eae48c6a8c53981",
+ "chat_type": "group",
+ "create_time": "1793354541770",
+ "deleted": false,
+ "message_id": "om_x100b6172fc1680b0df09e14c4a48e9d",
+ "message_position": "35",
+ "msg_type": "text",
+ "sender": {
+  "id": "ou_f0c8c0a876318261353d95d3f4e7a840",
+  "id_type": "open_id",
+  "sender_type": "user",
+  "tenant_key": "17a2f2a181159740"
+ },
+ "thread_id": "omt_1981e3e496ce1a5c",
+ "thread_message_position": "-1",
+ "update_time": "1793354543123",
+ "updated": true
+}

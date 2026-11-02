@@ -1,0 +1,25 @@
+services:
+  ibpc-workbench:
+    build:
+      context: .
+      dockerfile: Dockerfile
+    image: ibpc-workbench:latest
+    container_name: ibpc-workbench
+    environment:
+      - TZ=Asia/Shanghai
+      # 容器内必须监听 0.0.0.0，否则端口映射无法访问；该值为环境变量覆盖，不会写回 config.yaml
+      - ADDR=0.0.0.0:8099
+      # 飞书应用密钥建议通过环境变量注入（不写入 config.yaml），在宿主机 shell 或 .env 中设置 FEISHU_APP_SECRET
+      - FEISHU_APP_SECRET=${FEISHU_APP_SECRET:-}
+    ports:
+      # 仅映射到宿主机回环地址。控制台另有飞书登录；端口仍不向同网段开放。
+      # 本机访问 http://127.0.0.1:8099 ；生产经反向代理时把 feishu.oauth_redirect_uri 配成 https://ibpc.hand-drive.cn/api/feishu/oauth/callback
+      - "127.0.0.1:8099:8099"
+    # 显式指定配置路径，避免旧镜像 CMD 仍指向 /app/config.yaml
+    command: ["-config", "/app/cfg/config.yaml", "-open=false"]
+    volumes:
+      # 挂载配置目录（不要直接挂单个 config.yaml 文件）。
+      # 应用保存配置时用同目录临时文件 + rename；单文件 bind mount 会报 device/resource busy。
+      - ./cfg:/app/cfg
+      - ./data:/app/data
+    restart: unless-stopped

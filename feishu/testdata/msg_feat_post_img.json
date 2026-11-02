@@ -1,0 +1,23 @@
+{
+ "body": {
+  "content": "{\"title\":\"\",\"content\":[[{\"tag\":\"text\",\"text\":\"今天周会后我们对蓝筹方案进行了第一轮沟通，有一些结论性内容。参见这份妙记\",\"style\":[]},{\"tag\":\"a\",\"href\":\"https://yumchina.feishu.cn/minutes/obcnw1615jk3ai7x9jikz7r5\",\"text\":\"https://yumchina.feishu.cn/minutes/obcnw1615jk3ai7x9jikz7r5\",\"style\":[]},{\"tag\":\"text\",\"text\":\"。在这个妙记中各角色（包含品牌内容设计师）都提到了一些建议，有些是和我们蓝筹方案相关的，有些只是讨论一下。你来据此总结一下哪些方案相关。包括下图的 4 个问题也有答案了。你来整理一下蓝筹方案的修改或补充点有哪些。对于明确的标记为明确、你推测或拿不准的标记为待确认\",\"style\":[]}],[{\"tag\":\"img\",\"image_key\":\"img_v3_0216v_b31f67c2-645a-45e8-8b1e-710898b558cg\",\"width\":1142,\"height\":638}]],\"content_v2\":[[{\"tag\":\"text\",\"text\":\"今天周会后我们对蓝筹方案进行了第一轮沟通，有一些结论性内容。参见这份妙记\",\"style\":[]},{\"tag\":\"a\",\"href\":\"https://yumchina.feishu.cn/minutes/obcnw1615jk3ai7x9jikz7r5\",\"text\":\"https://yumchina.feishu.cn/minutes/obcnw1615jk3ai7x9jikz7r5\",\"style\":[]},{\"tag\":\"text\",\"text\":\"。在这个妙记中各角色（包含品牌内容设计师）都提到了一些建议，有些是和我们蓝筹方案相关的，有些只是讨论一下。你来据此总结一下哪些方案相关。包括下图的 4 个问题也有答案了。你来整理一下蓝筹方案的修改或补充点有哪些。对于明确的标记为明确、你推测或拿不准的标记为待确认\",\"style\":[]}],[{\"tag\":\"img\",\"image_key\":\"img_v3_0216v_b31f67c2-645a-45e8-8b1e-710898b558cg\",\"width\":1142,\"height\":638}]]}"
+ },
+ "chat_default_name": "【百胜iBPC实施项目】呆呆鸟",
+ "chat_id": "oc_e51eed226f2b9ff50eae48c6a8c53981",
+ "chat_type": "group",
+ "create_time": "1793341327362",
+ "deleted": false,
+ "message_id": "om_x100b61773639c0bcc0f2f2f1fe4ff5a",
+ "message_position": "32",
+ "msg_type": "post",
+ "sender": {
+  "id": "ou_f0c8c0a876318261353d95d3f4e7a840",
+  "id_type": "open_id",
+  "sender_type": "user",
+  "tenant_key": "17a2f2a181159740"
+ },
+ "thread_id": "omt_1981bf4662cedba3",
+ "thread_message_position": "-1",
+ "update_time": "1793341329644",
+ "updated": true
+}
