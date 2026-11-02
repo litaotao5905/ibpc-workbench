@@ -7,6 +7,7 @@ import (
 	"flag"
 	"io/fs"
 	"log"
+	"mime"
 	"net"
 	"net/http"
 	"os"
@@ -26,6 +27,11 @@ import (
 var webFS embed.FS
 
 const AppVersion = "1.0.0"
+
+func init() {
+	// 标准库没有 .webmanifest；Chrome 安装应用要求这个类型。
+	_ = mime.AddExtensionType(".webmanifest", "application/manifest+json")
+}
 
 func main() {
 	var (

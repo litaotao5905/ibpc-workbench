@@ -479,7 +479,18 @@ func memberWriteStatus(err error) int {
 
 func isPublicAsset(path string) bool {
 	switch path {
-	case "/login", "/login.html", "/brand-dolphin.png", "/favicon-dolphin.png":
+	case "/login", "/login.html",
+		"/brand-yumchina.png",
+		"/favicon-yumchina.png",
+		"/apple-touch-icon.png",
+		"/manifest.webmanifest",
+		"/icons/icon-32.png",
+		"/icons/icon-64.png",
+		"/icons/icon-128.png",
+		"/icons/icon-180.png",
+		"/icons/icon-192.png",
+		"/icons/icon-512.png",
+		"/icons/icon-1024.png":
 		return true
 	default:
 		return false
@@ -510,7 +521,7 @@ func wantsHTML(r *http.Request) bool {
 	return strings.Contains(accept, "text/html") || strings.Contains(accept, "application/xhtml")
 }
 
-// ProtectStatic 未登录时只放行登录页和它用到的图片；其余页面跳到 /login，脚本与接口资源返回 401。
+// ProtectStatic 未登录时只放行登录页、百胜中国图标和 Web App Manifest；其余页面跳到 /login，脚本与接口资源返回 401。
 func (h *Handler) ProtectStatic(next http.Handler) http.Handler {
 	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		path := r.URL.Path
