@@ -310,6 +310,7 @@ func (b *BitableService) FetchTableFields(forceRefresh bool) ([]model.BitableFie
 				Type:      item.Type,
 				UIType:    item.UIType,
 				IsPrimary: item.IsPrimary,
+				Options:   item.optionNames(),
 			})
 		}
 	}
@@ -319,6 +320,27 @@ func (b *BitableService) FetchTableFields(forceRefresh bool) ([]model.BitableFie
 	b.lastFieldSync = time.Now()
 	b.fieldMu.Unlock()
 	return fields, nil
+}
+
+// CachedFields 返回内存里的字段定义副本（含单选选项）。没有缓存时返回 nil，不访问飞书。
+func (b *BitableService) CachedFields() []model.BitableField {
+	b.fieldMu.RLock()
+	defer b.fieldMu.RUnlock()
+	return cloneBitableFields(b.cachedFields)
+}
+
+func cloneBitableFields(in []model.BitableField) []model.BitableField {
+	if len(in) == 0 {
+		return nil
+	}
+	out := make([]model.BitableField, len(in))
+	for i, f := range in {
+		out[i] = f
+		if len(f.Options) > 0 {
+			out[i].Options = append([]string(nil), f.Options...)
+		}
+	}
+	return out
 }
 
 // SetCachedMembers 设置或更新项目成员缓存

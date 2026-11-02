@@ -171,6 +171,45 @@ func TestFetchTasks_PagesAllRecords(t *testing.T) {
 	}
 }
 
+func TestFetchTableFields_KeepsSelectOptions(t *testing.T) {
+	var tenantCalls int32
+	mux := http.NewServeMux()
+	mux.HandleFunc("/open-apis/auth/v3/tenant_access_token/internal", tenantHandler(&tenantCalls))
+	mux.HandleFunc("/open-apis/bitable/v1/apps/app1/tables/tblX/fields", func(w http.ResponseWriter, r *http.Request) {
+		writeJSON(w, 200, map[string]any{"code": 0, "data": map[string]any{
+			"has_more": false,
+			"items": []any{
+				map[string]any{"field_id": "f1", "field_name": "开发状态", "type": 3, "property": map[string]any{
+					"options": []any{
+						map[string]any{"id": "o1", "name": "未开始"},
+						map[string]any{"id": "o2", "name": "已完成"},
+					},
+				}},
+			},
+		}})
+	})
+	srv := httptest.NewServer(mux)
+	defer srv.Close()
+
+	b := newBitableTestService(srv.URL)
+	fields, err := b.FetchTableFields(true)
+	if err != nil {
+		t.Fatalf("FetchTableFields: %v", err)
+	}
+	if len(fields) != 1 || len(fields[0].Options) != 2 || fields[0].Options[0] != "未开始" || fields[0].Options[1] != "已完成" {
+		t.Fatalf("options not kept: %+v", fields)
+	}
+	cached := b.CachedFields()
+	if len(cached) != 1 || len(cached[0].Options) != 2 {
+		t.Fatalf("cache miss: %+v", cached)
+	}
+	cached[0].Options[0] = "被改"
+	again := b.CachedFields()
+	if again[0].Options[0] != "未开始" {
+		t.Fatal("CachedFields 应返回副本")
+	}
+}
+
 func TestResolveTableID_ExactMatchCacheAndHint(t *testing.T) {
 	var tenantCalls, tableCalls int32
 	mux := http.NewServeMux()

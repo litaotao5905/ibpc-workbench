@@ -698,6 +698,77 @@ func TestConversationBindingAPI(t *testing.T) {
 	}
 }
 
+// 后台飞书同步占着令牌锁时，开发清单、字段和状态选项必须马上返回。手动刷新仍要排队等这把锁。
+func TestDevListReads_NotBlockedByFeishuLock(t *testing.T) {
+	h, mux, cleanup := setupTestServer(t)
+	defer cleanup()
+
+	release := make(chan struct{})
+	var once sync.Once
+	unlock := func() { once.Do(func() { close(release) }) }
+	t.Cleanup(unlock)
+
+	started := make(chan struct{})
+	go func() {
+		h.svc.WithActor("ou_blocker", func() {
+			close(started)
+			<-release
+		})
+	}()
+	select {
+	case <-started:
+	case <-time.After(2 * time.Second):
+		t.Fatal("未能占住飞书令牌锁")
+	}
+
+	for _, path := range []string{
+		"/api/tasks?only_mine=false",
+		"/api/bitable/fields",
+		"/api/bitable/status-options",
+		"/api/auth/me",
+		"/api/user-avatars",
+	} {
+		done := make(chan *httptest.ResponseRecorder, 1)
+		go func(p string) {
+			req := httptest.NewRequest(http.MethodGet, p, nil)
+			w := httptest.NewRecorder()
+			mux.ServeHTTP(w, req)
+			done <- w
+		}(path)
+		select {
+		case got := <-done:
+			if got.Code != http.StatusOK {
+				t.Fatalf("%s 失败 %d %s", path, got.Code, got.Body.String())
+			}
+		case <-time.After(500 * time.Millisecond):
+			t.Fatalf("%s 被飞书令牌锁堵住", path)
+		}
+	}
+
+	postDone := make(chan int, 1)
+	go func() {
+		req := httptest.NewRequest(http.MethodPost, "/api/tasks-sync?force=true", strings.NewReader("{}"))
+		req.Header.Set("Content-Type", "application/json")
+		w := httptest.NewRecorder()
+		mux.ServeHTTP(w, req)
+		postDone <- w.Code
+	}()
+	select {
+	case code := <-postDone:
+		t.Fatalf("强制刷新不应绕过飞书令牌锁，却已返回 %d", code)
+	case <-time.After(200 * time.Millisecond):
+	}
+	unlock()
+	select {
+	case code := <-postDone:
+		if code != http.StatusOK {
+			t.Fatalf("释放锁后刷新失败 %d", code)
+		}
+	case <-time.After(2 * time.Second):
+		t.Fatal("释放锁后刷新没有返回")
+	}
+}
+
 // 后台飞书同步占着令牌锁时，读本地消息必须马上返回。发消息仍要排队等这把锁。
 func TestGetMessages_NotBlockedByFeishuLock(t *testing.T) {
 	h, mux, cleanup := setupTestServer(t)

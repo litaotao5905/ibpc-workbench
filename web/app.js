@@ -46,6 +46,7 @@ const state = {
   topicBindBusy: false,
   taskListReady: false,
   openBindSig: '',
+  tasksSyncing: false, // 服务端正在后台刷新飞书开发清单
 };
 
 // 当前登录开发者姓名（会话身份 > 个人令牌 > 配置），不再写死任何人名
@@ -715,6 +716,11 @@ function showCopiedFeedback(btn, label) {
 // 轮询间隔：当前会话消息 5 秒；会话列表（新消息标记）30 秒
 const MSG_POLL_INTERVAL = 5000;
 const CONV_LIST_POLL_INTERVAL = 30000;
+// 开发清单本地缓存（按登录用户分开）。整页刷新先画这份，再对齐服务端缓存。
+const TASK_CACHE_KEY = 'ibpc.devlist.v1';
+const TASK_RESYNC_MAX = 30;
+let taskResyncTimer = null;
+let taskResyncTries = 0;
 
 // 应用入口
 async function init() {
@@ -725,12 +731,21 @@ async function init() {
   const authed = await loadSession();
   if (!authed) return;
   setChatInputEnabled(false, '请先在左侧选择或新建会话');
-  await loadConfig();
-  await loadFeishuAuthStatus();
-  await fetchUserAvatars();
-  await loadBitableFields();
-  await loadStatusOptions();
-  await loadTasks();
+  // 开发清单先画本地缓存，再拉服务端缓存。字段、状态选项、头像不再挡在列表前面（它们以前每次都要等飞书）。
+  hydrateTasksFromCache();
+  const tasksPromise = loadTasks();
+  const extras = Promise.allSettled([
+    loadConfig(),
+    loadFeishuAuthStatus(),
+    fetchUserAvatars(),
+    loadBitableFields(),
+    loadStatusOptions(),
+  ]);
+  await tasksPromise;
+  void extras.then(() => {
+    if (state.config) updateSidebarProfile(state.config);
+    if (state.currentView === 'tasks' && !taskTableEditing()) renderTasksTable();
+  });
   loadDevDoc();
   await loadAllConversations();
 
@@ -972,17 +987,76 @@ async function loadBitableFields() {
   }
 }
 
-// 加载任务数据
-async function loadTasks() {
+function taskTableEditing() {
+  const ae = document.activeElement;
+  return !!(ae && ae.classList && ae.classList.contains('status-pill-select'));
+}
+
+function hydrateTasksFromCache() {
+  const openId = state.sessionUser?.open_id || '';
+  if (!openId) return;
+  let data;
+  try {
+    data = JSON.parse(localStorage.getItem(TASK_CACHE_KEY) || '');
+  } catch (e) {
+    return;
+  }
+  if (!data || data.openId !== openId || !Array.isArray(data.tasks) || data.tasks.length === 0) return;
+  state.tasks = data.tasks;
+  if (data.at) state.lastSyncTime = new Date(data.at);
+  renderTasksTable();
+}
+
+function writeTaskCache() {
+  const openId = state.sessionUser?.open_id || '';
+  if (!openId || !Array.isArray(state.tasks)) return;
+  try {
+    localStorage.setItem(TASK_CACHE_KEY, JSON.stringify({
+      openId,
+      at: Date.now(),
+      tasks: state.tasks,
+    }));
+  } catch (e) {
+    // 配额满或隐私模式：不影响本次显示
+  }
+}
+
+function showTaskSyncingPlaceholder() {
+  el.tableCountText.textContent = '正在从飞书同步开发清单…';
+  if (el.lastSyncTimeText) el.lastSyncTimeText.textContent = '正在后台同步飞书…';
+  el.tasksTableBody.innerHTML = `<tr class="table-empty-row"><td colspan="8"><div class="empty-state">${SPINNER}<div class="empty-title">正在同步飞书多维表格</div><div class="empty-desc">本地还没有开发清单缓存，同步完成后会自动显示</div></div></td></tr>`;
+}
+
+// 后台同步还没结束时，隔一会儿再读一次本地缓存（接口本身不再等飞书）。
+function scheduleTaskResync() {
+  if (taskResyncTimer || taskResyncTries >= TASK_RESYNC_MAX) return;
+  taskResyncTimer = setTimeout(() => {
+    taskResyncTimer = null;
+    taskResyncTries += 1;
+    loadTasks({ fromResync: true });
+  }, 2000);
+}
+
+function refreshTaskDecorations() {
+  Promise.allSettled([loadStatusOptions(), loadBitableFields()]).then(() => {
+    if (state.currentView === 'tasks' && !taskTableEditing()) renderTasksTable();
+  });
+}
+
+// 加载任务数据。服务端先回本地缓存；syncing 时飞书在后台刷新，随后再拉一次。
+async function loadTasks(opts = {}) {
   try {
     const { json } = await apiFetch('/api/tasks?only_mine=false');
-    if (json.code === 0 && Array.isArray(json.data)) {
+    if (json.code !== 0 || !Array.isArray(json.data)) {
+      throw new Error(json.msg || '返回数据格式异常');
+    }
+    const syncing = !!json.syncing;
+    state.tasksSyncing = syncing;
+    // 同步进行中且服务端还是空的：保留已画出的本地缓存，避免刷新时先闪成空白
+    const keepPainted = syncing && json.data.length === 0 && state.tasks.length > 0;
+    if (!keepPainted) {
       state.tasks = json.data;
       state.lastSyncTime = new Date();
-      updateTaskCountBadges();
-      populateConvTaskDropdown();
-      renderTasksTable();
-
       if (!state.taskListReady && !state.selectedTaskId && state.tasks.length > 0) {
         state.selectedTaskId = state.tasks[0].id;
         state.selectedTask = state.tasks[0];
@@ -991,11 +1065,35 @@ async function loadTasks() {
         if (!state.selectedTask) state.selectedTaskId = '';
       }
       state.taskListReady = true;
-    } else {
-      throw new Error(json.msg || '返回数据格式异常');
+      if (state.tasks.length > 0) writeTaskCache();
+      else {
+        try { localStorage.removeItem(TASK_CACHE_KEY); } catch (e) { /* 忽略 */ }
+      }
+    }
+    updateTaskCountBadges();
+    if (!taskTableEditing()) {
+      if (state.tasks.length === 0 && syncing) {
+        showTaskSyncingPlaceholder();
+      } else {
+        renderTasksTable();
+        if (!el.dispatchModal || el.dispatchModal.style.display === 'none') {
+          populateConvTaskDropdown();
+        }
+      }
+    }
+    if (syncing) {
+      scheduleTaskResync();
+    } else if (opts.fromResync) {
+      taskResyncTries = 0;
+      refreshTaskDecorations();
     }
   } catch (err) {
     console.error('获取开发清单失败:', err);
+    if (opts.fromResync && state.tasksSyncing && taskResyncTries < TASK_RESYNC_MAX) {
+      scheduleTaskResync();
+      return;
+    }
+    if (state.tasks.length > 0) return;
     el.tableCountText.textContent = '加载失败，请检查服务状态';
     el.tasksTableBody.innerHTML = `<tr class="table-empty-row"><td colspan="8"><div class="empty-state">${ICONS.inbox}<div class="empty-title">开发清单加载失败</div><div class="empty-desc">请检查工作台服务状态后点击「刷新多维表格」重试</div></div></td></tr>`;
   }
@@ -1014,6 +1112,8 @@ async function refreshBitableData() {
         state.bitableFields = json.data.fields;
       }
       await loadTasks();
+      await loadStatusOptions();
+      if (state.currentView === 'tasks' && !taskTableEditing()) renderTasksTable();
       showToast(`飞书多维表格刷新成功！已加载 ${json.data?.synced_count || state.tasks.length} 项开发项及最新字段。`, 'success');
     } else {
       if (json.msg && json.msg.includes('99991672')) {
@@ -1076,7 +1176,9 @@ function renderTasksTable() {
   });
 
   el.tableCountText.textContent = `显示 ${filtered.length} / ${state.tasks.length} 项`;
-  if (state.lastSyncTime) {
+  if (state.tasksSyncing) {
+    el.lastSyncTimeText.textContent = '正在后台同步飞书…';
+  } else if (state.lastSyncTime) {
     el.lastSyncTimeText.textContent = `上次同步: ${state.lastSyncTime.toLocaleTimeString()}`;
   }
 
