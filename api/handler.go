@@ -741,11 +741,13 @@ func (h *Handler) handleConversations(w http.ResponseWriter, r *http.Request) {
 	}
 
 	// 路由: /api/conversations/{id}/messages
+	// data 是本地缓存，立刻返回；syncing 表示后台正在增量（或冷缓存时全量）同步飞书。
 	if r.Method == http.MethodGet {
-		msgs := h.svc.GetConversationMessages(convID)
+		msgs, syncing := h.svc.GetConversationMessages(convID)
 		h.json(w, http.StatusOK, map[string]interface{}{
-			"code": 0,
-			"data": msgs,
+			"code":    0,
+			"data":    msgs,
+			"syncing": syncing,
 		})
 		return
 	}

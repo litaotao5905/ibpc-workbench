@@ -30,8 +30,10 @@ type IMService struct {
 const (
 	// topicLookbackDays 拉取群话题的时间窗口（天）
 	topicLookbackDays = 14
-	// maxMessagePages 拉取消息列表时的最大翻页数
+	// maxMessagePages 冷缓存补齐历史时的最大翻页数
 	maxMessagePages = 10
+	// threadIncrementalPageSize 飞书「获取会话历史消息」单页上限。增量同步每次只拉一页。
+	threadIncrementalPageSize = 50
 )
 
 func NewIMService(client *Client, cfg *config.AppConfig) *IMService {
@@ -482,7 +484,38 @@ func (s *IMService) listMessages(q url.Values, maxPages int) ([]rawFeishuMessage
 	return all, nil
 }
 
-// FetchThreadMessages 拉取指定话题下的消息列表（根消息 + 全部回复），失败时返回错误
+// fetchRawMessage 拉取单条消息。消息不存在时返回 (nil, nil)。
+func (s *IMService) fetchRawMessage(messageID string) (*rawFeishuMessage, error) {
+	if messageID == "" {
+		return nil, nil
+	}
+	path := fmt.Sprintf("/open-apis/im/v1/messages/%s?%s=%s", url.PathEscape(messageID), cardMsgContentTypeKey, cardMsgContentTypeVal)
+	respBytes, err := s.client.DoUserRequest("GET", path, nil)
+	if err != nil {
+		return nil, err
+	}
+	var rawResp struct {
+		Code int    `json:"code"`
+		Msg  string `json:"msg"`
+		Data struct {
+			Items []rawFeishuMessage `json:"items"`
+		} `json:"data"`
+	}
+	if err := json.Unmarshal(respBytes, &rawResp); err != nil {
+		return nil, fmt.Errorf("解析消息失败: %w", err)
+	}
+	if rawResp.Code != 0 {
+		return nil, fmt.Errorf("拉取消息接口错误 [code=%d]: %s", rawResp.Code, rawResp.Msg)
+	}
+	if len(rawResp.Data.Items) == 0 {
+		return nil, nil
+	}
+	item := rawResp.Data.Items[0]
+	return &item, nil
+}
+
+// FetchThreadMessages 拉取指定话题下的消息列表（根消息 + 全部回复），失败时返回错误。
+// 仅用于本地还没有飞书消息游标的冷缓存；已有缓存时用 FetchThreadIncremental。
 func (s *IMService) FetchThreadMessages(threadID, rootMessageID string) ([]*model.Message, error) {
 	if rootMessageID == "" && threadID == "" {
 		return nil, nil
@@ -493,30 +526,15 @@ func (s *IMService) FetchThreadMessages(threadID, rootMessageID string) ([]*mode
 
 	// 1. 如果有 rootMessageID，拉取根消息帖子
 	if rootMessageID != "" {
-		path := fmt.Sprintf("/open-apis/im/v1/messages/%s?%s=%s", url.PathEscape(rootMessageID), cardMsgContentTypeKey, cardMsgContentTypeVal)
-		respBytes, err := s.client.DoUserRequest("GET", path, nil)
+		rootRaw, err := s.fetchRawMessage(rootMessageID)
 		if err != nil {
 			return nil, fmt.Errorf("拉取话题根消息失败: %w", err)
 		}
-		var rawResp struct {
-			Code int    `json:"code"`
-			Msg  string `json:"msg"`
-			Data struct {
-				Items []rawFeishuMessage `json:"items"`
-			} `json:"data"`
-		}
-		if err := json.Unmarshal(respBytes, &rawResp); err != nil {
-			return nil, fmt.Errorf("解析话题根消息失败: %w", err)
-		}
-		if rawResp.Code != 0 {
-			return nil, fmt.Errorf("拉取话题根消息接口错误 [code=%d]: %s", rawResp.Code, rawResp.Msg)
-		}
-		if len(rawResp.Data.Items) > 0 {
-			rootRaw := rawResp.Data.Items[0]
+		if rootRaw != nil {
 			if threadID == "" && rootRaw.ThreadID != "" {
 				threadID = rootRaw.ThreadID
 			}
-			msg := s.parseFeishuMessage(rootRaw)
+			msg := s.parseFeishuMessage(*rootRaw)
 			messages = append(messages, msg)
 			seenMsgIDs[msg.ID] = true
 		}
@@ -539,6 +557,59 @@ func (s *IMService) FetchThreadMessages(threadID, rootMessageID string) ([]*mode
 			msg := s.parseFeishuMessage(item)
 			messages = append(messages, msg)
 			seenMsgIDs[msg.ID] = true
+		}
+	}
+
+	s.expandMergeForwards(messages)
+	return messages, nil
+}
+
+// FetchThreadIncremental 增量拉取话题消息：自 since（含该秒）起按创建时间升序只请求一页，page_size 为 50。
+// 飞书该接口单页上限就是 50。本地已有消息时用这一页接上新消息即可，不再翻完整历史。
+// since 为零值时返回错误，避免把「从最早开始」当成增量。
+// includeRoot 为 true 且本页没有根消息时，再请求一次根消息。
+func (s *IMService) FetchThreadIncremental(threadID, rootMessageID string, since time.Time, includeRoot bool) ([]*model.Message, error) {
+	if since.IsZero() {
+		return nil, fmt.Errorf("增量拉取缺少起始时间")
+	}
+	if rootMessageID == "" && threadID == "" {
+		return nil, nil
+	}
+
+	var messages []*model.Message
+	seen := make(map[string]bool)
+
+	if threadID != "" {
+		q := url.Values{}
+		q.Set("container_id_type", "thread")
+		q.Set("container_id", threadID)
+		q.Set("sort_type", "ByCreateTimeAsc")
+		q.Set("page_size", strconv.Itoa(threadIncrementalPageSize))
+		// start_time 单位是秒，与拉取群话题列表一致；含该秒，边界上的消息编辑能被合并更新
+		q.Set("start_time", strconv.FormatInt(since.Unix(), 10))
+		items, err := s.listMessages(q, 1)
+		if err != nil {
+			return nil, fmt.Errorf("增量拉取话题消息失败: %w", err)
+		}
+		for _, item := range items {
+			if item.MessageID == "" || seen[item.MessageID] {
+				continue
+			}
+			msg := s.parseFeishuMessage(item)
+			messages = append(messages, msg)
+			seen[msg.ID] = true
+		}
+	}
+
+	if includeRoot && rootMessageID != "" && !seen[rootMessageID] {
+		rootRaw, err := s.fetchRawMessage(rootMessageID)
+		if err != nil {
+			return nil, fmt.Errorf("拉取话题根消息失败: %w", err)
+		}
+		if rootRaw != nil && rootRaw.MessageID != "" && !seen[rootRaw.MessageID] {
+			msg := s.parseFeishuMessage(*rootRaw)
+			messages = append(messages, msg)
+			seen[msg.ID] = true
 		}
 	}
 
