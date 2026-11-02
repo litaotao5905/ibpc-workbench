@@ -292,6 +292,31 @@ func TestProtectStaticRedirectsGuests(t *testing.T) {
 	if w.Code != http.StatusUnauthorized {
 		t.Fatalf("未登录脚本应 401，实际 %d", w.Code)
 	}
+	for _, p := range []string{
+		"/favicon-yumchina.png?v=20261102yum",
+		"/brand-yumchina.png?v=20261102yum",
+		"/apple-touch-icon.png?v=20261102yum",
+		"/manifest.webmanifest?v=20261102yum",
+		"/icons/icon-32.png",
+		"/icons/icon-64.png",
+		"/icons/icon-180.png",
+		"/icons/icon-192.png",
+		"/icons/icon-512.png",
+		"/icons/icon-1024.png",
+	} {
+		req = httptest.NewRequest(http.MethodGet, p, nil)
+		w = httptest.NewRecorder()
+		guard.ServeHTTP(w, req)
+		if w.Code != http.StatusOK {
+			t.Fatalf("未登录应能读取百胜中国图标 %s，实际 %d", p, w.Code)
+		}
+	}
+	req = httptest.NewRequest(http.MethodGet, "/brand-dolphin.png", nil)
+	w = httptest.NewRecorder()
+	guard.ServeHTTP(w, req)
+	if w.Code != http.StatusUnauthorized {
+		t.Fatalf("旧海豚图标不应再公开，实际 %d", w.Code)
+	}
 
 	login := do(mux, http.MethodPost, "/api/auth/mock-login", "{}", nil)
 	c := cookieFrom(login)
