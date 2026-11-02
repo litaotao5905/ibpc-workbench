@@ -90,7 +90,11 @@ func TestCheckNewMessages_FlagsOnlyRealNewMessages(t *testing.T) {
 	}
 
 	// 打开会话（GET messages）清除标记；mock 配置下不访问飞书
-	_, _ = svc.GetConversationMessages("conv_a")
+	_, _ = svc.GetConversationMessages("conv_a", "")
+	deadline := time.Now().Add(2 * time.Second)
+	for time.Now().Before(deadline) && convByID(t, store, "conv_a").HasNew {
+		time.Sleep(10 * time.Millisecond)
+	}
 	if convByID(t, store, "conv_a").HasNew {
 		t.Errorf("打开会话后应清除 has_new")
 	}
