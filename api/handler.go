@@ -238,15 +238,29 @@ func (h *Handler) guard(next http.HandlerFunc, public bool) http.HandlerFunc {
 			return
 		}
 		r = r.WithContext(withUser(r.Context(), user))
-		// 读本地消息不能排在飞书令牌锁后面。后台增量同步和新消息检查会占着这把锁打飞书，
-		// 切换已缓存的会话时，界面就会一直停在「正在读取本地消息」。
-		if isCachedMessageRead(r) {
+		// 只读本地数据不能排在飞书令牌锁后面。后台同步（开发清单、话题消息、新消息检查）会占着这把锁打飞书。
+		// 开发清单、字段、状态选项和登录身份都只读缓存；飞书刷新在后台进行，或由「刷新多维表格」显式触发。
+		if isLocalRead(r) {
 			next(w, r)
 			return
 		}
 		h.svc.WithActor(user.OpenID, func() {
 			next(w, r)
 		})
+	}
+}
+
+// isLocalRead 是否为不访问飞书、只读本地缓存的 GET。写操作和会话列表仍要走飞书令牌锁。
+func isLocalRead(r *http.Request) bool {
+	if r.Method != http.MethodGet {
+		return false
+	}
+	switch r.URL.Path {
+	case "/api/auth/me", "/api/config", "/api/tasks",
+		"/api/bitable/fields", "/api/bitable/status-options", "/api/user-avatars":
+		return true
+	default:
+		return isCachedMessageRead(r)
 	}
 }
 
@@ -411,11 +425,13 @@ func (h *Handler) handleTasks(w http.ResponseWriter, r *http.Request) {
 	if u := userFrom(r); u != nil {
 		actorName, actorOpenID = u.Name, u.OpenID
 	}
-	tasks := h.svc.GetTasksFor(onlyMine, status, actorName, actorOpenID)
+	// data 是本地缓存，立刻返回；syncing 表示后台正在从飞书刷新开发清单。
+	tasks, syncing := h.svc.ListTasks(onlyMine, status, actorName, actorOpenID)
 	h.json(w, http.StatusOK, map[string]interface{}{
-		"code":  0,
-		"data":  tasks,
-		"total": len(tasks),
+		"code":    0,
+		"data":    tasks,
+		"total":   len(tasks),
+		"syncing": syncing,
 	})
 }
 

@@ -15,11 +15,12 @@ const (
 
 // BitableField 飞书多维表格动态列字段元数据
 type BitableField struct {
-	FieldID   string `json:"field_id"`
-	FieldName string `json:"field_name"`
-	Type      int    `json:"type"`
-	UIType    string `json:"ui_type,omitempty"`
-	IsPrimary bool   `json:"is_primary"`
+	FieldID   string   `json:"field_id"`
+	FieldName string   `json:"field_name"`
+	Type      int      `json:"type"`
+	UIType    string   `json:"ui_type,omitempty"`
+	IsPrimary bool     `json:"is_primary"`
+	Options   []string `json:"options,omitempty"` // 单选/多选的选项名（同步时写入，页面读取不再打飞书）
 }
 
 // ServerProfile 个人专属开发机配置

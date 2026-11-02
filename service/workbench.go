@@ -48,7 +48,13 @@ const (
 	newCheckMaxConvs = 30
 	// newCheckSkipRecent 最近这段时间内同步过话题消息的会话（即当前打开的会话）不参与新消息检查
 	newCheckSkipRecent = 30 * time.Second
+	// bitableRefreshInterval 开发清单距上次飞书同步超过该间隔时，打开页面才会在后台再拉一次。
+	// 手动「刷新多维表格」不受此间隔限制。
+	bitableRefreshInterval = 60 * time.Second
 )
+
+// bitableRefreshLead 后台同步先让出令牌锁，让同一次打开页面的会话列表先完成，未读标记不排在整表拉取后面。
+var bitableRefreshLead = time.Second
 
 type WorkbenchService struct {
 	cfg            *config.AppConfig
@@ -95,6 +101,12 @@ type WorkbenchService struct {
 	actorMu sync.Mutex
 	// actorOpenID 当前 WithActor 装载的 open_id。仅在持有 actorMu 时读写。
 	actorOpenID string
+
+	// 开发清单后台同步：页面读本地缓存立刻返回；单飞 + 间隔，避免每次刷新都打满多维表格。
+	bitableMu      sync.Mutex
+	bitableRunning bool
+	bitableLastRun time.Time
+	bitableGen     uint64
 }
 
 func NewWorkbenchService(cfg *config.AppConfig, store *storage.Store) *WorkbenchService {
@@ -218,6 +230,11 @@ func (s *WorkbenchService) GetConversation(convID string) *model.Conversation {
 
 // ForceStartupSync 服务启动时强制刷新多维表格字段定义与任务记录
 func (s *WorkbenchService) ForceStartupSync() {
+	if !s.markBitableRunning() {
+		log.Printf("开发清单同步已在进行或刚完成，跳过启动重复同步")
+		return
+	}
+	defer s.finishBitableSync()
 	s.actorMu.Lock()
 	defer s.actorMu.Unlock()
 	log.Printf("🔄 服务启动自检: 正在强制从飞书多维表格同步最新列定义与开发项...")
@@ -231,6 +248,7 @@ func (s *WorkbenchService) ForceStartupSync() {
 
 // SyncFromBitable 从飞书多维表格同步开发项与动态字段列定义
 func (s *WorkbenchService) SyncFromBitable(onlyMine bool, forceRefresh bool) (int, error) {
+	defer s.noteBitableSynced()
 	snap := s.cfg.Snapshot()
 	s.store.SetStatusFieldName(snap.Bitable.FieldMapping.Status)
 
@@ -286,10 +304,17 @@ func (s *WorkbenchService) SyncFromBitable(onlyMine bool, forceRefresh bool) (in
 	return len(remoteTasks), nil
 }
 
-// GetBitableFields 获取多维表格的动态列结构元数据
+// GetBitableFields 获取多维表格的动态列结构元数据。
+// 在线时只读内存或本地库里的缓存，不在页面请求里打飞书；飞书字段由同步（启动、后台、手动刷新）写入。
 func (s *WorkbenchService) GetBitableFields() []model.BitableField {
-	fields, err := s.bitableService.FetchTableFields(false)
-	if err == nil && len(fields) > 0 {
+	snap := s.cfg.Snapshot()
+	if snap.Server.Mock || !bitableConfigured(&snap) {
+		fields, err := s.bitableService.FetchTableFields(false)
+		if err == nil && len(fields) > 0 {
+			return fields
+		}
+	}
+	if fields := s.bitableService.CachedFields(); len(fields) > 0 {
 		return fields
 	}
 	return s.store.GetBitableFields()
@@ -317,6 +342,91 @@ func (s *WorkbenchService) GetTasksFor(onlyMine bool, status, actorName, actorOp
 		}
 	}
 	return s.store.GetTasks(filterAssignee, status)
+}
+
+// ListTasks 打开开发清单：立刻返回本地缓存，并在需要时于后台刷新飞书（不占住本次响应）。
+// syncing 为 true 表示后台正在拉取，调用方可以过一会儿再读一次缓存。
+func (s *WorkbenchService) ListTasks(onlyMine bool, status, actorName, actorOpenID string) ([]*model.Task, bool) {
+	tasks := s.GetTasksFor(onlyMine, status, actorName, actorOpenID)
+	if tasks == nil {
+		tasks = []*model.Task{}
+	}
+	return tasks, s.triggerBitableRefresh(actorOpenID)
+}
+
+func (s *WorkbenchService) triggerBitableRefresh(openID string) bool {
+	snap := s.cfg.Snapshot()
+	if isOffline(&snap) || !bitableConfigured(&snap) {
+		return false
+	}
+	if !s.markBitableRunning() {
+		return s.bitableSyncInFlight()
+	}
+	go s.runBitableRefresh(openID, s.bitableGeneration())
+	return true
+}
+
+func (s *WorkbenchService) runBitableRefresh(openID string, gen uint64) {
+	defer func() {
+		if r := recover(); r != nil {
+			log.Printf("⚠️ 后台刷新开发清单异常: %v", r)
+		}
+		s.finishBitableSync()
+	}()
+	// 先让同一次页面打开把会话列表请求发出去，未读标记不必等整张多维表格。
+	if bitableRefreshLead > 0 {
+		time.Sleep(bitableRefreshLead)
+	}
+	if s.bitableGeneration() != gen {
+		return
+	}
+	log.Printf("🔄 后台刷新开发清单（页面先显示本地缓存）")
+	s.actorMu.Lock()
+	defer s.actorMu.Unlock()
+	if openID != "" {
+		s.activateLocked(openID)
+	}
+	if _, err := s.SyncFromBitable(false, false); err != nil {
+		log.Printf("⚠️ 后台刷新开发清单失败（页面仍使用本地缓存）: %v", err)
+	}
+}
+
+func (s *WorkbenchService) markBitableRunning() bool {
+	s.bitableMu.Lock()
+	defer s.bitableMu.Unlock()
+	if s.bitableRunning {
+		return false
+	}
+	if !s.bitableLastRun.IsZero() && time.Since(s.bitableLastRun) < bitableRefreshInterval {
+		return false
+	}
+	s.bitableRunning = true
+	return true
+}
+
+func (s *WorkbenchService) bitableSyncInFlight() bool {
+	s.bitableMu.Lock()
+	defer s.bitableMu.Unlock()
+	return s.bitableRunning
+}
+
+func (s *WorkbenchService) bitableGeneration() uint64 {
+	s.bitableMu.Lock()
+	defer s.bitableMu.Unlock()
+	return s.bitableGen
+}
+
+func (s *WorkbenchService) finishBitableSync() {
+	s.bitableMu.Lock()
+	s.bitableRunning = false
+	s.bitableMu.Unlock()
+}
+
+func (s *WorkbenchService) noteBitableSynced() {
+	s.bitableMu.Lock()
+	s.bitableLastRun = time.Now()
+	s.bitableGen++
+	s.bitableMu.Unlock()
 }
 
 // GetTaskByID 获取单个任务详情
@@ -366,15 +476,34 @@ func (s *WorkbenchService) UpdateTaskStatus(taskID string, status model.TaskStat
 	return task, nil
 }
 
-// GetStatusOptions 「开发状态」列的可选项：mock/离线时返回静态的真实选项列表，否则实时读取多维表格字段选项
+// GetStatusOptions 「开发状态」列的可选项。
+// 页面读取不打飞书：优先用同步时落盘/进内存的选项；还没有缓存时用内置列表，让状态下拉先能用。
+// 后台同步或手动刷新会把飞书上的真实选项写进字段缓存。
 func (s *WorkbenchService) GetStatusOptions() ([]string, error) {
 	snap := s.cfg.Snapshot()
-	if isOffline(&snap) {
-		out := make([]string, len(devStatusOptions))
-		copy(out, devStatusOptions)
-		return out, nil
+	if !isOffline(&snap) {
+		if opts := s.cachedStatusOptions(snap.Bitable.FieldMapping.Status); len(opts) > 0 {
+			return opts, nil
+		}
 	}
-	return s.bitableService.GetFieldOptions(snap.Bitable.FieldMapping.Status)
+	out := make([]string, len(devStatusOptions))
+	copy(out, devStatusOptions)
+	return out, nil
+}
+
+func (s *WorkbenchService) cachedStatusOptions(fieldName string) []string {
+	fieldName = strings.TrimSpace(fieldName)
+	if fieldName == "" {
+		return nil
+	}
+	for _, f := range s.GetBitableFields() {
+		if f.FieldName == fieldName && len(f.Options) > 0 {
+			out := make([]string, len(f.Options))
+			copy(out, f.Options)
+			return out
+		}
+	}
+	return nil
 }
 
 // progressFromOption 由状态选项推断进度：「进行中 30%」→30、已完成→100、未开始→0；无法推断返回 -1（不改进度）
