@@ -70,7 +70,7 @@ func TestGetConversationMessages_ReturnsCacheThenIncremental(t *testing.T) {
 	var msgs []*model.Message
 	var syncing bool
 	go func() {
-		msgs, syncing = svc.GetConversationMessages("conv_a")
+		msgs, syncing = svc.GetConversationMessages("conv_a", "")
 		close(done)
 	}()
 	select {
@@ -93,7 +93,7 @@ func TestGetConversationMessages_ReturnsCacheThenIncremental(t *testing.T) {
 	}
 
 	// 同步进行中再次打开：仍立刻返回缓存，且不再发起第二次飞书请求
-	msgs2, syncing2 := svc.GetConversationMessages("conv_a")
+	msgs2, syncing2 := svc.GetConversationMessages("conv_a", "")
 	if syncing2 || len(msgs2) != 1 {
 		t.Fatalf("同步进行中应直接返回缓存: syncing=%v n=%d", syncing2, len(msgs2))
 	}
@@ -113,7 +113,7 @@ func TestGetConversationMessages_ReturnsCacheThenIncremental(t *testing.T) {
 	}
 
 	// 节流窗口内不再打飞书，但能读到刚合并的结果
-	msgs3, syncing3 := svc.GetConversationMessages("conv_a")
+	msgs3, syncing3 := svc.GetConversationMessages("conv_a", "")
 	if syncing3 || len(msgs3) != 2 || msgs3[1].Content != "新回复" {
 		t.Fatalf("节流内应返回已合并的本地消息: syncing=%v %+v", syncing3, msgs3)
 	}
@@ -147,7 +147,7 @@ func TestGetConversationMessages_ColdCacheFullSyncInBackground(t *testing.T) {
 		}, nil
 	}
 
-	msgs, syncing := svc.GetConversationMessages("conv_cold")
+	msgs, syncing := svc.GetConversationMessages("conv_cold", "")
 	if !syncing || len(msgs) != 0 {
 		t.Fatalf("冷缓存应立刻返回空列表并在后台补全量: syncing=%v n=%d", syncing, len(msgs))
 	}
@@ -175,7 +175,7 @@ func TestGetConversationMessages_ColdCacheFullSyncInBackground(t *testing.T) {
 	svc.threadLastRun["conv_cold"] = time.Now().Add(-time.Minute)
 	svc.threadMu.Unlock()
 
-	if _, syncing := svc.GetConversationMessages("conv_cold"); !syncing {
+	if _, syncing := svc.GetConversationMessages("conv_cold", ""); !syncing {
 		t.Fatal("有游标后应走增量同步")
 	}
 	waitThreadIdle(t, svc, "conv_cold")
@@ -210,9 +210,13 @@ func TestGetConversationMessages_MockAndLocalRootDoNotSync(t *testing.T) {
 		return nil, nil
 	}
 
-	msgs, syncing := svc.GetConversationMessages("conv_a")
+	msgs, syncing := svc.GetConversationMessages("conv_a", "")
 	if syncing || len(msgs) != 1 || msgs[0].Content != "本地" {
 		t.Fatalf("mock 应只返回本地消息: syncing=%v %+v", syncing, msgs)
+	}
+	deadline := time.Now().Add(2 * time.Second)
+	for time.Now().Before(deadline) && store.GetConversationByID("conv_a").HasNew {
+		time.Sleep(10 * time.Millisecond)
 	}
 	if store.GetConversationByID("conv_a").HasNew {
 		t.Fatal("打开会话应清除 has_new")
@@ -224,7 +228,7 @@ func TestGetConversationMessages_MockAndLocalRootDoNotSync(t *testing.T) {
 	addRemoteConv(t, store2, "conv_local", "om_mock_root", "omt_local", base)
 	svc2.fetchThreadMessages = svc.fetchThreadMessages
 	svc2.fetchThreadIncremental = svc.fetchThreadIncremental
-	if _, syncing := svc2.GetConversationMessages("conv_local"); syncing {
+	if _, syncing := svc2.GetConversationMessages("conv_local", ""); syncing {
 		t.Fatal("非飞书话题不应同步")
 	}
 	if atomic.LoadInt32(&calls) != 0 {

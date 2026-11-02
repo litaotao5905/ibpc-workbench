@@ -988,21 +988,26 @@ func (s *WorkbenchService) endThreadFetch(convID string) {
 }
 
 // GetConversationMessages 获取会话历史消息（打开或刷新当前会话）。
-// 先清除新消息标记并立刻返回本地缓存，让切换会话不用等飞书。
+// 立刻返回内存里的本地缓存，不等飞书，也不为清未读去重写整个数据文件。
+// openID 是当前登录用户，后台同步用它切换个人令牌；读缓存本身不需要飞书令牌锁。
 // 已有飞书游标时在后台只增量拉一页（最多 50 条）；还没有游标时在后台补一次全量。
 // 第二个返回值表示这次是否已经在后台发起同步。mock 或非飞书话题不访问飞书。
-func (s *WorkbenchService) GetConversationMessages(convID string) ([]*model.Message, bool) {
+func (s *WorkbenchService) GetConversationMessages(convID, openID string) ([]*model.Message, bool) {
 	conv := s.store.GetConversationByID(convID)
 	if conv == nil {
 		return nil, false
 	}
+	// 先拷出消息再清未读。清未读会把整个 workbench_store.json 落盘，不能挡在响应前面。
+	local := s.store.GetMessagesByConversationID(convID)
 	if conv.HasNew {
-		if err := s.store.ClearConversationNew(conv.ID); err != nil {
-			log.Printf("⚠️ 清除会话新消息标记失败 (会话 %s): %v", conv.ID, err)
-		}
+		id := conv.ID
+		go func() {
+			if err := s.store.ClearConversationNew(id); err != nil {
+				log.Printf("⚠️ 清除会话新消息标记失败 (会话 %s): %v", id, err)
+			}
+		}()
 	}
 
-	local := s.store.GetMessagesByConversationID(convID)
 	snap := s.cfg.Snapshot()
 	if snap.Server.Mock || !isRemoteRoot(conv.RootMessageID) || s.fetchThreadMessages == nil {
 		return withResourceURLs(conv.ID, local), false
@@ -1012,7 +1017,6 @@ func (s *WorkbenchService) GetConversationMessages(convID string) ([]*model.Mess
 	}
 
 	convCopy := *conv
-	openID := s.actorOpenID
 	since, incremental := incrementalCursor(&convCopy, local)
 	// 没有 thread_id 时增量列表无从发起，退回全量（全量会先读根消息上的 thread_id）
 	if incremental && strings.TrimSpace(convCopy.ThreadID) == "" {

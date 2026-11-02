@@ -18,6 +18,10 @@ const state = {
   messageCache: {}, // convId -> 最近一次消息列表。切换会话时先画出来，不等飞书
   incrementalTimer: null, // 打开会话后补拉增量结果
   incrementalTimer2: null,
+  msgWindow: 60, // 当前会话从末尾渲染的条数。长话题先画最近一页，避免一次排版几百条
+  msgWindowConv: '',
+  msgWindowFull: false,
+  msgWindowBusy: false,
   sendQueue: [], // 消息发送队列
   isProcessingQueue: false,
   filterScope: 'mine', // 'mine' | 'all'
@@ -625,7 +629,9 @@ function installDelegatedHandlers() {
     const actionEl = e.target.closest('[data-action]');
     if (actionEl) {
       const action = actionEl.dataset.action;
-      if (action === 'open-dispatch') {
+      if (action === 'load-earlier') {
+        revealEarlierMessages();
+      } else if (action === 'open-dispatch') {
         openDispatchModal();
       } else if (action === 'unbind-topic') {
         setTopicBinding('');
@@ -640,6 +646,15 @@ function installDelegatedHandlers() {
       }
     }
   });
+  if (el.messageStream) {
+    el.messageStream.addEventListener('scroll', () => {
+      const stream = el.messageStream;
+      if (!stream || state.msgWindowFull || state.msgWindowBusy) return;
+      // 没有溢出时不要自动往上补，否则短列表会把整页都渲染出来
+      if (stream.scrollHeight <= stream.clientHeight + 8) return;
+      if (stream.scrollTop < 48) revealEarlierMessages();
+    });
+  }
   document.addEventListener('change', (e) => {
     const statusSel = e.target.closest('[data-status-task]');
     if (statusSel) {
@@ -2319,6 +2334,8 @@ async function loadConversationMessages(convId, isPolling = false) {
     isNearBottom = (el.messageStream.scrollHeight - el.messageStream.scrollTop - el.messageStream.clientHeight) < 100;
   }
 
+  const prevHeight = el.messageStream ? el.messageStream.scrollHeight : 0;
+  const prevTop = el.messageStream ? el.messageStream.scrollTop : 0;
   state.messages = msgs;
   state.messageCache[convId] = msgs;
   renderMessages();
@@ -2327,6 +2344,8 @@ async function loadConversationMessages(convId, isPolling = false) {
     el.messageStream.scrollTop = el.messageStream.scrollHeight;
     // 代码块/图片排版完成后再补一次，避免最后一条消息被输入区遮住半截
     requestAnimationFrame(() => { el.messageStream.scrollTop = el.messageStream.scrollHeight; });
+  } else if (el.messageStream) {
+    el.messageStream.scrollTop = el.messageStream.scrollHeight - prevHeight + prevTop;
   }
 
   if (!isPolling && json.syncing) {
@@ -2467,6 +2486,43 @@ function parseStructuredDispatchCard(content) {
   `;
 }
 
+// 长话题先渲染末尾一页。280 条消息一次性做 Markdown 会把主线程堵住，加载文案就一直停在屏幕上。
+const MESSAGE_RENDER_PAGE = 60;
+
+function resetMessageWindow(convId) {
+  state.msgWindowConv = convId || '';
+  state.msgWindow = MESSAGE_RENDER_PAGE;
+  state.msgWindowFull = false;
+}
+
+function visibleMessageCount() {
+  const len = state.messages.length;
+  if (state.msgWindowConv !== state.selectedConvId) {
+    resetMessageWindow(state.selectedConvId);
+  }
+  if (len <= 0) return 0;
+  if (state.msgWindowFull) return len;
+  const count = Math.min(len, Math.max(MESSAGE_RENDER_PAGE, state.msgWindow || MESSAGE_RENDER_PAGE));
+  if (count >= len) state.msgWindowFull = true;
+  return count;
+}
+
+function revealEarlierMessages() {
+  if (state.msgWindowBusy || state.msgWindowFull) return;
+  const len = state.messages.length;
+  const count = visibleMessageCount();
+  if (count >= len) return;
+  state.msgWindowBusy = true;
+  const stream = el.messageStream;
+  const prevHeight = stream ? stream.scrollHeight : 0;
+  const prevTop = stream ? stream.scrollTop : 0;
+  state.msgWindow = Math.min(len, count + MESSAGE_RENDER_PAGE);
+  if (state.msgWindow >= len) state.msgWindowFull = true;
+  renderMessages();
+  if (stream) stream.scrollTop = stream.scrollHeight - prevHeight + prevTop;
+  state.msgWindowBusy = false;
+}
+
 // 渲染对话流 (类似网页呆呆鸟：支持代码高亮与复制、悬浮复制、排队态展示；所有内容直接展开，不折叠)
 function renderMessages() {
   const convId = state.selectedConvId;
@@ -2487,7 +2543,15 @@ function renderMessages() {
   codeSnippets = {};
 
   const myName = getMyName();
-  let html = state.messages.map((m, idx) => {
+  const total = state.messages.length;
+  const count = visibleMessageCount();
+  const start = Math.max(0, total - count);
+  let html = '';
+  if (start > 0) {
+    html += `<div class="msg-earlier"><button type="button" data-action="load-earlier">更早的 ${start} 条</button></div>`;
+  }
+  html += state.messages.slice(start).map((m, i) => {
+    const idx = start + i;
     const timeStr = escapeHTML(formatTime(m.created_at));
     if (m.sender_type === 'system') {
       return `

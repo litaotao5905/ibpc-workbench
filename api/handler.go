@@ -238,10 +238,30 @@ func (h *Handler) guard(next http.HandlerFunc, public bool) http.HandlerFunc {
 			return
 		}
 		r = r.WithContext(withUser(r.Context(), user))
+		// 读本地消息不能排在飞书令牌锁后面。后台增量同步和新消息检查会占着这把锁打飞书，
+		// 切换已缓存的会话时，界面就会一直停在「正在读取本地消息」。
+		if isCachedMessageRead(r) {
+			next(w, r)
+			return
+		}
 		h.svc.WithActor(user.OpenID, func() {
 			next(w, r)
 		})
 	}
+}
+
+// isCachedMessageRead 是否为「只读本地消息缓存」的 GET。发消息和资源下载仍要走飞书令牌锁。
+func isCachedMessageRead(r *http.Request) bool {
+	if r.Method != http.MethodGet {
+		return false
+	}
+	const prefix = "/api/conversations/"
+	if !strings.HasPrefix(r.URL.Path, prefix) {
+		return false
+	}
+	rest := strings.Trim(strings.TrimPrefix(r.URL.Path, prefix), "/")
+	parts := strings.Split(rest, "/")
+	return len(parts) == 2 && parts[0] != "" && parts[1] == "messages"
 }
 
 // truncateRunes 截断过长文本（避免把飞书原始响应体全文透出）
@@ -743,7 +763,11 @@ func (h *Handler) handleConversations(w http.ResponseWriter, r *http.Request) {
 	// 路由: /api/conversations/{id}/messages
 	// data 是本地缓存，立刻返回；syncing 表示后台正在增量（或冷缓存时全量）同步飞书。
 	if r.Method == http.MethodGet {
-		msgs, syncing := h.svc.GetConversationMessages(convID)
+		openID := ""
+		if u := userFrom(r); u != nil {
+			openID = u.OpenID
+		}
+		msgs, syncing := h.svc.GetConversationMessages(convID, openID)
 		h.json(w, http.StatusOK, map[string]interface{}{
 			"code":    0,
 			"data":    msgs,

@@ -9,6 +9,7 @@ import (
 	"net/http/httptest"
 	"os"
 	"strings"
+	"sync"
 	"testing"
 	"time"
 
@@ -694,5 +695,79 @@ func TestConversationBindingAPI(t *testing.T) {
 	wAnon := postJSON(mux, "/api/conversations/"+conv.ID+"/binding", map[string]*string{"task_id": &empty})
 	if wAnon.Code != http.StatusUnauthorized {
 		t.Fatalf("未登录期望 401，实际 %d %s", wAnon.Code, wAnon.Body.String())
+	}
+}
+
+// 后台飞书同步占着令牌锁时，读本地消息必须马上返回。发消息仍要排队等这把锁。
+func TestGetMessages_NotBlockedByFeishuLock(t *testing.T) {
+	h, mux, cleanup := setupTestServer(t)
+	defer cleanup()
+
+	release := make(chan struct{})
+	var once sync.Once
+	unlock := func() { once.Do(func() { close(release) }) }
+	t.Cleanup(unlock)
+
+	started := make(chan struct{})
+	go func() {
+		h.svc.WithActor("ou_blocker", func() {
+			close(started)
+			<-release
+		})
+	}()
+	select {
+	case <-started:
+	case <-time.After(2 * time.Second):
+		t.Fatal("未能占住飞书令牌锁")
+	}
+
+	done := make(chan *httptest.ResponseRecorder, 1)
+	go func() {
+		req := httptest.NewRequest(http.MethodGet, "/api/conversations/conv_001_1/messages", nil)
+		w := httptest.NewRecorder()
+		mux.ServeHTTP(w, req)
+		done <- w
+	}()
+	var got *httptest.ResponseRecorder
+	select {
+	case got = <-done:
+	case <-time.After(500 * time.Millisecond):
+		t.Fatal("读取本地消息被飞书令牌锁堵住")
+	}
+	if got.Code != http.StatusOK {
+		t.Fatalf("读取本地消息失败 %d %s", got.Code, got.Body.String())
+	}
+	var body struct {
+		Code int              `json:"code"`
+		Data []*model.Message `json:"data"`
+	}
+	if err := json.Unmarshal(got.Body.Bytes(), &body); err != nil {
+		t.Fatal(err)
+	}
+	if body.Code != 0 || len(body.Data) == 0 {
+		t.Fatalf("应立刻返回本地消息: code=%d n=%d", body.Code, len(body.Data))
+	}
+
+	postDone := make(chan int, 1)
+	go func() {
+		req := httptest.NewRequest(http.MethodPost, "/api/conversations/conv_001_1/messages", strings.NewReader(`{"content":"锁后面的发送"}`))
+		req.Header.Set("Content-Type", "application/json")
+		w := httptest.NewRecorder()
+		mux.ServeHTTP(w, req)
+		postDone <- w.Code
+	}()
+	select {
+	case code := <-postDone:
+		t.Fatalf("发消息不应绕过飞书令牌锁，却已返回 %d", code)
+	case <-time.After(200 * time.Millisecond):
+	}
+	unlock()
+	select {
+	case code := <-postDone:
+		if code != http.StatusOK {
+			t.Fatalf("释放锁后发消息失败 %d", code)
+		}
+	case <-time.After(2 * time.Second):
+		t.Fatal("释放锁后发消息没有返回")
 	}
 }
