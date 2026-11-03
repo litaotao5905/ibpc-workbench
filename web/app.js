@@ -47,6 +47,8 @@ const state = {
   taskListReady: false,
   openBindSig: '',
   tasksSyncing: false, // 服务端正在后台刷新飞书开发清单
+  uiHydrating: false, // 正在从存储恢复界面，这段时间不要把半成品写回去
+  pendingConvRestore: false, // 刷新后要回到上次的会话，先别用清单第一项覆盖任务
 };
 
 // 当前登录开发者姓名（会话身份 > 个人令牌 > 配置），不再写死任何人名
@@ -718,9 +720,185 @@ const MSG_POLL_INTERVAL = 5000;
 const CONV_LIST_POLL_INTERVAL = 30000;
 // 开发清单本地缓存（按登录用户分开）。整页刷新先画这份，再对齐服务端缓存。
 const TASK_CACHE_KEY = 'ibpc.devlist.v1';
+// 上次停留的界面（视图、筛选、选中的开发项和会话）。localStorage 按 open_id 分开；
+// sessionStorage 只给同标签页的刷新用，好在拿到登录身份之前先把视图摆对。
+const UI_STATE_KEY = 'ibpc.uistate.v1';
+const UI_VIEWS = new Set(['tasks', 'conversations', 'settings']);
+const UI_CONV_FILTERS = new Set(['all', 'current', 'general']);
+const UI_SCOPES = new Set(['mine', 'all']);
 const TASK_RESYNC_MAX = 30;
 let taskResyncTimer = null;
 let taskResyncTries = 0;
+let uiBootOpenId = '';
+
+function uiOpenId() {
+  return state.sessionUser?.open_id || '';
+}
+
+function uiStateStorageKey(openId) {
+  return UI_STATE_KEY + '.' + openId;
+}
+
+function parseJSON(raw) {
+  if (!raw) return null;
+  try {
+    return JSON.parse(raw);
+  } catch (e) {
+    return null;
+  }
+}
+
+function cleanUIId(value) {
+  if (typeof value !== 'string') return '';
+  const s = value.trim();
+  if (!s || s.length > 200 || /[\u0000-\u001f]/.test(s)) return '';
+  return s;
+}
+
+// 丢掉别的用户、坏掉的字段。筛选只接受界面上真有的选项。
+function normalizeUIState(data, openId) {
+  if (!data || typeof data !== 'object' || !openId || data.openId !== openId) return null;
+  const view = UI_VIEWS.has(data.view) ? data.view : 'tasks';
+  const convFilter = UI_CONV_FILTERS.has(data.convFilter) ? data.convFilter : 'all';
+  const filterScope = UI_SCOPES.has(data.filterScope) ? data.filterScope : 'mine';
+  let filterStatus = 'all';
+  if (typeof data.filterStatus === 'string' && el.taskStatusFilter) {
+    const ok = Array.from(el.taskStatusFilter.options).some(o => o.value === data.filterStatus);
+    if (ok) filterStatus = data.filterStatus;
+  }
+  const searchQuery = typeof data.searchQuery === 'string'
+    ? data.searchQuery.trim().toLowerCase().slice(0, 200)
+    : '';
+  return {
+    openId,
+    view,
+    convFilter,
+    filterScope,
+    filterStatus,
+    searchQuery,
+    selectedTaskId: cleanUIId(data.selectedTaskId),
+    selectedConvId: cleanUIId(data.selectedConvId),
+  };
+}
+
+function readStoredUIState(openId) {
+  if (!openId) return null;
+  let localRaw = '';
+  try { localRaw = localStorage.getItem(uiStateStorageKey(openId)) || ''; } catch (e) { localRaw = ''; }
+  const fromLocal = normalizeUIState(parseJSON(localRaw), openId);
+  if (fromLocal) return fromLocal;
+  let sessionRaw = '';
+  try { sessionRaw = sessionStorage.getItem(UI_STATE_KEY) || ''; } catch (e) { sessionRaw = ''; }
+  return normalizeUIState(parseJSON(sessionRaw), openId);
+}
+
+function persistUIState() {
+  if (state.uiHydrating) return;
+  const openId = uiOpenId();
+  if (!openId) return;
+  const payload = {
+    openId,
+    view: UI_VIEWS.has(state.currentView) ? state.currentView : 'tasks',
+    selectedTaskId: cleanUIId(state.selectedTaskId || ''),
+    selectedConvId: cleanUIId(state.selectedConvId || ''),
+    convFilter: UI_CONV_FILTERS.has(state.convFilter) ? state.convFilter : 'all',
+    filterScope: UI_SCOPES.has(state.filterScope) ? state.filterScope : 'mine',
+    filterStatus: state.filterStatus || 'all',
+    searchQuery: String(state.searchQuery || '').trim().toLowerCase().slice(0, 200),
+  };
+  const raw = JSON.stringify(payload);
+  try { localStorage.setItem(uiStateStorageKey(openId), raw); } catch (e) { /* 配额满或隐私模式 */ }
+  try { sessionStorage.setItem(UI_STATE_KEY, raw); } catch (e) { /* 忽略 */ }
+}
+
+function clearUIState() {
+  const openId = uiOpenId();
+  try { sessionStorage.removeItem(UI_STATE_KEY); } catch (e) { /* 忽略 */ }
+  if (!openId) return;
+  try { localStorage.removeItem(uiStateStorageKey(openId)); } catch (e) { /* 忽略 */ }
+}
+
+function applyUISnapshot(snap) {
+  state.filterScope = snap.filterScope;
+  document.querySelectorAll('.scope-btn').forEach(btn => {
+    btn.classList.toggle('active', btn.dataset.scope === snap.filterScope);
+  });
+  state.filterStatus = snap.filterStatus;
+  if (el.taskStatusFilter) el.taskStatusFilter.value = snap.filterStatus;
+  state.searchQuery = snap.searchQuery;
+  if (el.taskSearchInput) el.taskSearchInput.value = snap.searchQuery;
+
+  setConvFilter(snap.convFilter);
+  state.selectedTaskId = snap.selectedTaskId || '';
+  state.selectedConvId = snap.selectedConvId || '';
+  state.pendingConvRestore = snap.view === 'conversations' && !!snap.selectedConvId;
+
+  // 手机上会话页默认是话题列表。上次停在某条会话时，刷新后直接回到对话，而不是先闪一下列表。
+  if (snap.view === 'conversations' && snap.selectedConvId) {
+    document.body.classList.add('m-conv-chat');
+  } else {
+    document.body.classList.remove('m-conv-chat', 'm-conv-detail');
+  }
+  switchView(snap.view, { chromeOnly: true });
+}
+
+function resetUIShell() {
+  state.uiHydrating = true;
+  try {
+    state.selectedTaskId = null;
+    state.selectedTask = null;
+    state.selectedConvId = null;
+    state.convFilter = 'all';
+    state.filterScope = 'mine';
+    state.filterStatus = 'all';
+    state.searchQuery = '';
+    state.pendingConvRestore = false;
+    document.querySelectorAll('.scope-btn').forEach(btn => {
+      btn.classList.toggle('active', btn.dataset.scope === 'mine');
+    });
+    if (el.taskStatusFilter) el.taskStatusFilter.value = 'all';
+    if (el.taskSearchInput) el.taskSearchInput.value = '';
+    setConvFilter('all');
+    document.body.classList.remove('m-conv-chat', 'm-conv-detail');
+    switchView('tasks', { chromeOnly: true });
+    try { sessionStorage.removeItem(UI_STATE_KEY); } catch (e) { /* 忽略 */ }
+  } finally {
+    state.uiHydrating = false;
+  }
+}
+
+// 同标签页刷新：DOMContentLoaded 之前就把左侧视图摆好，避免先闪「开发清单」。
+function bootUIFromSession() {
+  let data = null;
+  try { data = parseJSON(sessionStorage.getItem(UI_STATE_KEY) || ''); } catch (e) { data = null; }
+  const openId = data && typeof data.openId === 'string' ? data.openId : '';
+  const snap = normalizeUIState(data, openId);
+  if (!snap) return;
+  uiBootOpenId = snap.openId;
+  state.uiHydrating = true;
+  try {
+    applyUISnapshot(snap);
+  } finally {
+    state.uiHydrating = false;
+  }
+}
+
+// 登录身份确定后再读 localStorage。对不上当前用户的记录直接忽略。
+function restoreUIPlace() {
+  const openId = uiOpenId();
+  const snap = readStoredUIState(openId);
+  if (!snap) {
+    if (uiBootOpenId && uiBootOpenId !== openId) resetUIShell();
+    return null;
+  }
+  state.uiHydrating = true;
+  try {
+    applyUISnapshot(snap);
+  } finally {
+    state.uiHydrating = false;
+  }
+  return snap;
+}
 
 // 应用入口
 async function init() {
@@ -730,6 +908,7 @@ async function init() {
   bindEvents();
   const authed = await loadSession();
   if (!authed) return;
+  const restored = restoreUIPlace();
   setChatInputEnabled(false, '请先在左侧选择或新建会话');
   // 开发清单先画本地缓存，再拉服务端缓存。字段、状态选项、头像不再挡在列表前面（它们以前每次都要等飞书）。
   hydrateTasksFromCache();
@@ -748,6 +927,9 @@ async function init() {
   });
   loadDevDoc();
   await loadAllConversations();
+  // 失效的开发项 / 会话已经在加载时丢掉了，把核对后的位置写回去。
+  state.pendingConvRestore = false;
+  if (restored) persistUIState();
 
   // 只对当前打开的会话每 5 秒拉一次消息（服务端先回本地缓存，再按最多 50 条增量同步飞书）；会话列表每 30 秒拉一次（后端低频检查其他会话的新消息并返回 has_new）
   state.msgPollTimer = setInterval(pollActiveConversation, MSG_POLL_INTERVAL);
@@ -795,6 +977,7 @@ function bindEvents() {
       btn.classList.add('active');
       state.filterScope = btn.dataset.scope;
       renderTasksTable();
+      persistUIState();
     });
   });
 
@@ -802,11 +985,13 @@ function bindEvents() {
   el.taskSearchInput.addEventListener('input', (e) => {
     state.searchQuery = e.target.value.trim().toLowerCase();
     renderTasksTable();
+    persistUIState();
   });
 
   el.taskStatusFilter.addEventListener('change', (e) => {
     state.filterStatus = e.target.value;
     renderTasksTable();
+    persistUIState();
   });
 
   // 刷新多维表格
@@ -815,9 +1000,7 @@ function bindEvents() {
   // 会话页面列 2 分类 Tab (全部会话 / 当前项 / 通用问答)
   document.querySelectorAll('.conv-filter-tabs .conv-tab-btn').forEach(btn => {
     btn.addEventListener('click', () => {
-      document.querySelectorAll('.conv-filter-tabs .conv-tab-btn').forEach(b => b.classList.remove('active'));
-      btn.classList.add('active');
-      state.convFilter = btn.dataset.filter || 'all';
+      setConvFilter(btn.dataset.filter || 'all');
       filterAndRenderConversations();
     });
   });
@@ -923,8 +1106,9 @@ function bindEvents() {
   }
 }
 
-// 视图切换控制器
-function switchView(viewName) {
+// 视图切换控制器。chromeOnly 只改高亮和页面，不拉数据（刷新恢复时用，避免和 init 抢一次会话列表）。
+function switchView(viewName, opts = {}) {
+  if (!UI_VIEWS.has(viewName)) return;
   state.currentView = viewName;
   el.navItems.forEach(item => {
     item.classList.toggle('active', item.dataset.view === viewName);
@@ -934,12 +1118,15 @@ function switchView(viewName) {
   el.viewConversations.classList.toggle('active', viewName === 'conversations');
   el.viewSettings.classList.toggle('active', viewName === 'settings');
 
-  if (viewName === 'tasks') {
-    renderTasksTable();
-  } else if (viewName === 'conversations') {
-    loadAllConversations();
-    renderTaskDetailSidebar();
+  if (!opts.chromeOnly) {
+    if (viewName === 'tasks') {
+      renderTasksTable();
+    } else if (viewName === 'conversations') {
+      loadAllConversations();
+      renderTaskDetailSidebar();
+    }
   }
+  persistUIState();
 }
 
 // 加载后台配置
@@ -1057,12 +1244,18 @@ async function loadTasks(opts = {}) {
     if (!keepPainted) {
       state.tasks = json.data;
       state.lastSyncTime = new Date();
-      if (!state.taskListReady && !state.selectedTaskId && state.tasks.length > 0) {
+      // 正在恢复某条会话时，不要拿清单第一项盖掉上次的开发项；清单还是空的且飞书在同步时，也先留着这个 ID。
+      const restoringConv = state.pendingConvRestore && !!state.selectedConvId;
+      if (!state.taskListReady && !state.selectedTaskId && state.tasks.length > 0 && !restoringConv) {
         state.selectedTaskId = state.tasks[0].id;
         state.selectedTask = state.tasks[0];
       } else if (state.selectedTaskId) {
         state.selectedTask = state.tasks.find(t => t.id === state.selectedTaskId) || null;
-        if (!state.selectedTask) state.selectedTaskId = '';
+        const holdEmptySync = state.pendingConvRestore && state.tasksSyncing && state.tasks.length === 0;
+        if (!state.selectedTask && !holdEmptySync) {
+          state.selectedTaskId = '';
+          if (state.pendingConvRestore && state.convFilter === 'current') setConvFilter('all');
+        }
       }
       state.taskListReady = true;
       if (state.tasks.length > 0) writeTaskCache();
@@ -1601,10 +1794,11 @@ function bindOptionHTML(placeholder, selectedId) {
 }
 
 function setConvFilter(filter) {
-  state.convFilter = filter || 'all';
+  state.convFilter = UI_CONV_FILTERS.has(filter) ? filter : 'all';
   document.querySelectorAll('.conv-filter-tabs .conv-tab-btn').forEach(b => {
     b.classList.toggle('active', (b.dataset.filter || 'all') === state.convFilter);
   });
+  persistUIState();
 }
 
 function refreshLocalConversationCounts() {
@@ -1688,6 +1882,7 @@ function syncFocusToBinding(conv) {
     if (state.convFilter === 'current') setConvFilter('all');
   }
   syncChatTopTaskInfo(state.selectedTask);
+  persistUIState();
 }
 
 async function setTopicBinding(taskId) {
@@ -1767,6 +1962,8 @@ function showNoConversationState() {
   renderTopicBinding();
   renderTaskDetailSidebar();
   if (window.ibpcMobile) window.ibpcMobile.showList();
+  else document.body.classList.remove('m-conv-chat', 'm-conv-detail');
+  persistUIState();
 }
 
 // 选定任务：同步顶部/详情，并切换到该任务最新会话；无会话时显示空态
@@ -1789,6 +1986,7 @@ function selectTask(taskId, opts = {}) {
       showNoConversationState();
     }
   }
+  persistUIState();
 }
 
 // 同步顶部对话栏任务信息 (极简置顶 bar，避免重叠挤压)
@@ -1907,6 +2105,17 @@ function populateConvTaskDropdown() {
   }
 }
 
+// 当前筛选下这条会话会不会出现在左侧列表里
+function convMatchesActiveFilter(conv) {
+  if (!conv) return false;
+  if (state.convFilter === 'general') return isGeneralConv(conv);
+  if (state.convFilter === 'current') {
+    if (!state.selectedTaskId) return false;
+    return conv.task_id === state.selectedTaskId || !!(state.selectedTask && state.selectedTask.code && conv.task_code === state.selectedTask.code);
+  }
+  return true;
+}
+
 // 加载全量群话题会话列表
 async function loadAllConversations() {
   try {
@@ -1916,20 +2125,30 @@ async function loadAllConversations() {
       filterAndRenderConversations();
       updateUnreadBadges();
 
-      // 已选会话被删除：清空
+      // 已选会话不在了：首次进入时丢掉这个 ID，按当前筛选回退到最新一条；使用中则清空对话。
       if (state.selectedConvId && !state.allConversations.some(c => c.id === state.selectedConvId)) {
-        showNoConversationState();
+        if (!state.initialConvChosen) state.selectedConvId = null;
+        else showNoConversationState();
       }
 
-      // 首次进入：自动选中最新会话（后端按最后发言时间倒序，取 [0]）
+      // 首次进入：有上次打开的会话就回到那条，否则选当前筛选下最新的一条（不因新消息标记优先）。
       if (!state.initialConvChosen) {
         state.initialConvChosen = true;
-        if (!state.selectedConvId) {
+        if (state.selectedConvId && state.allConversations.some(c => c.id === state.selectedConvId)) {
+          const opening = selectConversation(state.selectedConvId);
+          // 会话还在，但当前筛选把它藏起来了（例如开发项已经没了）：改到能看见它的筛选。
+          const opened = state.allConversations.find(c => c.id === state.selectedConvId);
+          if (opened && !convMatchesActiveFilter(opened)) {
+            setConvFilter(isGeneralConv(opened) ? 'general' : 'all');
+          }
+          filterAndRenderConversations();
+          void opening;
+        } else if (!state.selectedConvId) {
           if (state.conversations.length > 0) {
-            // 按最后发言时间取最新的会话（不因新消息标记优先，避免一进来就清掉标记）
             const latest = [...state.conversations].sort((a, b) =>
               convActivityTime(b) - convActivityTime(a))[0];
-            selectConversation(latest.id);
+            // 没有存过位置时，不要因为这次自动选中就把默认视图写进存储。
+            selectConversation(latest.id, { persist: false });
           } else {
             showNoConversationState();
           }
@@ -2155,7 +2374,7 @@ function scheduleIncrementalRefresh(convId) {
   state.incrementalTimer2 = setTimeout(fire, 2200);
 }
 
-async function selectConversation(convId) {
+async function selectConversation(convId, opts = {}) {
   if (!convId) return;
   const switched = state.selectedConvId !== convId;
   state.selectedConvId = convId;
@@ -2202,11 +2421,17 @@ async function selectConversation(convId) {
     el.classList.toggle('active', el.dataset.id === convId);
   });
 
+  if (opts.persist !== false) persistUIState();
+
   await loadConversationMessages(convId, false);
   renderConversationsList();
   renderTopicBinding();
   updateUnreadBadges();
-  if (window.ibpcMobile) window.ibpcMobile.showChat();
+  // 人还停在清单或配置时，不要把手机布局切进对话层。
+  if (state.currentView === 'conversations') {
+    if (window.ibpcMobile) window.ibpcMobile.showChat();
+    else document.body.classList.add('m-conv-chat');
+  }
 }
 window.selectConversation = selectConversation;
 
@@ -3826,6 +4051,7 @@ function applySessionChrome() {
 
 async function logoutWorkbench(e) {
   if (e) e.stopPropagation();
+  clearUIState();
   try {
     await apiFetch('/api/auth/logout', { method: 'POST' });
   } catch (_) { /* 仍然离开控制台 */ }
@@ -3938,4 +4164,5 @@ async function onMemberRemoveClick(e) {
   }
 }
 
+bootUIFromSession();
 document.addEventListener('DOMContentLoaded', init);
