@@ -201,6 +201,8 @@ type Task struct {
 	FSDocURL          string                 `json:"fs_doc_url,omitempty"`       // FS功能规格/方案设计文档链接
 	FSDocName         string                 `json:"fs_doc_name,omitempty"`      // FS功能说明书文档名称
 	BitableRecordID   string                 `json:"bitable_record_id"`          // 飞书多维表格关联 record_id
+	SortOrder         float64                `json:"sort_order,omitempty"`       // 显示顺序（多维表格「排序」数字字段，同一父项内升序；0=未设置）
+	SeqNo             int                    `json:"seq_no,omitempty"`           // 多维表格原「序号」（仅用于首次分配工作台编号，编号以工作台映射为准）
 	ParentRecordID    string                 `json:"parent_record_id,omitempty"` // 父记录的 record_id（多维表格「父记录」自关联字段，空=一级）
 	ConversationCount int                    `json:"conversation_count"`         // 关联会话数
 	Fields            map[string]interface{} `json:"fields,omitempty"`           // 飞书多维表格原生全部动态字段

@@ -5,6 +5,7 @@ import (
 	"fmt"
 	"net/url"
 	"regexp"
+	"sort"
 	"strconv"
 	"strings"
 	"sync"
@@ -18,6 +19,7 @@ const (
 	// maxBitablePages 多维表格列表接口翻页上限（防止 page_token 异常导致死循环）
 	maxBitablePages = 50
 	// fieldSelectSingle / fieldSelectMulti 多维表格单选 / 多选字段类型
+	fieldNumber       = 2
 	fieldSelectSingle = 3
 	fieldSelectMulti  = 4
 )
@@ -939,7 +941,84 @@ func (b *BitableService) mapRecordToTask(item bitableRecordItem, m config.FieldM
 		task.ParentRecordID = pid
 	}
 
+	// 13. 排序 (SortOrder): 数字字段，工作台按它在同一父项内排序；序号 (SeqNo) 只用于首次分配工作台编号
+	sortCol := m.Sort
+	if sortCol == "" {
+		sortCol = "排序"
+	}
+	task.SortOrder = extractNumber(item.Fields[sortCol])
+	if n := extractNumber(item.Fields["序号"]); n > 0 {
+		task.SeqNo = int(n)
+	}
+
 	return task
+}
+
+// extractNumber 取数字字段值（数字或数字文本），取不到返回 0
+func extractNumber(v interface{}) float64 {
+	switch x := v.(type) {
+	case float64:
+		return x
+	case int:
+		return float64(x)
+	case json.Number:
+		f, _ := x.Float64()
+		return f
+	}
+	if s := strings.TrimSpace(extractString(v)); s != "" {
+		if f, err := strconv.ParseFloat(s, 64); err == nil {
+			return f
+		}
+	}
+	return 0
+}
+
+// UpdateRecordsNumber 批量把数字字段写回多维表格（一次请求，最多 500 条）；values 为 record_id → 数值
+func (b *BitableService) UpdateRecordsNumber(fieldName string, values map[string]float64) error {
+	if len(values) == 0 {
+		return nil
+	}
+	field, appToken, realTableID, err := b.findFieldDef(fieldName)
+	if err != nil {
+		return err
+	}
+	if field.Type != fieldNumber {
+		return fmt.Errorf("多维表格字段【%s】不是数字字段", field.FieldName)
+	}
+	ids := make([]string, 0, len(values))
+	for id := range values {
+		ids = append(ids, id)
+	}
+	sort.Strings(ids)
+	for start := 0; start < len(ids); start += 500 {
+		end := start + 500
+		if end > len(ids) {
+			end = len(ids)
+		}
+		records := make([]map[string]interface{}, 0, end-start)
+		for _, id := range ids[start:end] {
+			records = append(records, map[string]interface{}{
+				"record_id": id,
+				"fields":    map[string]interface{}{field.FieldName: values[id]},
+			})
+		}
+		path := fmt.Sprintf("/open-apis/bitable/v1/apps/%s/tables/%s/records/batch_update", url.PathEscape(appToken), url.PathEscape(realTableID))
+		respBytes, err := b.client.DoRequest("POST", path, map[string]interface{}{"records": records})
+		if err != nil {
+			return fmt.Errorf("回写多维表格排序失败: %w", err)
+		}
+		var resp struct {
+			Code int    `json:"code"`
+			Msg  string `json:"msg"`
+		}
+		if err := json.Unmarshal(respBytes, &resp); err != nil {
+			return fmt.Errorf("解析多维表格回写响应失败: %w", err)
+		}
+		if resp.Code != 0 {
+			return fmt.Errorf("多维表格回写错误 [code=%d]: %s", resp.Code, resp.Msg)
+		}
+	}
+	return nil
 }
 
 // extractLinkRecordID 从关联字段取第一个被关联记录的 record_id。兼容：

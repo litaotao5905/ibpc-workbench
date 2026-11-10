@@ -55,6 +55,7 @@ type FieldMapping struct {
 	Deadline    string `yaml:"deadline" json:"deadline"`
 	Module      string `yaml:"module" json:"module"`
 	Parent      string `yaml:"parent" json:"parent"` // 父记录（自关联字段），用于开发清单树形展示
+	Sort        string `yaml:"sort" json:"sort"`     // 排序（数字字段），开发清单显示顺序，工作台拖动调整后回写
 }
 
 type BitableConfig struct {
@@ -181,6 +182,9 @@ func (c *AppConfig) applyDefaults() {
 	fm := &c.Bitable.FieldMapping
 	if fm.Code == "" {
 		fm.Code = "序号"
+	}
+	if fm.Sort == "" {
+		fm.Sort = "排序"
 	}
 	if fm.Title == "" {
 		fm.Title = "开发项描述"
@@ -640,6 +644,7 @@ func (c *AppConfig) UpdateFromWeb(req SafeConfigForWeb) error {
 	setIfNonEmpty(&fm.Deadline, rfm.Deadline)
 	setIfNonEmpty(&fm.Module, rfm.Module)
 	setIfNonEmpty(&fm.Parent, rfm.Parent)
+	setIfNonEmpty(&fm.Sort, rfm.Sort)
 
 	// 注意：开发者画像（开发机 / Git）按人保存在 store 里，不再经由这里写入全局配置。
 

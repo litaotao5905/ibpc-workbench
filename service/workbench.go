@@ -299,6 +299,11 @@ func (s *WorkbenchService) SyncFromBitable(onlyMine bool, forceRefresh bool) (in
 		return 0, errors.New("远端返回 0 条开发项，已保留本地数据（可能是权限或视图过滤导致）")
 	}
 
+	// 新增的行「排序」为空：排到所在父项分组末尾并回写多维表格（只在全量同步时做，避免按人过滤时误判分组末尾）
+	if !onlyMine {
+		s.fillMissingSortOrders(remoteTasks, snap.Bitable.FieldMapping.Sort)
+	}
+
 	// 强制刷新或全量同步时，完全替换本地任务，彻底清理切换表格前遗留的历史任务
 	if forceRefresh || !onlyMine {
 		if err := s.store.ReplaceTasks(remoteTasks); err != nil {

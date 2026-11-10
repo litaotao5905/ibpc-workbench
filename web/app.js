@@ -1060,6 +1060,7 @@ function bindEvents() {
     setTopicBindMenu(false);
   });
   el.btnConfirmDispatch.addEventListener('click', handleConfirmDispatch);
+  initTaskReorder();
   if (el.dispAttachProfile) el.dispAttachProfile.addEventListener('change', syncDispatchRepoVisibility);
   document.addEventListener('click', (e) => {
     if (e.target.closest('[data-repo-add]')) { e.preventDefault(); addRepoCard(); return; }
@@ -1411,7 +1412,11 @@ function taskSeqNum(t) {
   const m = String(t.code || '').match(/(\d+)\s*$/);
   return m ? Number(m[1]) : Number.MAX_SAFE_INTEGER;
 }
+// 显示顺序：多维表格「排序」（全员共用，管理员可拖动调整）优先，未设置的排在后面再按编号
 function compareTaskSeq(a, b) {
+  const sa = Number(a.sort_order) || 0, sb = Number(b.sort_order) || 0;
+  if ((sa > 0) !== (sb > 0)) return sa > 0 ? -1 : 1;
+  if (sa !== sb) return sa - sb;
   const d = taskSeqNum(a) - taskSeqNum(b);
   if (d !== 0) return d;
   return String(a.id).localeCompare(String(b.id));
@@ -1480,11 +1485,97 @@ function buildTaskTree() {
     if (include.get(k) === 'context') contextCount++;
     else if (totalKids > 0) parentCount++;
     rows.push({ task: t, depth, hasChildren: totalKids > 0, childCount: totalKids, expanded,
+      groupKey: (t.parent_record_id && byKey.has(t.parent_record_id) && t.parent_record_id !== k) ? t.parent_record_id : '',
       context: include.get(k) === 'context', orphan: orphan.has(k) });
     if (expanded) kids.forEach(c => emit(c, depth + 1));
   }
   roots.forEach(r => emit(r, 0));
-  return { rows, matchedCount: matched.size, parentCount, contextCount, children, byKey };
+  return { rows, matchedCount: matched.size, parentCount, contextCount, children, byKey, roots };
+}
+
+// ---------- 拖动调整顺序（全员共用一份，仅管理员；回写多维表格「排序」） ----------
+// 只在显示完整清单时可拖：搜索、状态筛选、「和我相关」时同组可能不完整，不允许
+function canReorderTasks() {
+  if (state.sessionUser?.role !== 'admin') return false;
+  if (treeFilterActive() || state.filterScope === 'mine') return false;
+  return !window.matchMedia('(max-width: 820px)').matches;
+}
+
+function siblingTasks(groupKey) {
+  const tree = state.lastTree;
+  if (!tree) return [];
+  return groupKey ? (tree.children.get(groupKey) || []) : tree.roots;
+}
+
+function clearDropMarks() {
+  document.querySelectorAll('.task-row.drop-before, .task-row.drop-after, .task-row.is-dragging')
+    .forEach(r => r.classList.remove('drop-before', 'drop-after', 'is-dragging'));
+}
+
+function initTaskReorder() {
+  const body = el.tasksTableBody;
+  if (!body || body.dataset.reorderBound) return;
+  body.dataset.reorderBound = '1';
+  body.addEventListener('dragstart', (e) => {
+    const h = e.target.closest?.('[data-drag-task]');
+    if (!h) return;
+    const tr = h.closest('tr.task-row');
+    state.dragTask = { id: tr.dataset.taskId, group: tr.dataset.groupKey || '' };
+    tr.classList.add('is-dragging');
+    e.dataTransfer.effectAllowed = 'move';
+    try { e.dataTransfer.setData('text/plain', state.dragTask.id); e.dataTransfer.setDragImage(tr, 20, 20); } catch (err) { /* 忽略 */ }
+  });
+  body.addEventListener('dragover', (e) => {
+    const d = state.dragTask;
+    const tr = e.target.closest?.('tr.task-row');
+    if (!d || !tr) return;
+    document.querySelectorAll('.task-row.drop-before, .task-row.drop-after').forEach(r => r.classList.remove('drop-before', 'drop-after'));
+    if ((tr.dataset.groupKey || '') !== d.group || tr.dataset.taskId === d.id) return; // 只能在同一层级内调整
+    e.preventDefault();
+    e.dataTransfer.dropEffect = 'move';
+    const rect = tr.getBoundingClientRect();
+    tr.classList.add(e.clientY < rect.top + rect.height / 2 ? 'drop-before' : 'drop-after');
+  });
+  body.addEventListener('drop', async (e) => {
+    const d = state.dragTask;
+    const tr = e.target.closest?.('tr.task-row');
+    if (!d || !tr || (tr.dataset.groupKey || '') !== d.group || tr.dataset.taskId === d.id) return;
+    e.preventDefault();
+    const before = tr.classList.contains('drop-before');
+    clearDropMarks();
+    state.dragTask = null;
+    const ids = siblingTasks(d.group).map(t => t.id).filter(id => id !== d.id);
+    let at = ids.indexOf(tr.dataset.taskId);
+    if (at < 0) return;
+    if (!before) at += 1;
+    ids.splice(at, 0, d.id);
+    await saveTaskOrder(d.group, ids);
+  });
+  body.addEventListener('dragend', () => { clearDropMarks(); state.dragTask = null; });
+}
+
+async function saveTaskOrder(groupKey, ids) {
+  // 先在页面上生效，失败再按服务端数据恢复
+  const prev = new Map(state.tasks.map(t => [t.id, t.sort_order]));
+  ids.forEach((id, i) => { const t = state.tasks.find(x => x.id === id); if (t) t.sort_order = (i + 1) * 10; });
+  renderTasksTable();
+  try {
+    const { json } = await apiFetch('/api/tasks-reorder', {
+      method: 'POST',
+      timeout: 30000,
+      body: JSON.stringify({ parent_record_id: groupKey, task_ids: ids }),
+    });
+    if (json.code === 0) {
+      showToast('顺序已调整，并已同步到多维表格', 'success');
+      return;
+    }
+    showToast('调整顺序失败: ' + (json.msg || '未知错误'), 'error');
+  } catch (err) {
+    showToast('调整顺序失败: ' + err.message, 'error');
+  }
+  state.tasks.forEach(t => { if (prev.has(t.id)) t.sort_order = prev.get(t.id); });
+  renderTasksTable();
+  loadTasks();
 }
 
 function syncTreeToggleAllButton(tree) {
@@ -1523,7 +1614,10 @@ function renderTasksTable() {
 
   el.tableCountText.textContent = `显示 ${tree.matchedCount} / ${state.tasks.length} 项`
     + (tree.parentCount ? ` · 其中父项 ${tree.parentCount}` : '')
-    + (tree.contextCount ? ` · 另列 ${tree.contextCount} 个父项作参照` : '');
+    + (tree.contextCount ? ` · 另列 ${tree.contextCount} 个父项作参照` : '')
+    + (state.sessionUser?.role === 'admin'
+      ? (canReorderTasks() ? ' · 拖动左侧 ⋮⋮ 可调整顺序' : ' · 切到「全部任务」且不搜索、不筛选时可拖动调整顺序')
+      : '');
   syncTreeToggleAllButton(tree);
   if (state.tasksSyncing) {
     el.lastSyncTimeText.textContent = '正在后台同步飞书…';
@@ -1555,6 +1649,9 @@ function renderTasksTable() {
     return;
   }
 
+  state.lastTree = tree;
+  const reorderable = canReorderTasks();
+  if (el.tasksTableBody) el.tasksTableBody.classList.toggle('is-reorderable', reorderable);
   const rowsHTML = tree.rows.map(row => {
     const task = row.task;
     // 1. 编号
@@ -1606,9 +1703,10 @@ function renderTasksTable() {
       : '<span class="unassigned-text">未分配</span>';
 
     return `
-      <tr class="task-row${row.depth > 0 ? ' is-child' : ''}${row.context ? ' is-context' : ''}${row.hasChildren ? ' is-parent' : ''}" data-depth="${row.depth}">
+      <tr class="task-row${row.depth > 0 ? ' is-child' : ''}${row.context ? ' is-context' : ''}${row.hasChildren ? ' is-parent' : ''}" data-depth="${row.depth}" data-task-id="${escapeHTML(task.id)}" data-group-key="${escapeHTML(row.groupKey)}">
         <td class="td-code" data-label="编号">
           <div class="tree-cell" style="--tree-depth:${row.depth}">
+            ${reorderable ? `<span class="drag-handle" draggable="true" data-drag-task="${escapeHTML(task.id)}" title="拖动调整顺序（同一层级内），会同步到多维表格">⋮⋮</span>` : ''}
             ${row.hasChildren
               ? `<button type="button" class="tree-toggle${row.expanded ? ' expanded' : ''}" data-tree-toggle="${escapeHTML(treeKey(task))}" aria-expanded="${row.expanded}" title="${row.expanded ? '收起子项' : '展开子项'}">${row.expanded ? '▾' : '▸'}</button>`
               : '<span class="tree-toggle-spacer"></span>'}

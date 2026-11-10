@@ -24,12 +24,15 @@ var ErrConversationNotFound = errors.New("会话不存在")
 const defaultStatusField = "状态"
 
 type StoreData struct {
-	UserAuth       *model.FeishuUserAuth            `json:"user_auth,omitempty"`  // 旧版单槽；仍写入最近一次个人令牌，供兼容读取
-	UserAuths      map[string]*model.FeishuUserAuth `json:"user_auths,omitempty"` // 按 open_id 保存的个人 user_access_token
-	Users          map[string]*model.WorkbenchUser  `json:"users,omitempty"`      // 工作台登录成员（admin / member）
-	Sessions       map[string]*model.Session        `json:"sessions,omitempty"`   // 登录会话，key 为 cookie 中的会话 ID
-	BitableFields  []model.BitableField             `json:"bitable_fields"`
-	Tasks          map[string]*model.Task           `json:"tasks"`
+	UserAuth      *model.FeishuUserAuth            `json:"user_auth,omitempty"`  // 旧版单槽；仍写入最近一次个人令牌，供兼容读取
+	UserAuths     map[string]*model.FeishuUserAuth `json:"user_auths,omitempty"` // 按 open_id 保存的个人 user_access_token
+	Users         map[string]*model.WorkbenchUser  `json:"users,omitempty"`      // 工作台登录成员（admin / member）
+	Sessions      map[string]*model.Session        `json:"sessions,omitempty"`   // 登录会话，key 为 cookie 中的会话 ID
+	BitableFields []model.BitableField             `json:"bitable_fields"`
+	Tasks         map[string]*model.Task           `json:"tasks"`
+	// TaskNumbers 工作台自维护的开发编号映射：多维表格 record_id → 编号数字（显示为 DEV-%03d）。
+	// 只增不删：记录删除后编号也不回收，避免别的记录顶号。
+	TaskNumbers    map[string]int                   `json:"task_numbers,omitempty"`
 	Conversations  map[string]*model.Conversation   `json:"conversations"`
 	Messages       map[string][]*model.Message      `json:"messages"`                  // key: conversation_id
 	ProjectMembers map[string]model.UserProfileInfo `json:"project_members,omitempty"` // 项目成员及飞书头像缓存
@@ -593,6 +596,7 @@ func (s *Store) UpsertTask(task *model.Task) error {
 func (s *Store) ReplaceTasks(tasks []*model.Task) error {
 	s.mu.Lock()
 	defer s.mu.Unlock()
+	s.assignTaskNumbersLocked(tasks)
 
 	newMap := make(map[string]*model.Task, len(tasks))
 	now := time.Now()
@@ -626,6 +630,7 @@ func (s *Store) ReplaceTasks(tasks []*model.Task) error {
 func (s *Store) BatchUpsertTasks(tasks []*model.Task) error {
 	s.mu.Lock()
 	defer s.mu.Unlock()
+	s.assignTaskNumbersLocked(tasks)
 
 	// 当成功拉取到飞书真实多维表格数据时，清除初始演示种子任务，保证清单真实纯粹
 	if len(tasks) > 0 {

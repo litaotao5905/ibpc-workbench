@@ -1939,3 +1939,11 @@ body.is-admin .member-only { display: none !important; }
 .repo-check-list { display: flex; flex-wrap: wrap; gap: 8px 16px; }
 .repo-check { display: inline-flex; align-items: center; gap: 6px; cursor: pointer; font-size: 13px; }
 .repo-default-tag { font-size: 11px; padding: 0 6px; border-radius: 8px; background: var(--primary-bg); color: var(--primary); }
+
+/* ---------- 开发清单拖动调整顺序（仅管理员，完整清单时） ---------- */
+.drag-handle { display: inline-flex; align-items: center; justify-content: center; width: 14px; margin-right: 2px; color: var(--text-3); cursor: grab; font-size: 12px; letter-spacing: -2px; user-select: none; opacity: 0; transition: opacity .15s; }
+.task-row:hover .drag-handle, .task-row.is-dragging .drag-handle { opacity: 1; }
+.drag-handle:active { cursor: grabbing; }
+.task-row.is-dragging td { opacity: .45; }
+.task-row.drop-before td { box-shadow: inset 0 2px 0 var(--primary); }
+.task-row.drop-after td { box-shadow: inset 0 -2px 0 var(--primary); }

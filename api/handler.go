@@ -150,6 +150,7 @@ func (h *Handler) RegisterRoutes(mux *http.ServeMux) {
 		{"/api/tasks", h.handleTasks, false},
 		{"/api/tasks/", h.handleTaskByID, false},
 		{"/api/tasks-sync", h.handleSyncBitable, false},
+		{"/api/tasks-reorder", h.handleReorderTasks, false},
 		{"/api/bitable/fields", h.handleBitableFields, false},
 		{"/api/bitable/tables", h.handleBitableTables, false},
 		{"/api/bitable/status-options", h.handleStatusOptions, false},
@@ -470,6 +471,34 @@ func (h *Handler) handleTasks(w http.ResponseWriter, r *http.Request) {
 		"total":   len(tasks),
 		"syncing": syncing,
 	})
+}
+
+// handleReorderTasks 调整开发清单同一父项下的显示顺序（全员共用一份，仅管理员可调），并回写多维表格「排序」
+func (h *Handler) handleReorderTasks(w http.ResponseWriter, r *http.Request) {
+	if r.Method != http.MethodPost {
+		h.error(w, http.StatusMethodNotAllowed, "Method not allowed")
+		return
+	}
+	if _, ok := h.requireAdmin(w, r); !ok {
+		return
+	}
+	var req struct {
+		ParentRecordID string   `json:"parent_record_id"`
+		TaskIDs        []string `json:"task_ids"`
+	}
+	if err := json.NewDecoder(r.Body).Decode(&req); err != nil {
+		h.error(w, http.StatusBadRequest, "参数解析失败: "+err.Error())
+		return
+	}
+	if err := h.svc.ReorderTasks(req.ParentRecordID, req.TaskIDs); err != nil {
+		status := http.StatusInternalServerError
+		if errors.Is(err, service.ErrReorderStale) {
+			status = http.StatusConflict
+		}
+		h.error(w, status, err.Error())
+		return
+	}
+	h.json(w, http.StatusOK, map[string]interface{}{"code": 0, "msg": "顺序已调整"})
 }
 
 func (h *Handler) handleSyncBitable(w http.ResponseWriter, r *http.Request) {
