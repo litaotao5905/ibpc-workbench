@@ -26,22 +26,26 @@ func newMockServiceWithCfg(t *testing.T) (*WorkbenchService, *storage.Store, *co
 		Server:  config.ServerConfig{Addr: "127.0.0.1:0", DataDir: dir, Mock: true},
 		Feishu:  config.FeishuConfig{AppID: "cli_mock", GroupChatID: "oc_mock", MyUserName: "李涛涛", BotName: "呆呆鸟"},
 		Bitable: config.BitableConfig{FieldMapping: config.FieldMapping{Status: "开发状态"}},
-		Developer: model.DeveloperProfile{
-			DeveloperName: "李涛涛",
-			Server:        model.ServerProfile{Host: "10.0.0.1", Port: 22, Username: "work"},
-			Git:           model.GitProfile{RepoURL: "https://git.example.com/ibpc.git", Branch: "develop"},
-		},
 	}
 	store, err := storage.NewStore(dir)
 	if err != nil {
 		t.Fatalf("初始化 Store 失败: %v", err)
 	}
-	return NewWorkbenchService(cfg, store), store, cfg
+	svc := NewWorkbenchService(cfg, store)
+	// 开发者画像按人保存：先给管理员保存一份，后面「附带开发环境」的用例都以管理员身份发起
+	if _, err := svc.SaveDevProfile(testAdmin, model.DeveloperProfile{
+		DeveloperName: "李涛涛",
+		Server:        model.ServerProfile{Host: "10.0.0.1", Port: 22, Username: "work"},
+		Git:           model.GitProfile{RepoURL: "https://git.example.com/ibpc.git", Branch: "develop"},
+	}); err != nil {
+		t.Fatalf("保存管理员画像失败: %v", err)
+	}
+	return svc, store, cfg
 }
 
 func TestDispatchTask_RespectsAttachDevProfile(t *testing.T) {
 	svc, _ := newMockService(t)
-	conv, _, err := svc.DispatchTask(model.DispatchTaskReq{
+	conv, _, err := svc.DispatchTask(testAdmin, model.DispatchTaskReq{
 		TaskID:            "task_001",
 		ConversationTitle: "自定义标题",
 		AttachDevProfile:  false,
@@ -72,11 +76,11 @@ func TestDispatchTask_RespectsAttachDevProfile(t *testing.T) {
 
 func TestSendMessage_GeneralConversationGetsMockReply(t *testing.T) {
 	svc, _ := newMockService(t)
-	conv, _, err := svc.DispatchTask(model.DispatchTaskReq{TaskID: "general", ConversationTitle: "通用问答"})
+	conv, _, err := svc.DispatchTask(testAdmin, model.DispatchTaskReq{TaskID: "general", ConversationTitle: "通用问答"})
 	if err != nil {
 		t.Fatalf("发起通用会话失败: %v", err)
 	}
-	_, botMsg, err := svc.SendMessage(conv.ID, model.SendMessageReq{Content: "你好"})
+	_, botMsg, err := svc.SendMessage(testAdmin, conv.ID, model.SendMessageReq{Content: "你好"})
 	if err != nil {
 		t.Fatalf("发送消息失败: %v", err)
 	}
@@ -87,7 +91,7 @@ func TestSendMessage_GeneralConversationGetsMockReply(t *testing.T) {
 
 func TestMock_EveryUserMessageGetsReply(t *testing.T) {
 	svc, store := newMockService(t)
-	conv, _, err := svc.DispatchTask(model.DispatchTaskReq{TaskID: "general", ConversationTitle: "通用问答"})
+	conv, _, err := svc.DispatchTask(testAdmin, model.DispatchTaskReq{TaskID: "general", ConversationTitle: "通用问答"})
 	if err != nil {
 		t.Fatalf("发起通用会话失败: %v", err)
 	}
@@ -102,7 +106,7 @@ func TestMock_EveryUserMessageGetsReply(t *testing.T) {
 		t.Errorf("mock 模式下发起会话的首条消息应有模拟回复")
 	}
 	for i, content := range []string{"第一条普通消息", "第二条普通消息"} {
-		_, botMsg, err := svc.SendMessage(conv.ID, model.SendMessageReq{Content: content})
+		_, botMsg, err := svc.SendMessage(testAdmin, conv.ID, model.SendMessageReq{Content: content})
 		if err != nil {
 			t.Fatalf("第 %d 条消息发送失败: %v", i+1, err)
 		}
@@ -131,7 +135,7 @@ func TestGetStatusOptions_Mock(t *testing.T) {
 
 func TestUpdateTaskStatusOption_Mock(t *testing.T) {
 	svc, store := newMockService(t)
-	conv, _, err := svc.DispatchTask(model.DispatchTaskReq{TaskID: "task_001", ConversationTitle: "状态测试"})
+	conv, _, err := svc.DispatchTask(testAdmin, model.DispatchTaskReq{TaskID: "task_001", ConversationTitle: "状态测试"})
 	if err != nil {
 		t.Fatalf("发起会话失败: %v", err)
 	}
@@ -184,7 +188,7 @@ func TestProgressFromOption(t *testing.T) {
 }
 
 func TestDispatchTask_ReusesDevDocUntilProfileChanges(t *testing.T) {
-	svc, _, cfg := newMockServiceWithCfg(t)
+	svc, _ := newMockService(t)
 	created := 0
 	svc.createDevDoc = func(task *model.Task, dev *model.DeveloperProfile) (*feishu.SecureDocResult, error) {
 		created++
@@ -192,12 +196,12 @@ func TestDispatchTask_ReusesDevDocUntilProfileChanges(t *testing.T) {
 		return &feishu.SecureDocResult{DocToken: token, DocURL: "https://example.feishu.cn/docx/" + token}, nil
 	}
 
-	c1, _, err := svc.DispatchTask(model.DispatchTaskReq{TaskID: "task_001", ConversationTitle: "附带凭据1", AttachDevProfile: true})
+	c1, _, err := svc.DispatchTask(testAdmin, model.DispatchTaskReq{TaskID: "task_001", ConversationTitle: "附带凭据1", AttachDevProfile: true})
 	if err != nil {
 		t.Fatalf("发起会话失败: %v", err)
 	}
 	// 通用会话也支持附带凭据，且凭据未变化时复用同一份文档
-	c2, _, err := svc.DispatchTask(model.DispatchTaskReq{TaskID: "general", ConversationTitle: "附带凭据2", AttachDevProfile: true})
+	c2, _, err := svc.DispatchTask(testAdmin, model.DispatchTaskReq{TaskID: "general", ConversationTitle: "附带凭据2", AttachDevProfile: true})
 	if err != nil {
 		t.Fatalf("发起通用会话失败: %v", err)
 	}
@@ -207,12 +211,12 @@ func TestDispatchTask_ReusesDevDocUntilProfileChanges(t *testing.T) {
 	if c1.DocURL == "" || c1.DocURL != c2.DocURL || c1.DocToken != c2.DocToken {
 		t.Errorf("两次发起应复用同一份文档: %q vs %q", c1.DocURL, c2.DocURL)
 	}
-	if url, createdAt, ok := svc.GetDevDocInfo(); !ok || url != c1.DocURL || createdAt.IsZero() {
+	if url, createdAt, ok := svc.GetDevDocInfo(testAdmin.OpenID); !ok || url != c1.DocURL || createdAt.IsZero() {
 		t.Errorf("GetDevDocInfo 异常: %q %v %v", url, createdAt, ok)
 	}
 
 	// 不附带凭据时不建文档
-	c3, _, err := svc.DispatchTask(model.DispatchTaskReq{TaskID: "task_001", ConversationTitle: "不附带"})
+	c3, _, err := svc.DispatchTask(testAdmin, model.DispatchTaskReq{TaskID: "task_001", ConversationTitle: "不附带"})
 	if err != nil {
 		t.Fatalf("发起会话失败: %v", err)
 	}
@@ -221,13 +225,13 @@ func TestDispatchTask_ReusesDevDocUntilProfileChanges(t *testing.T) {
 	}
 
 	// 「重新生成」后下次发起新建
-	if err := svc.RotateDevDoc(); err != nil {
+	if _, err := svc.RotateDevDoc(testAdmin.OpenID); err != nil {
 		t.Fatalf("RotateDevDoc 失败: %v", err)
 	}
-	if _, _, ok := svc.GetDevDocInfo(); ok {
+	if _, _, ok := svc.GetDevDocInfo(testAdmin.OpenID); ok {
 		t.Errorf("RotateDevDoc 后不应再有文档记录")
 	}
-	c4, _, err := svc.DispatchTask(model.DispatchTaskReq{TaskID: "task_001", ConversationTitle: "重建后", AttachDevProfile: true})
+	c4, _, err := svc.DispatchTask(testAdmin, model.DispatchTaskReq{TaskID: "task_001", ConversationTitle: "重建后", AttachDevProfile: true})
 	if err != nil {
 		t.Fatalf("发起会话失败: %v", err)
 	}
@@ -236,8 +240,10 @@ func TestDispatchTask_ReusesDevDocUntilProfileChanges(t *testing.T) {
 	}
 
 	// 凭据变化 → 新建
-	cfg.Developer.Server.Host = "10.0.0.2"
-	c5, _, err := svc.DispatchTask(model.DispatchTaskReq{TaskID: "task_001", ConversationTitle: "凭据变化", AttachDevProfile: true})
+	if _, err := svc.SaveDevProfile(testAdmin, model.DeveloperProfile{Server: model.ServerProfile{Host: "10.0.0.2"}}); err != nil {
+		t.Fatalf("修改画像失败: %v", err)
+	}
+	c5, _, err := svc.DispatchTask(testAdmin, model.DispatchTaskReq{TaskID: "task_001", ConversationTitle: "凭据变化", AttachDevProfile: true})
 	if err != nil {
 		t.Fatalf("发起会话失败: %v", err)
 	}
@@ -249,10 +255,10 @@ func TestDispatchTask_ReusesDevDocUntilProfileChanges(t *testing.T) {
 	svc.createDevDoc = func(task *model.Task, dev *model.DeveloperProfile) (*feishu.SecureDocResult, error) {
 		return nil, feishu.ErrUserAuthRequired
 	}
-	if err := svc.RotateDevDoc(); err != nil {
+	if _, err := svc.RotateDevDoc(testAdmin.OpenID); err != nil {
 		t.Fatalf("RotateDevDoc 失败: %v", err)
 	}
-	if _, _, err := svc.DispatchTask(model.DispatchTaskReq{TaskID: "task_001", AttachDevProfile: true}); !errors.Is(err, feishu.ErrUserAuthRequired) {
+	if _, _, err := svc.DispatchTask(testAdmin, model.DispatchTaskReq{TaskID: "task_001", AttachDevProfile: true}); !errors.Is(err, feishu.ErrUserAuthRequired) {
 		t.Errorf("凭据文档创建失败应中止并保留原始错误，实际 %v", err)
 	}
 }
@@ -282,7 +288,7 @@ func TestBindConversation_DefaultUnbindRebindAndSync(t *testing.T) {
 	svc, store, cfg := newMockServiceWithCfg(t)
 
 	before := svc.GetTaskByID("task_001").ConversationCount
-	conv, _, err := svc.DispatchTask(model.DispatchTaskReq{
+	conv, _, err := svc.DispatchTask(testAdmin, model.DispatchTaskReq{
 		TaskID:            "task_001",
 		ConversationTitle: "自定义标题",
 	})
@@ -297,7 +303,7 @@ func TestBindConversation_DefaultUnbindRebindAndSync(t *testing.T) {
 	}
 
 	// 弹窗里明确不关联：标题即使含编号，同步也不要自动绑上
-	general, _, err := svc.DispatchTask(model.DispatchTaskReq{
+	general, _, err := svc.DispatchTask(testAdmin, model.DispatchTaskReq{
 		TaskID:            "general",
 		ConversationTitle: "iBPC-DEV-2026-001",
 	})
@@ -324,7 +330,7 @@ func TestBindConversation_DefaultUnbindRebindAndSync(t *testing.T) {
 	if svc.GetTaskByID("task_001").ConversationCount != before {
 		t.Fatalf("去掉绑定后会话数应回到 %d，实际 %d", before, svc.GetTaskByID("task_001").ConversationCount)
 	}
-	if _, _, err := svc.SendMessage(conv.ID, model.SendMessageReq{Content: "去掉绑定后继续讨论"}); err != nil {
+	if _, _, err := svc.SendMessage(testAdmin, conv.ID, model.SendMessageReq{Content: "去掉绑定后继续讨论"}); err != nil {
 		t.Fatalf("去掉绑定后发送消息失败: %v", err)
 	}
 

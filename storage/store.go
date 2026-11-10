@@ -33,7 +33,12 @@ type StoreData struct {
 	Conversations  map[string]*model.Conversation   `json:"conversations"`
 	Messages       map[string][]*model.Message      `json:"messages"`                  // key: conversation_id
 	ProjectMembers map[string]model.UserProfileInfo `json:"project_members,omitempty"` // 项目成员及飞书头像缓存
-	DevDoc         *model.DevDocRecord              `json:"dev_doc,omitempty"`         // 个人凭据私密云文档（凭据未变化时复用）
+	// DevProfiles 开发者画像（开发机 / Git），key 为 open_id，每个人只读写自己的那份
+	DevProfiles map[string]*model.DeveloperProfile `json:"dev_profiles,omitempty"`
+	// DevDocs 个人凭据私密云文档记录（凭据未变化时复用），key 为 open_id
+	DevDocs map[string]*model.DevDocRecord `json:"dev_docs,omitempty"`
+	// DevDoc 旧版全局单条记录：只在加载时读出并作废（见 discardLegacyDevDocLocked），不再写入
+	DevDoc *model.DevDocRecord `json:"dev_doc,omitempty"`
 }
 
 // Store 本地 JSON 持久化存储。
@@ -140,6 +145,9 @@ func (s *Store) load() error {
 	s.data = parsed
 	s.ensureMapsLocked()
 	changed := s.migrateUserAuthLocked()
+	if s.discardLegacyDevDocLocked() {
+		changed = true
+	}
 	if s.ensureSeedLocked() {
 		changed = true
 	}
@@ -1237,15 +1245,27 @@ func (s *Store) GetUserAuth() *model.FeishuUserAuth {
 }
 
 // SaveUserAuth 持久化保存飞书个人身份授权（保存副本）。
-// 有 open_id 时同时写入按用户索引的 user_auths，避免多人共用一条令牌。
+// 有 open_id 时写入按用户索引的 user_auths，避免多人共用一条令牌。
+// 旧版单槽 user_auth 只保留给种子管理员（或本来就属于该用户的那条）：
+// 以前它会变成「最近一次保存授权的任何人」，导致别人的令牌被当成默认身份、也会被误删。
 func (s *Store) SaveUserAuth(auth *model.FeishuUserAuth) error {
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	s.ensureMapsLocked()
 	cp := cloneUserAuth(auth)
-	s.data.UserAuth = cp
-	if cp != nil && cp.OpenID != "" {
+	if cp == nil {
+		s.data.UserAuth = nil
+		return s.save()
+	}
+	if cp.OpenID != "" {
 		s.data.UserAuths[cp.OpenID] = cloneUserAuth(cp)
+	}
+	legacyOwner := ""
+	if s.data.UserAuth != nil {
+		legacyOwner = s.data.UserAuth.OpenID
+	}
+	if cp.OpenID == "" || cp.OpenID == model.SeedAdminOpenID || (legacyOwner != "" && legacyOwner == cp.OpenID) {
+		s.data.UserAuth = cp
 	}
 	return s.save()
 }
@@ -1260,40 +1280,6 @@ func (s *Store) ClearUserAuth() error {
 	}
 	s.data.UserAuth = nil
 	return s.save()
-}
-
-// GetDevDoc 获取已保存的个人凭据私密云文档记录（副本），没有则返回 nil
-func (s *Store) GetDevDoc() *model.DevDocRecord {
-	s.mu.RLock()
-	defer s.mu.RUnlock()
-	if s.data.DevDoc == nil {
-		return nil
-	}
-	cp := *s.data.DevDoc
-	return &cp
-}
-
-// SaveDevDoc 保存个人凭据私密云文档记录（保存副本；传 nil 等同 ClearDevDoc）
-func (s *Store) SaveDevDoc(doc *model.DevDocRecord) error {
-	s.mu.Lock()
-	defer s.mu.Unlock()
-	prev := s.data.DevDoc
-	if doc == nil {
-		s.data.DevDoc = nil
-	} else {
-		cp := *doc
-		s.data.DevDoc = &cp
-	}
-	if err := s.save(); err != nil {
-		s.data.DevDoc = prev // 落盘失败回滚
-		return err
-	}
-	return nil
-}
-
-// ClearDevDoc 清除已保存的个人凭据私密云文档记录（下次发起时重建）
-func (s *Store) ClearDevDoc() error {
-	return s.SaveDevDoc(nil)
 }
 
 // SaveProjectMembers 保存项目成员及飞书头像缓存

@@ -53,9 +53,10 @@ func (s *WorkbenchService) tokenForLocked(openID string) *model.FeishuUserAuth {
 	if a := s.store.GetUserAuthByOpenID(openID); a != nil {
 		return a
 	}
-	// 旧数据只有一条没有 open_id 的个人令牌时，仍供当前登录用户使用。
+	// 旧数据只有一条没有 open_id 的个人令牌（单用户时代遗留）：它属于当时唯一的用户，即种子管理员，
+	// 不能再给其他人使用，否则别人会以管理员的身份发消息。
 	legacy := s.store.GetUserAuth()
-	if legacy != nil && legacy.OpenID == "" {
+	if legacy != nil && legacy.OpenID == "" && openID == model.SeedAdminOpenID {
 		return legacy
 	}
 	if legacy != nil && legacy.OpenID == openID {
@@ -183,14 +184,18 @@ func (s *WorkbenchService) VerifyAndSaveManualToken(token string) (*model.Feishu
 	return s.VerifyAndSaveManualTokenFor("", token)
 }
 
-// ClearUserAuth 解除当前客户端上这个用户的个人授权，不影响其他 open_id 的令牌。
-func (s *WorkbenchService) ClearUserAuth() error {
-	cur := s.client.GetUserAuth()
-	s.client.SetUserAuth(nil)
-	if cur != nil && cur.OpenID != "" {
-		return s.store.DeleteUserAuth(cur.OpenID)
+// ClearUserAuth 只解除登录人自己的个人授权，不影响其他任何人的令牌。
+// 旧实现按「客户端当前装载的令牌」决定删谁；登录人自己没有令牌时还会回落去清旧版单槽，
+// 结果没做过授权的成员点一下「解除授权」，就把管理员的令牌删掉了。
+func (s *WorkbenchService) ClearUserAuth(openID string) error {
+	openID = strings.TrimSpace(openID)
+	if openID == "" {
+		return ErrNoActor
 	}
-	return s.store.ClearUserAuth()
+	if cur := s.client.GetUserAuth(); cur != nil && (cur.OpenID == openID || cur.OpenID == "") {
+		s.client.SetUserAuth(nil)
+	}
+	return s.store.DeleteUserAuth(openID)
 }
 
 // KeepPersonalAuthsFresh 轮流续期每个用户的个人令牌。无任何授权时与单用户保活一样返回 nil。

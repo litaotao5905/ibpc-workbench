@@ -349,7 +349,7 @@ func TestSecureDocAndDispatch_NoSecretsNoMention(t *testing.T) {
 	}
 
 	task := &model.Task{Code: "DEV-003", Title: "我的蓝筹-填写", Module: "我的蓝筹", Description: "备注内容", Status: model.StatusInProgress}
-	msgID, threadID, err := im.DispatchTaskTopic(task, "开发协同", "请开始开发", doc)
+	msgID, threadID, err := im.DispatchTaskTopic(task, "开发协同", "请开始开发", doc, "陶雨")
 	if err != nil {
 		t.Fatalf("DispatchTaskTopic: %v", err)
 	}
@@ -365,12 +365,14 @@ func TestSecureDocAndDispatch_NoSecretsNoMention(t *testing.T) {
 	}
 	for _, bad := range []string{"<at", `\u003cat`, `"tag":"at"`, "ou_bot_should_not_appear",
 		dev.Server.Host, dev.Server.Username, dev.Server.Password, dev.Server.WorkDir,
-		dev.Git.RepoURL, dev.Git.Username, dev.Git.Token, dev.Git.Branch} {
+		dev.Git.RepoURL, dev.Git.Username, dev.Git.Token, dev.Git.Branch,
+		// 私密文档只能以纯文本 ID 出现：带链接飞书会展开成文档卡片并预览内容，权限就不可控了
+		doc.DocURL, "feishu.cn/docx", "https://", `"tag":"a"`} {
 		if strings.Contains(content, bad) {
 			t.Fatalf("topic message contains forbidden %q: %s", bad, content)
 		}
 	}
-	for _, want := range []string{"DEV-003", "我的蓝筹-填写", "备注内容", "请开始开发", doc.DocURL} {
+	for _, want := range []string{"DEV-003", "我的蓝筹-填写", "备注内容", "请开始开发", doc.DocToken} {
 		if !strings.Contains(content, want) {
 			t.Fatalf("topic message missing %q: %s", want, content)
 		}
@@ -401,7 +403,7 @@ func TestDispatchAndReply_RequireUserAuth(t *testing.T) {
 	cfg := newTestConfig(srv.URL)
 	cfg.Feishu.GroupChatID = "oc_test"
 	im := NewIMService(NewClient(cfg), cfg)
-	if _, _, err := im.DispatchTaskTopic(nil, "通用", "hi", nil); !errors.Is(err, ErrUserAuthRequired) {
+	if _, _, err := im.DispatchTaskTopic(nil, "通用", "hi", nil, "陶雨"); !errors.Is(err, ErrUserAuthRequired) {
 		t.Fatalf("Dispatch without auth: want ErrUserAuthRequired, got %v", err)
 	}
 	if _, err := im.SendThreadReply("om_root", "hi"); !errors.Is(err, ErrUserAuthRequired) {
@@ -605,5 +607,72 @@ func TestParseStatusText_RealOptions(t *testing.T) {
 		if got := ParseStatusText(in); got != want {
 			t.Errorf("ParseStatusText(%q) = %s, want %s", in, got, want)
 		}
+	}
+}
+
+func TestBuildTopicParagraphs_DocRefIsPlainTextAndInitiatorIsLoginUser(t *testing.T) {
+	doc := &SecureDocResult{DocToken: "doxSECRET123", DocURL: "https://feishu.cn/docx/doxSECRET123"}
+	raw, err := json.Marshal(buildTopicParagraphs(nil, "通用话题", "问个问题", doc, "陶雨"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	got := string(raw)
+	if !strings.Contains(got, "【发起人】：陶雨") {
+		t.Errorf("发起人应是传入的登录人: %s", got)
+	}
+	if !strings.Contains(got, "doxSECRET123") {
+		t.Errorf("应带上私密文档 ID（纯文本）: %s", got)
+	}
+	for _, bad := range []string{doc.DocURL, "feishu.cn", "https://", `"tag":"a"`, "李涛涛"} {
+		if strings.Contains(got, bad) {
+			t.Errorf("话题正文不应包含 %q: %s", bad, got)
+		}
+	}
+
+	// 没有发起人姓名时不写这一行；没有私密文档时不写文档段
+	raw2, _ := json.Marshal(buildTopicParagraphs(nil, "通用话题", "问个问题", nil, ""))
+	if strings.Contains(string(raw2), "发起人") || strings.Contains(string(raw2), "私密文档") {
+		t.Errorf("没有发起人 / 文档时不应出现相关文字: %s", raw2)
+	}
+}
+
+func TestDeleteDoc(t *testing.T) {
+	var mu sync.Mutex
+	var method, path, typ, auth string
+	mux := http.NewServeMux()
+	mux.HandleFunc("/open-apis/drive/v1/files/doxDEL", func(w http.ResponseWriter, r *http.Request) {
+		mu.Lock()
+		method, path, typ, auth = r.Method, r.URL.Path, r.URL.Query().Get("type"), r.Header.Get("Authorization")
+		mu.Unlock()
+		writeJSON(w, 200, map[string]any{"code": 0})
+	})
+	mux.HandleFunc("/open-apis/drive/v1/files/doxDENIED", func(w http.ResponseWriter, r *http.Request) {
+		writeJSON(w, 200, map[string]any{"code": 99991679, "msg": "permission denied"})
+	})
+	srv := httptest.NewServer(mux)
+	defer srv.Close()
+
+	cfg := newTestConfig(srv.URL)
+	drive := NewDriveSecureService(newUserAuthedClient(cfg), cfg)
+
+	if err := drive.DeleteDoc("doxDEL"); err != nil {
+		t.Fatalf("DeleteDoc: %v", err)
+	}
+	mu.Lock()
+	if method != http.MethodDelete || path != "/open-apis/drive/v1/files/doxDEL" || typ != "docx" || auth != "Bearer "+testUserAccessToken {
+		t.Errorf("请求不对: %s %s type=%q auth=%q", method, path, typ, auth)
+	}
+	mu.Unlock()
+
+	if err := drive.DeleteDoc("doxDENIED"); err == nil {
+		t.Error("飞书返回业务错误码时应报错")
+	}
+	if err := drive.DeleteDoc("  "); err == nil {
+		t.Error("空 token 应报错")
+	}
+	// mock 模式不访问飞书
+	cfg.Server.Mock = true
+	if err := NewDriveSecureService(newUserAuthedClient(cfg), cfg).DeleteDoc("doxDENIED"); err != nil {
+		t.Errorf("mock 模式应直接成功: %v", err)
 	}
 }

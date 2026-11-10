@@ -149,6 +149,22 @@ func (s *DriveSecureService) closePublicPermission(token string) error {
 	return checkBizCode(respBytes, err)
 }
 
+// DeleteDoc 以本人身份删除一份云文档（DELETE /open-apis/drive/v1/files/:token?type=docx）。
+// 「重新生成」私密文档时用来作废旧文档（旧文档里还留着旧凭据）。需要用户授权里有云空间删除权限，
+// 没有该权限时会返回错误，调用方按「尽力而为」处理。mock / 离线模式不访问飞书，直接成功。
+func (s *DriveSecureService) DeleteDoc(token string) error {
+	token = strings.TrimSpace(token)
+	if token == "" {
+		return fmt.Errorf("文档 token 为空")
+	}
+	if s.cfg.Server.Mock || s.cfg.Feishu.AppID == "" {
+		return nil
+	}
+	path := fmt.Sprintf("/open-apis/drive/v1/files/%s?type=docx", url.PathEscape(token))
+	respBytes, err := s.client.DoUserRequest("DELETE", path, nil)
+	return checkBizCode(respBytes, err)
+}
+
 // checkBizCode 检查请求错误与飞书业务 code
 func checkBizCode(respBytes []byte, err error) error {
 	if err != nil {

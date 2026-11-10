@@ -243,8 +243,12 @@ func TestAdminMemberPermissionsAndMockLogin(t *testing.T) {
 	if got := cfg.Snapshot().Bitable.AppToken; got == "bascnHACK" {
 		t.Fatal("成员改掉了多维表格 app_token")
 	}
-	if got := cfg.Snapshot().Developer.Server.Host; got != "10.8.8.8" {
+	// 开发者画像按人保存在 store 里：成员保存的是自己的，不再写进全局配置
+	if got := h.svc.GetDevProfile(memberID).Server.Host; got != "10.8.8.8" {
 		t.Fatalf("个人开发机未保存: %s", got)
+	}
+	if got := cfg.Snapshot().Developer.Server.Host; got != "" {
+		t.Fatalf("成员保存个人画像不应改动全局配置: %s", got)
 	}
 
 	out := do(mux, http.MethodPost, "/api/auth/logout", "{}", adminCookie)

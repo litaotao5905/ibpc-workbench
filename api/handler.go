@@ -360,6 +360,15 @@ func (h *Handler) serviceError(w http.ResponseWriter, status int, prefix string,
 		h.json(w, http.StatusUnauthorized, authErrorBody(err))
 		return
 	}
+	switch {
+	case errors.Is(err, service.ErrRemoteMessageNotFound), errors.Is(err, service.ErrAuthMismatch):
+		// 话题在飞书里已不存在 / 个人授权与登录人不一致：请求本身没问题，但当前状态下做不了
+		h.error(w, http.StatusConflict, err.Error())
+		return
+	case errors.Is(err, service.ErrDevProfileEmpty), errors.Is(err, service.ErrNoActor):
+		h.error(w, http.StatusBadRequest, err.Error())
+		return
+	}
 	h.error(w, status, prefix+err.Error())
 }
 
@@ -372,40 +381,67 @@ func (h *Handler) handleHealth(w http.ResponseWriter, r *http.Request) {
 	})
 }
 
+// safeConfigFor 返回登录人看到的配置：
+//   - developer 一律是本人的画像（密码 / Token 已打码；还没填姓名时用飞书姓名），绝不是别人的；
+//   - 成员再裁掉租户配置（飞书应用 / 群 / 回调、多维表格 token、监听地址等），只留页面必需的字段。
+func (h *Handler) safeConfigFor(u *model.WorkbenchUser) config.SafeConfigForWeb {
+	out := h.cfg.ToSafeWeb()
+	actor := service.ActorFromUser(u)
+	dev := h.svc.GetDevProfile(actor.OpenID)
+	if strings.TrimSpace(dev.DeveloperName) == "" {
+		dev.DeveloperName = actor.Name
+	}
+	out.Developer = config.MaskDeveloperProfile(dev)
+	if u == nil || u.Role != model.RoleAdmin {
+		out = out.ForMember()
+	}
+	return out
+}
+
 func (h *Handler) handleConfig(w http.ResponseWriter, r *http.Request) {
+	u := userFrom(r)
 	switch r.Method {
 	case http.MethodGet:
 		h.json(w, http.StatusOK, map[string]interface{}{
 			"code": 0,
-			"data": h.cfg.ToSafeWeb(),
+			"data": h.safeConfigFor(u),
 		})
 	case http.MethodPost:
+		if u == nil {
+			h.loginRequired(w)
+			return
+		}
 		var req config.SafeConfigForWeb
 		if err := json.NewDecoder(r.Body).Decode(&req); err != nil {
 			h.error(w, http.StatusBadRequest, "解析配置参数失败: "+err.Error())
 			return
 		}
-		if u := userFrom(r); u == nil || u.Role != model.RoleAdmin {
-			if err := h.cfg.UpdatePersonalFromWeb(req.Developer); err != nil {
+		isAdmin := u.Role == model.RoleAdmin
+		// 租户级配置（飞书应用、群、回调、多维表格等）只有管理员能改
+		if isAdmin {
+			if err := h.cfg.UpdateFromWeb(req); err != nil {
 				h.error(w, http.StatusInternalServerError, "保存配置失败: "+err.Error())
 				return
 			}
+		}
+		// 开发者画像（开发机 / Git）每个人（含管理员）只保存自己的那份
+		if _, err := h.svc.SaveDevProfile(service.ActorFromUser(u), req.Developer); err != nil {
+			h.serviceError(w, http.StatusInternalServerError, "保存配置失败: ", err)
+			return
+		}
+		if !isAdmin {
 			h.json(w, http.StatusOK, map[string]interface{}{
 				"code":          0,
 				"msg":           "已保存个人开发机与 Git 配置",
 				"personal_only": true,
-				"data":          h.cfg.ToSafeWeb(),
+				"data":          h.safeConfigFor(u),
 			})
-			return
-		}
-		if err := h.cfg.UpdateFromWeb(req); err != nil {
-			h.error(w, http.StatusInternalServerError, "保存配置失败: "+err.Error())
 			return
 		}
 		h.json(w, http.StatusOK, map[string]interface{}{
 			"code": 0,
 			"msg":  "配置已成功保存并生效",
-			"data": h.cfg.ToSafeWeb(),
+			"data": h.safeConfigFor(u),
 		})
 	default:
 		h.error(w, http.StatusMethodNotAllowed, "Method not allowed")
@@ -423,7 +459,8 @@ func (h *Handler) handleTasks(w http.ResponseWriter, r *http.Request) {
 
 	actorName, actorOpenID := "", ""
 	if u := userFrom(r); u != nil {
-		actorName, actorOpenID = u.Name, u.OpenID
+		actor := service.ActorFromUser(u)
+		actorName, actorOpenID = h.svc.FilterName(actor), actor.OpenID
 	}
 	// data 是本地缓存，立刻返回；syncing 表示后台正在从飞书刷新开发清单。
 	tasks, syncing := h.svc.ListTasks(onlyMine, status, actorName, actorOpenID)
@@ -651,7 +688,7 @@ func (h *Handler) handleTaskConversations(w http.ResponseWriter, r *http.Request
 			h.error(w, http.StatusBadRequest, "参数解析失败: "+err.Error())
 			return
 		}
-		conv, err := h.svc.CreateConversation(taskID, req.Title, req.Prompt, req.AttachDevProfile)
+		conv, err := h.svc.CreateConversation(service.ActorFromUser(userFrom(r)), taskID, req.Title, req.Prompt, req.AttachDevProfile)
 		if err != nil {
 			h.serviceError(w, http.StatusInternalServerError, "创建关联会话失败: ", err)
 			return
@@ -691,7 +728,7 @@ func (h *Handler) handleDispatchTask(w http.ResponseWriter, r *http.Request) {
 		req.ConversationTitle = string(runes[:20])
 	}
 
-	conv, initialMsg, err := h.svc.DispatchTask(req)
+	conv, initialMsg, err := h.svc.DispatchTask(service.ActorFromUser(userFrom(r)), req)
 	if err != nil {
 		h.serviceError(w, http.StatusInternalServerError, "发起协同话题失败: ", err)
 		return
@@ -802,7 +839,7 @@ func (h *Handler) handleConversations(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
-	userMsg, botMsg, err := h.svc.SendMessage(convID, req)
+	userMsg, botMsg, err := h.svc.SendMessage(service.ActorFromUser(userFrom(r)), convID, req)
 	if err != nil {
 		h.serviceError(w, http.StatusInternalServerError, "发送消息失败: ", err)
 		return
@@ -1000,8 +1037,9 @@ func (h *Handler) handleClearAuth(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
-	if err := h.svc.ClearUserAuth(); err != nil {
-		h.error(w, http.StatusInternalServerError, "清除个人授权失败: "+err.Error())
+	// 只解除登录人自己的授权，绝不影响别人的令牌
+	if err := h.svc.ClearUserAuth(service.ActorFromUser(userFrom(r)).OpenID); err != nil {
+		h.serviceError(w, http.StatusInternalServerError, "清除个人授权失败: ", err)
 		return
 	}
 
@@ -1069,7 +1107,7 @@ func (h *Handler) handleUserAvatars(w http.ResponseWriter, r *http.Request) {
 	})
 }
 
-// handleDevDoc 查询本人私密开发信息云文档（开发机 / Git 连接信息）的生成状态
+// handleDevDoc 查询本人私密开发信息云文档（开发机 / Git 连接信息）的生成状态，看不到别人的
 func (h *Handler) handleDevDoc(w http.ResponseWriter, r *http.Request) {
 	if r.Method != http.MethodGet {
 		h.error(w, http.StatusMethodNotAllowed, "Method not allowed")
@@ -1077,29 +1115,34 @@ func (h *Handler) handleDevDoc(w http.ResponseWriter, r *http.Request) {
 	}
 	h.json(w, http.StatusOK, map[string]interface{}{
 		"code": 0,
-		"data": h.devDocInfo(),
+		"data": h.devDocInfo(r),
 	})
 }
 
-// handleRotateDevDoc 重新生成本人私密开发信息云文档（旧文档作废）
+// handleRotateDevDoc 重新生成本人私密开发信息云文档（旧文档作废，并尽力删除），只影响本人
 func (h *Handler) handleRotateDevDoc(w http.ResponseWriter, r *http.Request) {
 	if r.Method != http.MethodPost {
 		h.error(w, http.StatusMethodNotAllowed, "Method not allowed")
 		return
 	}
-	if err := h.svc.RotateDevDoc(); err != nil {
+	warning, err := h.svc.RotateDevDoc(service.ActorFromUser(userFrom(r)).OpenID)
+	if err != nil {
 		h.serviceError(w, http.StatusInternalServerError, "重新生成私密云文档失败: ", err)
 		return
 	}
-	h.json(w, http.StatusOK, map[string]interface{}{
+	resp := map[string]interface{}{
 		"code": 0,
 		"msg":  "私密云文档已重新生成",
-		"data": h.devDocInfo(),
-	})
+		"data": h.devDocInfo(r),
+	}
+	if warning != "" {
+		resp["warning"] = truncateRunes(warning, maxErrorMsgRune)
+	}
+	h.json(w, http.StatusOK, resp)
 }
 
-func (h *Handler) devDocInfo() map[string]interface{} {
-	docURL, createdAt, ok := h.svc.GetDevDocInfo()
+func (h *Handler) devDocInfo(r *http.Request) map[string]interface{} {
+	docURL, createdAt, ok := h.svc.GetDevDocInfo(service.ActorFromUser(userFrom(r)).OpenID)
 	info := map[string]interface{}{
 		"exists":     ok,
 		"url":        "",

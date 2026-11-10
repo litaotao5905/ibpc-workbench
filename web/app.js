@@ -56,6 +56,11 @@ function getMyName() {
   return state.sessionUser?.name || state.userAuth?.name || state.config?.feishu?.my_user_name || state.config?.developer?.developer_name || '';
 }
 
+// 「和我相关」过滤用的姓名：本人在「个人配置 → 我的姓名」里填的（按人保存），没填则用飞书登录姓名
+function getFilterName() {
+  return String(state.config?.developer?.developer_name || state.sessionUser?.name || getMyName() || '').trim();
+}
+
 // 统一 API 请求：默认 JSON 头、15 秒超时、校验 HTTP 状态与 JSON 响应
 // 返回 { ok, status, json }；网络/超时/非 JSON 时抛出带友好信息的 Error
 async function apiFetch(url, opts = {}) {
@@ -1329,7 +1334,7 @@ function renderTasksTable() {
   // 1. 筛选过滤
   const filtered = state.tasks.filter(t => {
     if (state.filterScope === 'mine') {
-      const myName = (state.sessionUser?.name || getMyName()).toLowerCase();
+      const myName = getFilterName().toLowerCase();
       const myId = (state.sessionUser?.open_id || '').toLowerCase();
       if (!myName && !myId) return true; // 未配置本人身份时不做过滤
       const assignee = (t.assignee || '').toLowerCase();
@@ -1392,8 +1397,8 @@ function renderTasksTable() {
 
   // 3. 渲染数据行
   if (filtered.length === 0) {
-    // 过滤用的是登录人姓名（见上），提示也要一致；全局配置里的 current_user 是租户级的，不能代表当前登录人
-    const who = state.sessionUser?.name || getMyName();
+    // 提示与过滤用同一个姓名（见上）；全局配置里的 current_user 是租户级的，不能代表当前登录人
+    const who = getFilterName();
     const hint = state.filterScope === 'mine' ? `当前以“${who || '本人'}”过滤，可切换至「全部任务」查看所有开发项` : '';
     el.tasksTableBody.innerHTML = `<tr class="table-empty-row"><td colspan="8"><div class="empty-state">${ICONS.inbox}<div class="empty-title">暂无符合条件的开发项</div><div class="empty-desc">${escapeHTML(hint || '可调整搜索关键词或状态筛选')}</div></div></td></tr>`;
     return;
@@ -3446,7 +3451,8 @@ function populateSettingsForm(cfg) {
 
   el.cfgBitableAppToken.value = cfg.bitable?.app_token || '';
   el.cfgBitableTableId.value = cfg.bitable?.table_id || '';
-  el.cfgCurrentUser.value = cfg.bitable?.current_user || '';
+  // 「我的姓名 / 开发者过滤标识」是按人保存的（个人画像里的 developer_name），不是全局配置；没填过时显示飞书姓名
+  el.cfgCurrentUser.value = cfg.developer?.developer_name || state.sessionUser?.name || '';
 
   el.cfgAppId.value = cfg.feishu?.app_id || '';
   el.cfgAppSecret.value = '';
@@ -3526,7 +3532,8 @@ async function saveAllSettings() {
   // 多维表格
   setIf(payload.bitable, 'app_token', val(el.cfgBitableAppToken));
   payload.bitable.table_id = targetTableId;
-  payload.bitable.current_user = val(el.cfgCurrentUser);
+  // 「我的姓名」保存到本人画像（成员也能改）；bitable.current_user 是旧的全局配置，不再从这个输入框写入
+  payload.developer.developer_name = val(el.cfgCurrentUser);
   const fm = payload.bitable.field_mapping;
   fm.code = val(el.mapCode) || FIELD_MAPPING_DEFAULTS.code;
   fm.title = val(el.mapTitle) || FIELD_MAPPING_DEFAULTS.title;

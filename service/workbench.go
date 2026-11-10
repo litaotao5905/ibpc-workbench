@@ -67,6 +67,8 @@ type WorkbenchService struct {
 
 	// createDevDoc 创建个人凭据私密云文档（默认 driveSecure.CreateEncryptedDevEnvDoc；测试可替换以避免依赖真实飞书）
 	createDevDoc func(task *model.Task, dev *model.DeveloperProfile) (*feishu.SecureDocResult, error)
+	// deleteDevDoc 删除旧的私密云文档（默认 driveSecure.DeleteDoc；测试可替换）
+	deleteDevDoc func(token string) error
 	// devDocMu 串行化「检查复用/新建/保存」凭据文档，避免并发发起时重复新建
 	devDocMu sync.Mutex
 
@@ -146,6 +148,10 @@ func NewWorkbenchService(cfg *config.AppConfig, store *storage.Store) *Workbench
 
 	// 注册人员头像与姓名反查器
 	imSvc.SetUserLookup(func(idOrName string) (string, string) {
+		// 先按 Open ID 查工作台成员（登录时取到的飞书姓名与头像），群里每个人的名字才不会都落成「项目协作者」
+		if u := store.UserByOpenID(idOrName); u != nil && (u.Name != "" || u.AvatarURL != "") {
+			return u.Name, u.AvatarURL
+		}
 		member := store.GetProjectMember(idOrName)
 		if member != nil {
 			return member.Name, member.AvatarURL
@@ -154,7 +160,7 @@ func NewWorkbenchService(cfg *config.AppConfig, store *storage.Store) *Workbench
 		return "", avatar
 	})
 
-	return &WorkbenchService{
+	svc := &WorkbenchService{
 		cfg:            cfg,
 		store:          store,
 		client:         client,
@@ -163,6 +169,7 @@ func NewWorkbenchService(cfg *config.AppConfig, store *storage.Store) *Workbench
 		driveSecure:    driveSecureSvc,
 		simulator:      sim,
 		createDevDoc:   driveSecureSvc.CreateEncryptedDevEnvDoc,
+		deleteDevDoc:   driveSecureSvc.DeleteDoc,
 		threadLastRun:  make(map[string]time.Time),
 		threadRunning:  make(map[string]bool),
 
@@ -171,6 +178,8 @@ func NewWorkbenchService(cfg *config.AppConfig, store *storage.Store) *Workbench
 		fetchThreadIncremental: imSvc.FetchThreadIncremental,
 		downloadResource:       imSvc.DownloadMessageResource,
 	}
+	svc.warnLegacyDeveloperConfig()
+	return svc
 }
 
 // StartAuthKeeper 启动后台个人授权续期：启动时立即执行一次，之后每 5 分钟调用一次 KeepUserAuthFresh，ctx 取消后退出。
@@ -593,26 +602,20 @@ func devDocMockMode(snap *config.AppConfig) bool {
 	return snap.Server.Mock || strings.TrimSpace(snap.Feishu.AppID) == ""
 }
 
-// currentOpenID 当前个人授权用户的 Open ID（未授权返回空）
-func (s *WorkbenchService) currentOpenID() string {
-	if a := s.client.GetUserAuth(); a != nil {
-		return a.OpenID
-	}
-	return ""
-}
-
-// ensureDevDoc 获取个人凭据私密云文档：已存文档的凭据摘要相同（且同一授权人、同一模式）则直接复用，否则新建并保存。
-func (s *WorkbenchService) ensureDevDoc(task *model.Task, snap *config.AppConfig) (*feishu.SecureDocResult, error) {
+// ensureDevDoc 获取登录人自己的凭据私密云文档：已存文档的凭据摘要相同（且同一模式）则直接复用，否则新建并保存。
+// 内容只取登录人自己的画像；还没填写过则返回 ErrDevProfileEmpty，绝不会拿别人的画像去生成文档。
+func (s *WorkbenchService) ensureDevDoc(actor Actor, task *model.Task, snap *config.AppConfig) (*feishu.SecureDocResult, error) {
 	s.devDocMu.Lock()
 	defer s.devDocMu.Unlock()
 
-	dev := snap.Developer
+	dev := s.GetDevProfile(actor.OpenID)
+	if dev.IsEmpty() {
+		return nil, ErrDevProfileEmpty
+	}
 	hash := feishu.DevProfileHash(&dev)
 	mock := devDocMockMode(snap)
-	openID := s.currentOpenID()
 
-	if rec := s.store.GetDevDoc(); rec != nil && rec.Token != "" && rec.Hash == hash && rec.Mock == mock &&
-		(rec.OwnerOpenID == "" || openID == "" || rec.OwnerOpenID == openID) {
+	if rec := s.store.GetDevDoc(actor.OpenID); rec != nil && rec.Token != "" && rec.Hash == hash && rec.Mock == mock {
 		return &feishu.SecureDocResult{
 			DocToken:    rec.Token,
 			DocURL:      rec.URL,
@@ -635,36 +638,54 @@ func (s *WorkbenchService) ensureDevDoc(task *model.Task, snap *config.AppConfig
 		Token:       doc.DocToken,
 		URL:         doc.DocURL,
 		Hash:        doc.ContentHash,
-		OwnerOpenID: openID,
+		OwnerOpenID: actor.OpenID,
 		Mock:        mock,
 		CreatedAt:   time.Now(),
 	}
-	if err := s.store.SaveDevDoc(rec); err != nil {
+	if err := s.store.SaveDevDoc(actor.OpenID, rec); err != nil {
 		// 文档已建好，本次照常使用；只是下次无法复用
 		log.Printf("⚠️ 保存凭据文档记录失败（下次将重新创建）: %v", err)
 	}
 	return doc, nil
 }
 
-// GetDevDocInfo 当前保存的个人凭据私密云文档（供页面展示），没有则 ok=false
-func (s *WorkbenchService) GetDevDocInfo() (url string, createdAt time.Time, ok bool) {
-	rec := s.store.GetDevDoc()
+// GetDevDocInfo 登录人自己当前保存的私密云文档（供页面展示），没有则 ok=false。看不到别人的。
+func (s *WorkbenchService) GetDevDocInfo(openID string) (url string, createdAt time.Time, ok bool) {
+	rec := s.store.GetDevDoc(openID)
 	if rec == nil || rec.URL == "" {
 		return "", time.Time{}, false
 	}
 	return rec.URL, rec.CreatedAt, true
 }
 
-// RotateDevDoc 清掉已保存的凭据文档记录，下次附带凭据发起时重新生成
-func (s *WorkbenchService) RotateDevDoc() error {
+// RotateDevDoc 作废登录人自己的私密云文档：清掉记录（下次附带凭据发起时重新生成），并尽力删除飞书上的旧文档
+// （旧文档里还留着旧凭据）。旧文档没能删掉时返回 warning（不算失败），由页面提示用户手动删除。只影响本人。
+func (s *WorkbenchService) RotateDevDoc(openID string) (warning string, err error) {
+	if strings.TrimSpace(openID) == "" {
+		return "", ErrNoActor
+	}
 	s.devDocMu.Lock()
 	defer s.devDocMu.Unlock()
-	return s.store.ClearDevDoc()
+	rec := s.store.GetDevDoc(openID)
+	if err := s.store.ClearDevDoc(openID); err != nil {
+		return "", err
+	}
+	if rec == nil || rec.Token == "" || rec.Mock || s.deleteDevDoc == nil {
+		return "", nil
+	}
+	if delErr := s.deleteDevDoc(rec.Token); delErr != nil {
+		log.Printf("⚠️ 删除旧私密文档失败（需要手动删除）: %s: %v", rec.URL, delErr)
+		return "旧文档没能自动删除，里面还留着旧的连接信息，请到飞书云空间手动删除：" + rec.URL, nil
+	}
+	return "", nil
 }
 
 // DispatchTask 向飞书「iBPC呆呆鸟群」发起新的开发任务话题；req.AttachDevProfile 为 true 时把个人开发机与 Git 信息加密打包送达呆呆鸟。
 // 当 req.TaskID 为空或为 general 时，发起不关联特定开发项的通用协同话题（类似呆呆鸟）
-func (s *WorkbenchService) DispatchTask(req model.DispatchTaskReq) (*model.Conversation, *model.Message, error) {
+func (s *WorkbenchService) DispatchTask(actor Actor, req model.DispatchTaskReq) (*model.Conversation, *model.Message, error) {
+	if err := s.requireActor(actor); err != nil {
+		return nil, nil, err
+	}
 	snap := s.cfg.Snapshot()
 
 	var task *model.Task
@@ -702,8 +723,11 @@ func (s *WorkbenchService) DispatchTask(req model.DispatchTaskReq) (*model.Conve
 	// 创建失败则中止发起，不使用假链接兜底
 	var secureDoc *feishu.SecureDocResult
 	if req.AttachDevProfile {
-		doc, err := s.ensureDevDoc(task, &snap)
+		doc, err := s.ensureDevDoc(actor, task, &snap)
 		if err != nil {
+			if errors.Is(err, ErrDevProfileEmpty) {
+				return nil, nil, err
+			}
 			return nil, nil, fmt.Errorf("创建凭据私密文档失败，已中止发起: %w", err)
 		}
 		secureDoc = doc
@@ -713,7 +737,7 @@ func (s *WorkbenchService) DispatchTask(req model.DispatchTaskReq) (*model.Conve
 	var err error
 
 	if !snap.Server.Mock && snap.Feishu.AppID != "" && snap.Feishu.GroupChatID != "" {
-		rootMsgID, threadID, err = s.imService.DispatchTaskTopic(task, title, req.InitialPrompt, secureDoc)
+		rootMsgID, threadID, err = s.imService.DispatchTaskTopic(task, title, req.InitialPrompt, secureDoc, actor.displayName())
 		if err != nil {
 			return nil, nil, fmt.Errorf("向飞书群【%s】发起话题失败: %w", snap.Feishu.GroupName, err)
 		}
@@ -733,16 +757,10 @@ func (s *WorkbenchService) DispatchTask(req model.DispatchTaskReq) (*model.Conve
 		taskCode = task.Code
 	}
 
-	creatorID := snap.Developer.FeishuOpenID
-	creatorName := snap.Developer.DeveloperName
-	creatorAvatar := s.store.GetUserAvatar(creatorName)
-	if task != nil && task.Assignee != "" {
-		primary := strings.TrimSpace(strings.Split(strings.Split(task.Assignee, ",")[0], "，")[0])
-		if primary != "" {
-			creatorName = primary
-			creatorAvatar = s.store.GetUserAvatar(primary)
-		}
-	}
+	// 发起人就是当前登录人（话题是以他本人的身份发出的）；之后的群话题同步也会以飞书里的真实发送人为准
+	creatorID := actor.OpenID
+	creatorName := actor.displayName()
+	creatorAvatar := s.actorAvatar(actor)
 
 	conv := &model.Conversation{
 		ID:       convID,
@@ -827,7 +845,6 @@ func (s *WorkbenchService) DispatchTask(req model.DispatchTaskReq) (*model.Conve
 				if prevTitle != "" {
 					sb.WriteString(fmt.Sprintf("前期会话: %s\n", prevTitle))
 				}
-				sb.WriteString("交接文档: [阶段交接与成果文档]\n")
 				if task.FSDocURL != "" {
 					sb.WriteString(fmt.Sprintf("FS功能文档: %s\n", task.FSDocURL))
 				}
@@ -844,8 +861,8 @@ func (s *WorkbenchService) DispatchTask(req model.DispatchTaskReq) (*model.Conve
 		TaskCode:       taskCode,
 		FeishuMsgID:    rootMsgID,
 		SenderType:     "user",
-		SenderName:     snap.Feishu.MyUserName,
-		SenderAvatar:   s.getUserAvatarByName(snap.Feishu.MyUserName),
+		SenderName:     actor.displayName(),
+		SenderAvatar:   s.actorAvatar(actor),
 		MsgType:        "text",
 		Content:        userContent,
 		CreatedAt:      now,
@@ -857,7 +874,7 @@ func (s *WorkbenchService) DispatchTask(req model.DispatchTaskReq) (*model.Conve
 
 	// 只有 mock/离线模式才用本地模拟器生成呆呆鸟回复（每条用户消息都回复）；真实模式等待飞书里的真实回复同步回来
 	if isOffline(&snap) {
-		dev := snap.Developer
+		dev := s.GetDevProfile(actor.OpenID)
 		if botMsg := s.simulator.GenerateReply(task, conv, userContent, &dev); botMsg != nil {
 			if err := s.store.AddMessage(botMsg); err != nil {
 				log.Printf("⚠️ 保存模拟回复失败 (会话 %s): %v", conv.ID, err)
@@ -870,14 +887,14 @@ func (s *WorkbenchService) DispatchTask(req model.DispatchTaskReq) (*model.Conve
 }
 
 // CreateConversation 为开发任务增加新的关联会话
-func (s *WorkbenchService) CreateConversation(taskID, title, prompt string, attachDevProfile bool) (*model.Conversation, error) {
+func (s *WorkbenchService) CreateConversation(actor Actor, taskID, title, prompt string, attachDevProfile bool) (*model.Conversation, error) {
 	req := model.DispatchTaskReq{
 		TaskID:            taskID,
 		ConversationTitle: title,
 		InitialPrompt:     prompt,
 		AttachDevProfile:  attachDevProfile,
 	}
-	conv, _, err := s.DispatchTask(req)
+	conv, _, err := s.DispatchTask(actor, req)
 	return conv, err
 }
 
@@ -1332,7 +1349,10 @@ func (s *WorkbenchService) checkNewMessagesOnce() int {
 }
 
 // SendMessage 在工作台对话框中发送消息（类似网页呆呆鸟），与飞书话题双向互通
-func (s *WorkbenchService) SendMessage(convID string, req model.SendMessageReq) (*model.Message, *model.Message, error) {
+func (s *WorkbenchService) SendMessage(actor Actor, convID string, req model.SendMessageReq) (*model.Message, *model.Message, error) {
+	if err := s.requireActor(actor); err != nil {
+		return nil, nil, err
+	}
 	conv := s.store.GetConversationByID(convID)
 	if conv == nil {
 		return nil, nil, fmt.Errorf("会话不存在: %s", convID)
@@ -1353,8 +1373,8 @@ func (s *WorkbenchService) SendMessage(convID string, req model.SendMessageReq) 
 		ConversationID: conv.ID,
 		TaskCode:       conv.TaskCode,
 		SenderType:     "user",
-		SenderName:     snap.Feishu.MyUserName,
-		SenderAvatar:   s.getUserAvatarByName(snap.Feishu.MyUserName),
+		SenderName:     actor.displayName(),
+		SenderAvatar:   s.actorAvatar(actor),
 		MsgType:        "text",
 		Content:        req.Content,
 		CreatedAt:      now,
@@ -1374,13 +1394,13 @@ func (s *WorkbenchService) SendMessage(convID string, req model.SendMessageReq) 
 			if errors.Is(err, feishu.ErrUserAuthRequired) || errors.Is(err, feishu.ErrUserAuthExpired) {
 				return nil, nil, fmt.Errorf("发送消息到飞书群话题失败: %w", err)
 			}
-			errStr := err.Error()
-			// 如果是飞书侧报 99992354 (message_id not exist)，说明远端消息不存在或被删除，平滑降级为本地协同流
-			if strings.Contains(errStr, "99992354") || strings.Contains(errStr, "not exist") {
-				log.Printf("[SendMessage] 话题根消息 %s 在飞书群中不存在(已删除或已失效)，降级为本地协同记录: %v", conv.RootMessageID, err)
-			} else {
-				return nil, nil, fmt.Errorf("发送消息到飞书群话题失败: %w", err)
+			// 飞书报 99992354（message_id not exist）：话题根消息已被删除或失效。不能假装发送成功——
+			// 否则用户以为发出去了，群里其实没有。明确报错，让用户新建会话。
+			if strings.Contains(err.Error(), "99992354") {
+				log.Printf("[SendMessage] 话题根消息 %s 在飞书群中不存在(已删除或已失效): %v", conv.RootMessageID, err)
+				return nil, nil, fmt.Errorf("%w（根消息 %s）", ErrRemoteMessageNotFound, conv.RootMessageID)
 			}
+			return nil, nil, fmt.Errorf("发送消息到飞书群话题失败: %w", err)
 		} else {
 			userMsg.FeishuMsgID = replyMsgID
 		}
@@ -1394,7 +1414,7 @@ func (s *WorkbenchService) SendMessage(convID string, req model.SendMessageReq) 
 	// 真实模式不插入模拟回复，等待飞书话题里呆呆鸟的真实回复同步回来
 	var botMsg *model.Message
 	if isOffline(&snap) {
-		dev := snap.Developer
+		dev := s.GetDevProfile(actor.OpenID)
 		botMsg = s.simulator.GenerateReply(task, conv, req.Content, &dev)
 		if botMsg != nil {
 			if err := s.store.AddMessage(botMsg); err != nil {
