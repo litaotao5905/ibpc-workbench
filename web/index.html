@@ -247,8 +247,14 @@
                       <svg width="12" height="12" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" aria-hidden="true"><polyline points="6 9 12 15 18 9"></polyline></svg>
                     </button>
                     <div class="topic-bind-menu" id="topicBindMenu" hidden role="dialog" aria-label="更改话题绑定">
-                      <select id="topicBindSelect" data-rebind-topic="1" aria-label="绑定到开发项"></select>
-                      <button type="button" class="btn btn-danger-outline topic-bind-clear" id="btnUnbindTopic" data-action="unbind-topic" hidden>去掉绑定</button>
+                      <div class="topic-bind-tags" id="topicBindTags" aria-label="已选开发项"></div>
+                      <input type="search" class="topic-bind-search" id="topicBindSearch" placeholder="搜索编号或名称" autocomplete="off" aria-label="搜索开发项">
+                      <div class="topic-bind-list" id="topicBindList" role="group" aria-label="可绑定的开发项"></div>
+                      <div class="topic-bind-actions">
+                        <button type="button" class="btn btn-danger-outline btn-sm topic-bind-clear" id="btnUnbindTopic" data-action="unbind-topic" hidden>清空绑定</button>
+                        <span class="topic-bind-count" id="topicBindCount"></span>
+                        <button type="button" class="btn btn-primary btn-sm topic-bind-save" id="btnSaveTopicBind" data-action="save-topic-bind" disabled>保存</button>
+                      </div>
                     </div>
                   </div>
                   <span class="chat-module-tag" id="chatTaskModule">我的蓝筹</span>

@@ -2,6 +2,7 @@ package model
 
 import (
 	"fmt"
+	"slices"
 	"strings"
 	"time"
 )
@@ -217,7 +218,19 @@ type Conversation struct {
 	TaskID   string `json:"task_id"`   // 归属开发任务ID
 	TaskCode string `json:"task_code"` // 开发编号
 	// BindingManual 用户在工作台明确选定或清空过绑定。为 true 时，飞书话题同步不再按标题或正文里的开发编号改写 TaskID / TaskCode。
-	BindingManual bool      `json:"binding_manual,omitempty"`
+	BindingManual bool `json:"binding_manual,omitempty"`
+	// TaskIDs / TaskCodes 绑定的全部开发项（多对多，按绑定先后排列，两者一一对应）。
+	// TaskID / TaskCode 保留为「主开发项」= 列表第一个，供话题标题、派发卡片等旧逻辑使用。
+	TaskIDs   []string `json:"task_ids,omitempty"`
+	TaskCodes []string `json:"task_codes,omitempty"`
+	// BindingRev 绑定每改一次加 1（用于判断推送多维表格期间绑定是否又被改过）
+	BindingRev int `json:"binding_rev,omitempty"`
+	// 多维表格「开发任务」表同步状态：对应行 record_id、上次两边一致时的关联开发项 record_id 快照、工作台侧有未推送修改
+	TaskRowID     string   `json:"task_row_id,omitempty"`
+	TaskRowLinks  []string `json:"task_row_links,omitempty"`
+	TaskRowSynced bool     `json:"task_row_synced,omitempty"` // 快照有效（行已建立且至少一致过一次；快照本身可以为空）
+	TaskRowDirty  bool     `json:"task_row_dirty,omitempty"`
+
 	Title         string    `json:"title"`                    // 会话主题
 	RootMessageID string    `json:"root_message_id"`          // 飞书群内该话题帖子根消息ID
 	ThreadID      string    `json:"thread_id,omitempty"`      // 飞书群内话题 Thread ID (omt_...)
@@ -322,4 +335,102 @@ type ManualTokenReq struct {
 type BitableTableInfo struct {
 	TableID string `json:"table_id"`
 	Name    string `json:"name"`
+}
+
+// NormalizeBinding 整理绑定字段（原地修改）：
+//   - 旧数据只有 TaskID / TaskCode 时迁移为单元素列表；
+//   - 去掉空项与重复项，TaskCodes 补齐到与 TaskIDs 等长；
+//   - TaskID / TaskCode 同步为列表第一个（列表为空时保留只有编号的旧绑定）。
+func (c *Conversation) NormalizeBinding() {
+	if c == nil {
+		return
+	}
+	if isNoTask(c.TaskID) {
+		c.TaskID = ""
+	}
+	src, srcCodes := c.TaskIDs, c.TaskCodes
+	if len(src) == 0 && strings.TrimSpace(c.TaskID) != "" {
+		src, srcCodes = []string{c.TaskID}, []string{c.TaskCode}
+	}
+	ids := make([]string, 0, len(src))
+	codes := make([]string, 0, len(src))
+	seen := map[string]bool{}
+	for i, id := range src {
+		id = strings.TrimSpace(id)
+		if id == "" || isNoTask(id) || seen[id] {
+			continue
+		}
+		seen[id] = true
+		code := ""
+		if i < len(srcCodes) {
+			code = strings.TrimSpace(srcCodes[i])
+		}
+		ids = append(ids, id)
+		codes = append(codes, code)
+	}
+	if len(ids) == 0 {
+		// 没有任何开发项 ID：保留只识别出编号的旧绑定（TaskCode），由编号匹配归属
+		c.TaskIDs, c.TaskCodes, c.TaskID = nil, nil, ""
+		return
+	}
+	c.TaskIDs, c.TaskCodes = ids, codes
+	c.TaskID, c.TaskCode = ids[0], codes[0]
+}
+
+func isNoTask(id string) bool {
+	id = strings.TrimSpace(id)
+	return strings.EqualFold(id, "general") || strings.EqualFold(id, "none")
+}
+
+// HasBinding 是否绑定了任何开发项（含只识别出编号的旧绑定）
+func (c *Conversation) HasBinding() bool {
+	if c == nil {
+		return false
+	}
+	return len(c.TaskIDs) > 0 || strings.TrimSpace(c.TaskID) != "" || strings.TrimSpace(c.TaskCode) != ""
+}
+
+// BoundTo 会话是否绑定到该开发项：绑定列表任一项的 ID 或编号匹配即算（taskCodeUpper 须为大写去空格）
+func (c *Conversation) BoundTo(taskID, taskCodeUpper string) bool {
+	if c == nil {
+		return false
+	}
+	if taskID != "" && (c.TaskID == taskID || slices.Contains(c.TaskIDs, taskID)) {
+		return true
+	}
+	if taskCodeUpper == "" {
+		return false
+	}
+	if strings.ToUpper(strings.TrimSpace(c.TaskCode)) == taskCodeUpper {
+		return true
+	}
+	for _, code := range c.TaskCodes {
+		if strings.ToUpper(strings.TrimSpace(code)) == taskCodeUpper {
+			return true
+		}
+	}
+	return false
+}
+
+// SetBinding 用一组开发项（ID 与编号一一对应）替换绑定，并同步主开发项。返回绑定集合是否有变化。
+func (c *Conversation) SetBinding(ids, codes []string) bool {
+	before := slices.Clone(c.TaskIDs)
+	beforeCode := c.TaskCode
+	c.TaskIDs = slices.Clone(ids)
+	c.TaskCodes = slices.Clone(codes)
+	c.TaskID, c.TaskCode = "", ""
+	c.NormalizeBinding()
+	return !slices.Equal(before, c.TaskIDs) || (len(before) == 0 && beforeCode != "" && len(c.TaskIDs) == 0)
+}
+
+// Clone 深拷贝会话（切片字段独立）
+func (c *Conversation) Clone() *Conversation {
+	if c == nil {
+		return nil
+	}
+	cp := *c
+	cp.TaskIDs = slices.Clone(c.TaskIDs)
+	cp.TaskCodes = slices.Clone(c.TaskCodes)
+	cp.TaskRowLinks = slices.Clone(c.TaskRowLinks)
+	return &cp
 }
