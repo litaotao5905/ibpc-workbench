@@ -1514,8 +1514,15 @@ function listFilterActive() {
   return !!state.searchQuery || state.filterStatus !== 'all';
 }
 
+// 功能菜单字段名（field_mapping.module）：按它分组时组顺序 = 「排序」里各段的先后，管理员可拖动组标题调整
+function moduleFieldName() {
+  return state.config?.bitable?.field_mapping?.module || FIELD_MAPPING_DEFAULTS.module;
+}
+const GROUP_NAME_COLLATOR = new Intl.Collator('zh-Hans-CN-u-co-pinyin');
+
 // 生成分组：[{key, label, tasks(命中筛选、按排序), total(该组全部任务数), collapsed}]
-// 组的先后：单选字段按多维表格选项顺序；其余按组内最靠前的「排序」；空值组放最后
+// 组的先后：功能菜单按组内最靠前的「排序」（每组是连续的一段）；单选字段按多维表格选项顺序；
+// 其他字段（文本、人员等）按组名拼音；空值组「（空）」都放最后
 function buildTaskGroups() {
   const field = currentGroupBy();
   const all = (state.tasks || []).slice().sort(compareTaskSeq);
@@ -1531,17 +1538,22 @@ function buildTaskGroups() {
   });
   matched.forEach(t => groups.get(groupValueOf(t, field)).tasks.push(t));
   const meta = (state.bitableFields || []).find(f => f.field_name === field);
-  const optIndex = new Map((meta?.options || []).map((o, i) => [o, i]));
+  const isModule = field === moduleFieldName();
+  const isSingleSelect = !isModule && (meta?.ui_type === 'SingleSelect' || Number(meta?.type) === 3 || (!meta?.ui_type && !meta?.type && (meta?.options || []).length > 0));
+  const optIndex = new Map((isSingleSelect ? (meta?.options || []) : []).map((o, i) => [o, i]));
   const collapsed = collapsedSetFor(field);
   const ignoreCollapse = listFilterActive();
   const list = [...groups.values()]
     .filter(g => g.tasks.length > 0)
     .sort((a, b) => {
       if (!a.key !== !b.key) return a.key ? -1 : 1;
-      const oa = optIndex.has(a.key) ? optIndex.get(a.key) : Infinity;
-      const ob = optIndex.has(b.key) ? optIndex.get(b.key) : Infinity;
-      if (oa !== ob) return oa - ob;
-      return a.first - b.first;
+      if (isModule) return a.first - b.first;
+      if (isSingleSelect) {
+        const oa = optIndex.has(a.key) ? optIndex.get(a.key) : Infinity;
+        const ob = optIndex.has(b.key) ? optIndex.get(b.key) : Infinity;
+        if (oa !== ob) return oa - ob;
+      }
+      return GROUP_NAME_COLLATOR.compare(a.key, b.key) || a.first - b.first;
     });
   list.forEach(g => { g.collapsed = !ignoreCollapse && collapsed.has(g.key); });
   return { field, matchedCount: matched.length, groups: list };
@@ -1554,14 +1566,50 @@ function canReorderTasks() {
   return !window.matchMedia('(max-width: 820px)').matches;
 }
 
+// 组标题可拖动：仅按功能菜单分组时（组顺序 = 「排序」里各段的先后）
+function canReorderGroups(field) {
+  return canReorderTasks() && !!field && field === moduleFieldName();
+}
+
+// 全部功能菜单组的当前先后（不受搜索/筛选影响，空值组最后），用于整体提交组顺序
+function allModuleGroupOrder() {
+  const field = moduleFieldName();
+  const keys = [];
+  const seen = new Set();
+  (state.tasks || []).slice().sort(compareTaskSeq).forEach(t => {
+    const k = groupValueOf(t, field);
+    if (!seen.has(k)) { seen.add(k); keys.push(k); }
+  });
+  return keys.filter(k => k).concat(seen.has('') ? [''] : []);
+}
+
+function groupRowsOf(key) {
+  return [...el.tasksTableBody.rows].filter(r => r.dataset.groupKey === key && (r.classList.contains('task-row') || r.classList.contains('group-row')));
+}
+
 function groupVisibleTasks(groupKey) {
   const g = (state.lastGroups?.groups || []).find(x => x.key === groupKey);
   return g ? g.tasks : [];
 }
 
 function clearDropMarks() {
-  document.querySelectorAll('.task-row.drop-before, .task-row.drop-after, .task-row.is-dragging')
+  document.querySelectorAll('.task-row.drop-before, .task-row.drop-after, .task-row.is-dragging, .group-row.drop-before, .group-row.drop-after, .group-row.is-dragging')
     .forEach(r => r.classList.remove('drop-before', 'drop-after', 'is-dragging'));
+}
+
+// 拖动组时鼠标所在的目标组与落点：悬停在目标组上半部分=放到它前面，下半部分=放到它后面
+function groupDropTarget(e) {
+  const d = state.dragGroup;
+  const tr = e.target.closest?.('tr.task-row, tr.group-row');
+  if (!d || !tr || tr.dataset.groupKey === undefined) return null;
+  const key = tr.dataset.groupKey;
+  if (key === d.key) return null;
+  const rows = groupRowsOf(key);
+  if (!rows.length) return null;
+  const top = rows[0].getBoundingClientRect().top;
+  const bottom = rows[rows.length - 1].getBoundingClientRect().bottom;
+  const before = e.clientY < (top + bottom) / 2;
+  return { key, before, mark: before ? rows[0] : rows[rows.length - 1] };
 }
 
 function initTaskReorder() {
@@ -1569,15 +1617,35 @@ function initTaskReorder() {
   if (!body || body.dataset.reorderBound) return;
   body.dataset.reorderBound = '1';
   body.addEventListener('dragstart', (e) => {
+    const gh = e.target.closest?.('[data-drag-group]');
+    if (gh) {
+      const gr = gh.closest('tr.group-row');
+      state.dragGroup = { key: gr.dataset.groupKey || '' };
+      state.dragTask = null;
+      gr.classList.add('is-dragging');
+      e.dataTransfer.effectAllowed = 'move';
+      try { e.dataTransfer.setData('text/plain', state.dragGroup.key); e.dataTransfer.setDragImage(gr, 20, 18); } catch (err) { /* 忽略 */ }
+      return;
+    }
     const h = e.target.closest?.('[data-drag-task]');
     if (!h) return;
     const tr = h.closest('tr.task-row');
     state.dragTask = { id: tr.dataset.taskId, group: tr.dataset.groupKey || '' };
+    state.dragGroup = null;
     tr.classList.add('is-dragging');
     e.dataTransfer.effectAllowed = 'move';
     try { e.dataTransfer.setData('text/plain', state.dragTask.id); e.dataTransfer.setDragImage(tr, 20, 20); } catch (err) { /* 忽略 */ }
   });
   body.addEventListener('dragover', (e) => {
+    if (state.dragGroup) {
+      document.querySelectorAll('.task-row.drop-before, .task-row.drop-after, .group-row.drop-before, .group-row.drop-after').forEach(r => r.classList.remove('drop-before', 'drop-after'));
+      const t = groupDropTarget(e);
+      if (!t) return;
+      e.preventDefault();
+      e.dataTransfer.dropEffect = 'move';
+      t.mark.classList.add(t.before ? 'drop-before' : 'drop-after');
+      return;
+    }
     const d = state.dragTask;
     const tr = e.target.closest?.('tr.task-row');
     if (!d || !tr) return;
@@ -1589,6 +1657,21 @@ function initTaskReorder() {
     tr.classList.add(e.clientY < rect.top + rect.height / 2 ? 'drop-before' : 'drop-after');
   });
   body.addEventListener('drop', async (e) => {
+    if (state.dragGroup) {
+      const t = groupDropTarget(e);
+      const from = state.dragGroup.key;
+      clearDropMarks();
+      state.dragGroup = null;
+      if (!t) return;
+      e.preventDefault();
+      const order = allModuleGroupOrder().filter(k => k !== from);
+      let at = order.indexOf(t.key);
+      if (at < 0) return;
+      if (!t.before) at += 1;
+      order.splice(at, 0, from);
+      await saveGroupOrder(order);
+      return;
+    }
     const d = state.dragTask;
     const tr = e.target.closest?.('tr.task-row');
     if (!d || !tr || (tr.dataset.groupKey || '') !== d.group || tr.dataset.taskId === d.id) return;
@@ -1603,7 +1686,7 @@ function initTaskReorder() {
     ids.splice(at, 0, d.id);
     await saveTaskOrder(ids);
   });
-  body.addEventListener('dragend', () => { clearDropMarks(); state.dragTask = null; });
+  body.addEventListener('dragend', () => { clearDropMarks(); state.dragTask = null; state.dragGroup = null; });
 }
 
 async function saveTaskOrder(ids) {
@@ -1632,6 +1715,26 @@ async function saveTaskOrder(ids) {
   }
   state.tasks.forEach(t => { if (prev.has(t.id)) t.sort_order = prev.get(t.id); });
   renderTasksTable();
+  loadTasks();
+}
+
+// 提交功能菜单组顺序：服务端把全部开发项按组连续重排成 10、20、30…并回写多维表格，成功后重新拉取
+async function saveGroupOrder(groups) {
+  try {
+    const { json } = await apiFetch('/api/task-groups-reorder', {
+      method: 'POST',
+      timeout: 30000,
+      body: JSON.stringify({ groups }),
+    });
+    if (json.code === 0) {
+      showToast('组顺序已调整，并已同步到多维表格', 'success');
+      await loadTasks();
+      return;
+    }
+    showToast('调整组顺序失败: ' + (json.msg || '未知错误'), 'error');
+  } catch (err) {
+    showToast('调整组顺序失败: ' + err.message, 'error');
+  }
   loadTasks();
 }
 
@@ -1669,11 +1772,13 @@ function renderTasksTable() {
   const result = buildTaskGroups();
   state.lastGroups = result;
   const reorderable = canReorderTasks();
+  const groupsReorderable = canReorderGroups(result.field);
 
   el.tableCountText.textContent = `显示 ${result.matchedCount} / ${state.tasks.length} 项`
     + (result.field ? ` · ${result.groups.length} 组` : '')
     + (state.sessionUser?.role === 'admin' && reorderable
-      ? (result.field ? ' · 拖动左侧 ⋮⋮ 可在组内调整顺序' : ' · 拖动左侧 ⋮⋮ 可调整顺序')
+      ? (groupsReorderable ? ' · 拖动组标题可调整组顺序，拖动行左侧 ⋮⋮ 可在组内调整顺序'
+        : result.field ? ' · 拖动左侧 ⋮⋮ 可在组内调整顺序' : ' · 拖动左侧 ⋮⋮ 可调整顺序')
       : '');
   syncGroupToggleAllButton(result);
   if (state.tasksSyncing) {
@@ -1807,13 +1912,16 @@ function renderTasksTable() {
     if (!result.field) return g.tasks.map(t => renderRow(t, '')).join('');
     const countText = g.tasks.length === g.total ? `${g.total}` : `${g.tasks.length} / ${g.total}`;
     const header = `
-      <tr class="group-row${g.collapsed ? ' is-collapsed' : ''}">
+      <tr class="group-row${g.collapsed ? ' is-collapsed' : ''}" data-group-key="${escapeHTML(g.key)}">
         <td colspan="8">
+          <div class="group-head">
+          ${groupsReorderable ? `<span class="drag-handle group-drag-handle" draggable="true" data-drag-group="${escapeHTML(g.key)}" title="拖动调整组顺序，会同步到多维表格">⋮⋮</span>` : ''}
           <button type="button" class="group-toggle" data-group-toggle="${escapeHTML(g.key)}" aria-expanded="${!g.collapsed}" title="${g.collapsed ? '展开' : '收起'}">
             <span class="group-caret">${g.collapsed ? '▸' : '▾'}</span>
             <span class="group-label${g.key ? '' : ' is-empty'}">${escapeHTML(g.label)}</span>
             <span class="group-count">${escapeHTML(countText)}</span>
           </button>
+          </div>
         </td>
       </tr>`;
     return header + (g.collapsed ? '' : g.tasks.map(t => renderRow(t, g.key)).join(''));

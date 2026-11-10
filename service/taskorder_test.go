@@ -78,7 +78,7 @@ func TestReorderTasks_RepairsMissingAndDuplicate(t *testing.T) {
 	}
 }
 
-// 新行补排序：排到整张清单末尾；失效父记录清空
+// 新行补排序：功能菜单组里还没有值（这里都无功能菜单=同属空值组，组末即整表末尾）→ 排到整表末尾；失效父记录清空
 func TestFillMissingSortOrders_DanglingParentIsRoot(t *testing.T) {
 	svc, _ := newMockService(t)
 	tasks := []*model.Task{
@@ -87,7 +87,7 @@ func TestFillMissingSortOrders_DanglingParentIsRoot(t *testing.T) {
 		{BitableRecordID: "recC", SortOrder: 0, SeqNo: 124},
 		{BitableRecordID: "recD", SortOrder: 0, SeqNo: 123},
 	}
-	svc.fillMissingSortOrders(tasks, "排序") // mock 模式回写失败只记日志
+	svc.fillMissingSortOrders(tasks, "排序", "") // mock 模式回写失败只记日志
 	if tasks[3].SortOrder != 500 || tasks[2].SortOrder != 510 {
 		t.Fatalf("got D=%v C=%v, want 500/510", tasks[3].SortOrder, tasks[2].SortOrder)
 	}

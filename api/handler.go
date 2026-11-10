@@ -153,6 +153,7 @@ func (h *Handler) RegisterRoutes(mux *http.ServeMux) {
 		{"/api/tasks/", h.handleTaskByID, false},
 		{"/api/tasks-sync", h.handleSyncBitable, false},
 		{"/api/tasks-reorder", h.handleReorderTasks, false},
+		{"/api/task-groups-reorder", h.handleReorderTaskGroups, false},
 		{"/api/bitable/fields", h.handleBitableFields, false},
 		{"/api/bitable/tables", h.handleBitableTables, false},
 		{"/api/bitable/status-options", h.handleStatusOptions, false},
@@ -520,6 +521,29 @@ func (h *Handler) handleReorderTasks(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	h.json(w, http.StatusOK, map[string]interface{}{"code": 0, "msg": "顺序已调整"})
+}
+
+// handleReorderTaskGroups 调整功能菜单组的先后（仅管理员）：按给定组顺序把全部开发项重排成 10、20、30…并回写多维表格
+func (h *Handler) handleReorderTaskGroups(w http.ResponseWriter, r *http.Request) {
+	if r.Method != http.MethodPost {
+		h.error(w, http.StatusMethodNotAllowed, "Method not allowed")
+		return
+	}
+	if _, ok := h.requireAdmin(w, r); !ok {
+		return
+	}
+	var req struct {
+		Groups []string `json:"groups"`
+	}
+	if err := json.NewDecoder(r.Body).Decode(&req); err != nil {
+		h.error(w, http.StatusBadRequest, "参数解析失败: "+err.Error())
+		return
+	}
+	if err := h.svc.ReorderTaskGroups(req.Groups); err != nil {
+		h.error(w, http.StatusInternalServerError, err.Error())
+		return
+	}
+	h.json(w, http.StatusOK, map[string]interface{}{"code": 0, "msg": "组顺序已调整"})
 }
 
 func (h *Handler) handleSyncBitable(w http.ResponseWriter, r *http.Request) {

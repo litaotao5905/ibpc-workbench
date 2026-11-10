@@ -1932,3 +1932,11 @@ body.is-admin .member-only { display: none !important; }
 .task-row.is-dragging td { opacity: .45; }
 .task-row.drop-before td { box-shadow: inset 0 2px 0 var(--primary); }
 .task-row.drop-after td { box-shadow: inset 0 -2px 0 var(--primary); }
+/* 组标题拖动（仅按功能菜单分组时） */
+.group-head { display: flex; align-items: center; }
+.group-head .group-toggle { flex: 1; min-width: 0; }
+.group-drag-handle { margin: 0 -10px 0 8px; height: 36px; }
+.group-row:hover .drag-handle, .group-row.is-dragging .drag-handle { opacity: 1; }
+.group-row.is-dragging td { opacity: .45; }
+.group-row.drop-before td { box-shadow: inset 0 2px 0 var(--primary); }
+.group-row.drop-after td { box-shadow: inset 0 -2px 0 var(--primary); }
