@@ -1392,7 +1392,8 @@ function renderTasksTable() {
 
   // 3. 渲染数据行
   if (filtered.length === 0) {
-    const who = state.config?.bitable?.current_user || getMyName();
+    // 过滤用的是登录人姓名（见上），提示也要一致；全局配置里的 current_user 是租户级的，不能代表当前登录人
+    const who = state.sessionUser?.name || getMyName();
     const hint = state.filterScope === 'mine' ? `当前以“${who || '本人'}”过滤，可切换至「全部任务」查看所有开发项` : '';
     el.tasksTableBody.innerHTML = `<tr class="table-empty-row"><td colspan="8"><div class="empty-state">${ICONS.inbox}<div class="empty-title">暂无符合条件的开发项</div><div class="empty-desc">${escapeHTML(hint || '可调整搜索关键词或状态筛选')}</div></div></td></tr>`;
     return;
@@ -3362,16 +3363,14 @@ function updateModalPromptForTask(taskId) {
     if (el.dispPromptLabel) {
       el.dispPromptLabel.textContent = `第 ${nextSeq} 轮协同指令 / 提问内容（已关联前期交接）：`;
     }
-    // 寻找上一轮会话信息和交接文档
+    // 寻找上一轮会话信息。注意：会话的 doc_url 是本人「开发机与 Git」私密凭据文档，
+    // 绝不能当作交接文档写进群里；没有真实的交接文档链接时就不写这一行，也不留占位文字。
     const lastConv = taskConvs.length > 0 ? taskConvs[0] : null;
     const prevConvTitle = lastConv?.title || `${task.code} 阶段协同`;
-    const prevDocUrl = lastConv?.doc_url || task.handover_doc_url || '';
-    const handoverDocLine = prevDocUrl 
-      ? `交接文档: ${prevDocUrl}` 
-      : `交接文档: [请在此粘贴前期交接云文档链接，或补充阶段成果说明]`;
-    const fsDocLine = fsDoc.url ? `\nFS功能文档: ${fsDoc.url}` : '';
+    const handoverDocLine = task.handover_doc_url ? `交接文档: ${task.handover_doc_url}\n` : '';
+    const fsDocLine = fsDoc.url ? `FS功能文档: ${fsDoc.url}\n` : '';
 
-    el.dispPrompt.value = `【阶段协同与交接推进 - 第 ${nextSeq} 轮】\n开发编号: ${task.code}\n任务名称: ${task.title}\n前期会话: ${prevConvTitle}\n${handoverDocLine}${fsDocLine}\n\n本轮为增量阶段协同，请结合【前期交接文档】与上一轮产出成果，重点针对 [此处补充具体开发/联调/待办事项] 推进后续开发与实现！`;
+    el.dispPrompt.value = `【阶段协同与交接推进 - 第 ${nextSeq} 轮】\n开发编号: ${task.code}\n任务名称: ${task.title}\n前期会话: ${prevConvTitle}\n${handoverDocLine}${fsDocLine}\n本轮为增量阶段协同，请结合上一轮的产出成果，继续推进后续开发与实现。`;
   }
 }
 

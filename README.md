@@ -7,7 +7,7 @@
 ## 🌟 核心特性
 
 1. **个人专属开发机与 Git 凭据安全管理（新增）**
-   - **全局个人环境画像**：每位开发者可独立配置专属开发机（IP/Port/Username/Password/WorkDir）与 Git 代码仓凭据（RepoURL/Username/Token/Branch）。
+   - **按人保存的个人环境画像**：每位成员（含管理员）独立保存自己的专属开发机（IP/Port/Username/Password/WorkDir）与 Git 代码仓凭据（RepoURL/Username/Token/Branch），互不可见、互不覆盖。
    - **私密云文档加密单向授权**：发起任务时，工作台自动将个人开发机与 Git 凭据打包生成飞书 Docx 云文档，**彻底关闭公开链接分享（`link_share_entity: "closed"`），且仅向呆呆鸟机器人单向授权 View 权限**。群内全员无权查看，严格保障主机与代码仓安全。
 
 2. **飞书多维表格（Bitable）双向对接**
@@ -124,7 +124,11 @@ go run . -addr 0.0.0.0:8099 -open=false
 - **管理员**可以添加、调整角色、移除成员，并修改飞书应用、群、OAuth 回调和多维表格等租户配置。
 - **成员**可以使用工作台，保存自己的开发机 / Git，绑定自己的个人 `user_access_token`。不能改租户配置，也不能管理成员。
 - 群消息、话题回复、私密云文档仍以**当前登录用户的个人身份**发送（未做个人授权时会提示去授权）。多维表格等在已有个人令牌时沿用个人身份，否则使用应用 `tenant_access_token`。
-- 个人令牌按 `open_id` 分开保存。原来的「个人配置 → 飞书个人授权」（OAuth 或手动粘贴）仍然可用，回调还是 `/api/feishu/oauth/callback`，用 `state` 区分「登录」和「绑定个人令牌」。
+- 个人令牌按 `open_id` 分开保存。原来的「个人配置 → 飞书个人授权」（OAuth 或手动粘贴）仍然可用，回调还是 `/api/feishu/oauth/callback`，用 `state` 区分「登录」和「绑定个人令牌」。「解除授权」只删除登录人自己的令牌。
+
+**个人数据按人保存**：开发机 / Git 画像和私密云文档记录都按 `open_id` 存在 `data/workbench_store.json`（`dev_profiles`、`dev_docs`），每个人只读写自己的那份；「个人配置」页、`/api/config` 的 `developer` 字段、`/api/dev-doc` 都只作用于登录人，管理员也不能代别人保存。成员读取 `/api/config` 时拿不到飞书应用、群、多维表格等租户配置，也看不到别人的开发机与 Git 信息。
+
+**从旧版升级**：旧版的开发机 / Git 画像是 `cfg/config.yaml` 里一份全局的 `developer` 段。新版第一次启动时，库里还没有任何画像，就把它复制给所有者（`developer.feishu_open_id` 对应的成员，不是成员则给种子管理员），旧的单条私密文档记录也按其创建者迁移；之后 `developer` 段不再被读取，也不会被网页保存改写，确认迁移完成后可以手动删掉其中的密码和 Token。**升级前请先备份 `data/` 和 `cfg/`。**
 
 **种子管理员**在第一次启动时写入，Open ID 固定为 `ou_addef40d53fdd4b54cd6011bbe9cc01c`（李涛涛），角色锁定为 admin，不能移除或降级。旧 ID `ou_c43348da78d122f43dc21302b938e30f` 已停用：如果数据里它还是管理员，启动时会降为成员，也不能再被设成管理员。其他同事要由管理员在「个人配置 → 成员管理」里加上他们的 Open ID 之后才能登录。
 
