@@ -100,6 +100,11 @@ type WorkbenchService struct {
 	// downloadResource 以本人身份下载消息图片/文件（默认 imService.DownloadMessageResource；测试可替换）
 	downloadResource func(msgID, key, typ string) ([]byte, string, error)
 
+	// 拖动排序回写队列（见 sortwriteback.go）；sortWriteFn 非空时替代真实回写（测试用）
+	sortWBInitOnce sync.Once
+	sortWB         *sortWriteback
+	sortWriteFn    func(field string, values map[string]float64) error
+
 	// actorMu 串行化「当前飞书个人令牌」的切换。多用户各自的 user_access_token 存在 store 里，
 	// 请求与后台续期在这把锁内把 client 切到对应用户，避免并发覆盖。
 	actorMu sync.Mutex
@@ -306,6 +311,9 @@ func (s *WorkbenchService) SyncFromBitable(onlyMine bool, forceRefresh bool) (in
 	if len(remoteTasks) == 0 && len(s.store.GetAllTasks()) > 0 {
 		return 0, errors.New("远端返回 0 条开发项，已保留本地数据（可能是权限或视图过滤导致）")
 	}
+
+	// 拖动排序还没回写到多维表格的值，以本地为准（避免同步把刚拖好的顺序拉回去）
+	s.applyPendingSortOrders(remoteTasks)
 
 	// 新增的行「排序」为空：插到所在功能菜单组末尾并回写多维表格（只在全量同步时做，避免按人过滤时误判分组末尾）
 	if !onlyMine {

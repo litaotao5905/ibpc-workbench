@@ -253,6 +253,7 @@ const el = {
   btnDetectTables: document.getElementById('btnDetectTables'),
   detectedTablesContainer: document.getElementById('detectedTablesContainer'),
   cfgCurrentUser: document.getElementById('cfgCurrentUser'),
+  cfgParentField: document.getElementById('cfgParentField'),
   cfgAppId: document.getElementById('cfgAppId'),
   cfgAppSecret: document.getElementById('cfgAppSecret'),
   cfgGroupChatId: document.getElementById('cfgGroupChatId'),
@@ -1420,7 +1421,10 @@ function taskMatchesFilters(t) {
 // 分组字段与收起状态按浏览器保存；默认按「功能菜单」分组。有搜索或状态筛选时忽略收起，保证命中项可见。
 const GROUP_BY_KEY = 'ibpc.devlist.groupBy';
 const GROUP_COLLAPSE_KEY = 'ibpc.devlist.groupCollapsed';
-const GROUP_BY_DEFAULT = '功能菜单';
+const GROUP_PARENT = '__parent__'; // 特殊分组：按父子项（父项+它的子项为一组）
+const GROUP_BY_DEFAULT = GROUP_PARENT;
+const PARENT_FIELD_DEFAULT = '父记录 6'; // 个人配置里「父子项关联字段」的默认值
+const GROUP_NO_PARENT_LABEL = '（无父子关系）';
 const GROUP_NONE = '';
 const GROUP_EMPTY_LABEL = '（空）';
 // 适合分组的字段类型（文本、单选、多选、人员、公式、查找引用、复选框等）；日期、数字、附件等不适合
@@ -1484,7 +1488,7 @@ function renderGroupBySelect() {
   const names = fields.map(f => f.field_name);
   // 选中的字段暂未加载到（字段定义还没同步回来）也保留在下拉里，避免被悄悄改掉
   if (cur && !names.includes(cur)) names.unshift(cur);
-  const html = `<option value="">不分组</option>` + names.map(n =>
+  const html = `<option value="">不分组</option><option value="${GROUP_PARENT}">按父子项分组</option>` + names.filter(n => n !== GROUP_PARENT).map(n =>
     `<option value="${escapeHTML(n)}">按「${escapeHTML(n)}」分组</option>`).join('');
   if (sel.dataset.sig !== html) {
     sel.innerHTML = html;
@@ -1504,6 +1508,7 @@ function taskStartTime(t) { return t.start_date || formatFieldValue(t.fields?.['
 // 任务在分组字段上的显示值；多值（多选、多人）按多维表格的习惯合成一组，如「张三, 李四」
 function groupValueOf(t, field) {
   if (!field) return '';
+  if (field === GROUP_PARENT) return parentGroupKeyOf(t);
   let raw = t.fields ? t.fields[field] : undefined;
   if (raw === undefined) {
     const fm = state.config?.bitable?.field_mapping || {};
@@ -1512,6 +1517,54 @@ function groupValueOf(t, field) {
   if (typeof raw === 'boolean') return raw ? '已勾选' : '未勾选';
   const v = formatFieldValue(raw);
   return (v && v !== '-') ? String(v).trim() : '';
+}
+
+// ---------- 按父子项分组：父子关系取个人配置里的「父子项关联字段」（默认「父记录 6」），按 record_id 对应 ----------
+function parentFieldName() {
+  return String(state.config?.developer?.parent_field || '').trim() || PARENT_FIELD_DEFAULT;
+}
+function linkRecordIds(v) {
+  const out = [];
+  const walk = (x) => {
+    if (!x) return;
+    if (typeof x === 'string') { if (/^rec[A-Za-z0-9]+$/.test(x)) out.push(x); return; }
+    if (Array.isArray(x)) { x.forEach(walk); return; }
+    if (typeof x === 'object') {
+      ['record_ids', 'link_record_ids'].forEach(k => walk(x[k]));
+      ['record_id', 'id'].forEach(k => { if (typeof x[k] === 'string') walk(x[k]); });
+    }
+  };
+  walk(v);
+  return out;
+}
+// 缓存：任务数组、字段名不变就不重算
+function parentIndex() {
+  const field = parentFieldName();
+  const c = state._parentIdx;
+  if (c && c.tasks === state.tasks && c.field === field && c.len === (state.tasks || []).length) return c;
+  const byRecord = new Map();
+  (state.tasks || []).forEach(t => { if (t.bitable_record_id) byRecord.set(t.bitable_record_id, t); });
+  const parentOf = new Map();   // 任务 id → 父任务（父记录已不在清单里按没有父项处理，指向自己也忽略）
+  const hasChildren = new Set(); // 有子项的任务 id
+  (state.tasks || []).forEach(t => {
+    const pid = linkRecordIds(t.fields ? t.fields[field] : undefined)[0];
+    const p = pid ? byRecord.get(pid) : null;
+    if (p && p.id !== t.id) { parentOf.set(t.id, p); hasChildren.add(p.id); }
+  });
+  state._parentIdx = { tasks: state.tasks, field, len: (state.tasks || []).length, parentOf, hasChildren, byId: new Map((state.tasks || []).map(t => [t.id, t])) };
+  return state._parentIdx;
+}
+// 父项和它的子项同组（组键=父项任务 id）；既没有父项也没有子项的任务进「（无父子关系）」（键为空）
+function parentGroupKeyOf(t) {
+  const idx = parentIndex();
+  const p = idx.parentOf.get(t.id);
+  if (p) return p.id;
+  return idx.hasChildren.has(t.id) ? t.id : '';
+}
+function parentGroupLabel(key) {
+  if (!key) return GROUP_NO_PARENT_LABEL;
+  const t = parentIndex().byId.get(key);
+  return t ? `[${t.code || ''}] ${t.title || ''}`.trim() : key;
 }
 
 function taskSeqNum(t) {
@@ -1550,11 +1603,12 @@ function buildTaskGroups() {
   const groups = new Map();
   all.forEach((t, idx) => {
     const key = groupValueOf(t, field);
-    if (!groups.has(key)) groups.set(key, { key, label: key || GROUP_EMPTY_LABEL, tasks: [], total: 0, first: idx });
+    if (!groups.has(key)) groups.set(key, { key, label: field === GROUP_PARENT ? parentGroupLabel(key) : (key || GROUP_EMPTY_LABEL), tasks: [], total: 0, first: idx });
     groups.get(key).total++;
   });
   matched.forEach(t => groups.get(groupValueOf(t, field)).tasks.push(t));
   const meta = (state.bitableFields || []).find(f => f.field_name === field);
+  const isParent = field === GROUP_PARENT;
   const isModule = field === moduleFieldName();
   const isSingleSelect = !isModule && (meta?.ui_type === 'SingleSelect' || Number(meta?.type) === 3 || (!meta?.ui_type && !meta?.type && (meta?.options || []).length > 0));
   const optIndex = new Map((isSingleSelect ? (meta?.options || []) : []).map((o, i) => [o, i]));
@@ -1564,7 +1618,7 @@ function buildTaskGroups() {
     .filter(g => g.tasks.length > 0)
     .sort((a, b) => {
       if (!a.key !== !b.key) return a.key ? -1 : 1;
-      if (isModule) return a.first - b.first;
+      if (isModule || isParent) return a.first - b.first;
       if (isSingleSelect) {
         const oa = optIndex.has(a.key) ? optIndex.get(a.key) : Infinity;
         const ob = optIndex.has(b.key) ? optIndex.get(b.key) : Infinity;
@@ -1572,6 +1626,13 @@ function buildTaskGroups() {
       }
       return GROUP_NAME_COLLATOR.compare(a.key, b.key) || a.first - b.first;
     });
+  if (isParent) {
+    // 父项排在自己这组的最前面，子项按「排序」跟在后面
+    list.forEach(g => {
+      const i = g.tasks.findIndex(t => t.id === g.key);
+      if (i > 0) g.tasks.unshift(g.tasks.splice(i, 1)[0]);
+    });
+  }
   list.forEach(g => { g.collapsed = !ignoreCollapse && collapsed.has(g.key); });
   return { field, matchedCount: matched.length, groups: list };
 }
@@ -1671,7 +1732,9 @@ function initTaskReorder() {
     e.preventDefault();
     e.dataTransfer.dropEffect = 'move';
     const rect = tr.getBoundingClientRect();
-    tr.classList.add(e.clientY < rect.top + rect.height / 2 ? 'drop-before' : 'drop-after');
+    // 按父子项分组时父项固定排在组首，不能把别的行放到它前面
+    const pinnedTop = currentGroupBy() === GROUP_PARENT && tr.dataset.taskId === d.group;
+    tr.classList.add(!pinnedTop && e.clientY < rect.top + rect.height / 2 ? 'drop-before' : 'drop-after');
   });
   body.addEventListener('drop', async (e) => {
     if (state.dragGroup) {
@@ -1711,10 +1774,15 @@ async function saveTaskOrder(ids) {
   const prev = new Map(state.tasks.map(t => [t.id, t.sort_order]));
   const byId = new Map(state.tasks.map(t => [t.id, t]));
   const slots = ids.map(id => Number(byId.get(id)?.sort_order) || 0).sort((a, b) => a - b);
-  if (slots.every((v, i) => v > 0 && (i === 0 || v > slots[i - 1]))) {
-    ids.forEach((id, i) => { const t = byId.get(id); if (t) t.sort_order = slots[i]; });
-    renderTasksTable();
+  // 与服务端同一套补齐规则：缺失(0)排到整表末尾之后，重复的往后顺延一点，保证一定能立即在页面上生效
+  let maxSort = state.tasks.reduce((m, t) => Math.max(m, Number(t.sort_order) || 0), 0);
+  for (let i = 0; i < slots.length; i++) {
+    if (!(slots[i] > 0)) { maxSort = (Math.floor(maxSort / 10) + 1) * 10; slots[i] = maxSort; }
   }
+  slots.sort((a, b) => a - b);
+  for (let i = 1; i < slots.length; i++) if (slots[i] <= slots[i - 1]) slots[i] = slots[i - 1] + 0.001;
+  ids.forEach((id, i) => { const t = byId.get(id); if (t) t.sort_order = slots[i]; });
+  renderTasksTable();
   try {
     const { json } = await apiFetch('/api/tasks-reorder', {
       method: 'POST',
@@ -1722,8 +1790,7 @@ async function saveTaskOrder(ids) {
       body: JSON.stringify({ task_ids: ids }),
     });
     if (json.code === 0) {
-      showToast('顺序已调整，并已同步到多维表格', 'success');
-      loadTasks();
+      showToast('顺序已调整', 'success'); // 多维表格由服务端后台回写，页面已是新顺序，无需再拉取
       return;
     }
     showToast('调整顺序失败: ' + (json.msg || '未知错误'), 'error');
@@ -4148,6 +4215,12 @@ function populateSettingsForm(cfg) {
   el.cfgBitableTableId.value = cfg.bitable?.table_id || '';
   // 「我的姓名 / 开发者过滤标识」是按人保存的（个人画像里的 developer_name），不是全局配置；没填过时显示飞书姓名
   el.cfgCurrentUser.value = cfg.developer?.developer_name || state.sessionUser?.name || '';
+  if (el.cfgParentField) {
+    el.cfgParentField.value = cfg.developer?.parent_field || PARENT_FIELD_DEFAULT;
+    const dl = document.getElementById('cfgParentFieldList');
+    if (dl) dl.innerHTML = (state.bitableFields || []).filter(f => f && f.field_name && (f.ui_type === 'SingleLink' || f.ui_type === 'DuplexLink' || Number(f.type) === 18 || Number(f.type) === 21))
+      .map(f => `<option value="${escapeHTML(f.field_name)}"></option>`).join('');
+  }
 
   el.cfgAppId.value = cfg.feishu?.app_id || '';
   el.cfgAppSecret.value = '';
@@ -4229,6 +4302,7 @@ async function saveAllSettings() {
   payload.bitable.table_id = targetTableId;
   // 「我的姓名」保存到本人画像（成员也能改）；bitable.current_user 是旧的全局配置，不再从这个输入框写入
   payload.developer.developer_name = val(el.cfgCurrentUser);
+  payload.developer.parent_field = val(el.cfgParentField) || PARENT_FIELD_DEFAULT;
   const fm = payload.bitable.field_mapping;
   fm.code = val(el.mapCode) || FIELD_MAPPING_DEFAULTS.code;
   fm.title = val(el.mapTitle) || FIELD_MAPPING_DEFAULTS.title;
@@ -4253,6 +4327,7 @@ async function saveAllSettings() {
         state.config = json.data;
         updateSidebarProfile(json.data);
         populateSettingsForm(json.data);
+        renderTasksTable(); // 父子项关联字段可能变了，分组立即按新设置重算
       }
     } else {
       showToast('保存失败: ' + json.msg, 'error');

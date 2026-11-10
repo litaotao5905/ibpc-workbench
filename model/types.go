@@ -58,6 +58,7 @@ type DeveloperProfile struct {
 	Git           GitProfile        `yaml:"git" json:"git"`                       // 默认仓库（兼容旧版单仓库，始终与 Repos 中的默认项一致）
 	Repos         []GitProfile      `yaml:"repos" json:"repos"`                   // 全部 Git 仓库（可多个，其中一个为默认）
 	CustomEnv     map[string]string `yaml:"custom_env" json:"custom_env"`         // 扩展环境变量
+	ParentField   string            `yaml:"parent_field" json:"parent_field"`     // 开发清单「按父子项分组」所用的自关联字段名（空=默认「父记录 6」，页面处理）
 }
 
 // IsEmpty 开发机与 Git 都还没填写（用来拦住「附带开发环境」生成一份空文档）

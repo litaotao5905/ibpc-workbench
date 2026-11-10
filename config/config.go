@@ -511,6 +511,7 @@ func MergeDeveloperProfile(old, req model.DeveloperProfile) model.DeveloperProfi
 	setIfNonEmpty(&out.DeveloperName, req.DeveloperName)
 	setIfNonEmpty(&out.EmployeeID, req.EmployeeID)
 	setIfNonEmpty(&out.FeishuOpenID, req.FeishuOpenID)
+	setIfNonEmpty(&out.ParentField, req.ParentField)
 
 	setIfNonEmpty(&out.Server.Host, req.Server.Host)
 	if req.Server.Port > 0 {

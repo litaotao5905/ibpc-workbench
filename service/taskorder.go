@@ -267,7 +267,7 @@ func planMissingSortOrders(tasks []*model.Task, groupOf func(*model.Task) string
 
 // ReorderTaskGroups 按给定的功能菜单组顺序把全部开发项重排成 10、20、30…（组连续、组内保持现有先后），
 // 只把值有变化的记录回写多维表格「排序」。未列出的组按当前最小排序追加在后，空值组（""）最后。
-// 在线模式先回写多维表格、成功后再改本地；离线 / mock 只改本地。
+// 本地立即生效，多维表格由后台队列异步回写（离线 / mock 只改本地）。
 func (s *WorkbenchService) ReorderTaskGroups(groups []string) error {
 	snap := s.cfg.Snapshot()
 	all := s.store.GetAllTasks()
@@ -283,19 +283,21 @@ func (s *WorkbenchService) ReorderTaskGroups(groups []string) error {
 			remote[t.BitableRecordID] = v
 		}
 	}
-	if !isOffline(&snap) && len(remote) > 0 {
-		if err := s.bitableService.UpdateRecordsNumber(sortFieldName(snap.Bitable.FieldMapping.Sort), remote); err != nil {
-			return fmt.Errorf("回写多维表格排序失败，顺序未改动: %w", err)
-		}
+	// 本地先生效、立即返回；多维表格「排序」由后台队列合并回写（见 sortwriteback.go）
+	if err := s.store.SetTaskSortOrders(local); err != nil {
+		return err
 	}
-	return s.store.SetTaskSortOrders(local)
+	if !isOffline(&snap) {
+		s.queueSortWriteback(sortFieldName(snap.Bitable.FieldMapping.Sort), remote)
+	}
+	return nil
 }
 
 // ReorderTasks 调整一组开发项的相对顺序（全员共用一份），并回写多维表格「排序」字段。
 // orderedTaskIDs 是页面上同一分组内、拖动后的可见顺序：把这些任务现有的排序值从小到大
 // 依次分给新顺序，其他任务的排序值不动，因此按任何字段分组、或带筛选时拖动都不会打乱别处。
 // 现有值有缺失或重复时，在不越过下一个值的前提下顺延补齐。
-// 在线模式先回写多维表格、成功后再改本地；离线 / mock 只改本地。
+// 本地立即生效，多维表格由后台队列异步回写（离线 / mock 只改本地）。
 func (s *WorkbenchService) ReorderTasks(orderedTaskIDs []string) error {
 	if len(orderedTaskIDs) < 2 {
 		return nil
@@ -363,12 +365,14 @@ func (s *WorkbenchService) ReorderTasks(orderedTaskIDs []string) error {
 	}
 
 	snap := s.cfg.Snapshot()
-	if !isOffline(&snap) && len(remote) > 0 {
-		if err := s.bitableService.UpdateRecordsNumber(sortFieldName(snap.Bitable.FieldMapping.Sort), remote); err != nil {
-			return fmt.Errorf("回写多维表格排序失败，顺序未改动: %w", err)
-		}
+	// 本地先生效、立即返回；多维表格「排序」由后台队列合并回写（见 sortwriteback.go）
+	if err := s.store.SetTaskSortOrders(local); err != nil {
+		return err
 	}
-	return s.store.SetTaskSortOrders(local)
+	if !isOffline(&snap) {
+		s.queueSortWriteback(sortFieldName(snap.Bitable.FieldMapping.Sort), remote)
+	}
+	return nil
 }
 
 // dropDanglingParents 父记录已不在清单里（被删除的父行，飞书关联字段仍残留其 record_id）时按一级处理，
