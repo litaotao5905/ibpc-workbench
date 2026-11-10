@@ -225,6 +225,9 @@
   }
   .data-table thead { display: none; }
   .data-table tbody { display: flex; flex-direction: column; gap: 10px; }
+  .group-row { display: block; }
+  .group-row td { display: block; width: auto; border: 0 !important; border-radius: 10px; }
+  .group-by-select { flex: 1 1 140px; width: auto; }
   .task-row {
     display: grid;
     grid-template-columns: minmax(0, 1fr) auto;

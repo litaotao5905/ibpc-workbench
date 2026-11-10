@@ -10,45 +10,75 @@ import (
 func TestReorderTasks_Mock(t *testing.T) {
 	svc, store := newMockService(t)
 	tasks := []*model.Task{
-		{ID: "task_bt_recA", BitableRecordID: "recA", SortOrder: 10},
-		{ID: "task_bt_recB", BitableRecordID: "recB", SortOrder: 20},
-		{ID: "task_bt_recC", BitableRecordID: "recC", SortOrder: 30},
-		{ID: "task_bt_recC1", BitableRecordID: "recC1", ParentRecordID: "recC", SortOrder: 10},
-		{ID: "task_bt_recC2", BitableRecordID: "recC2", ParentRecordID: "recC", SortOrder: 20},
-		{ID: "task_bt_recX", BitableRecordID: "recX", ParentRecordID: "recGone", SortOrder: 40}, // 父项不在清单：按一级
+		{ID: "a", BitableRecordID: "recA", SortOrder: 10},
+		{ID: "b", BitableRecordID: "recB", SortOrder: 20},
+		{ID: "c", BitableRecordID: "recC", SortOrder: 30},
+		{ID: "d", BitableRecordID: "recD", SortOrder: 40},
+		{ID: "e", BitableRecordID: "recE", SortOrder: 50},
 	}
 	if err := store.ReplaceTasks(tasks); err != nil {
 		t.Fatal(err)
 	}
-	if err := svc.ReorderTasks("", []string{"task_bt_recC", "task_bt_recX", "task_bt_recA", "task_bt_recB"}); err != nil {
-		t.Fatalf("reorder roots: %v", err)
+	got := func() map[string]float64 {
+		m := map[string]float64{}
+		for _, x := range store.GetAllTasks() {
+			m[x.ID] = x.SortOrder
+		}
+		return m
 	}
-	if err := svc.ReorderTasks("recC", []string{"task_bt_recC2", "task_bt_recC1"}); err != nil {
-		t.Fatalf("reorder children: %v", err)
+	// 同一分组（a、c、e）内把 e 拖到最前：只在这三个现有值 10/30/50 之间互换，b、d 不动
+	if err := svc.ReorderTasks([]string{"e", "a", "c"}); err != nil {
+		t.Fatalf("reorder: %v", err)
 	}
-	got := map[string]float64{}
-	for _, x := range store.GetAllTasks() {
-		got[x.ID] = x.SortOrder
-	}
-	want := map[string]float64{"task_bt_recC": 10, "task_bt_recX": 20, "task_bt_recA": 30, "task_bt_recB": 40, "task_bt_recC2": 10, "task_bt_recC1": 20}
+	want := map[string]float64{"e": 10, "a": 30, "c": 50, "b": 20, "d": 40}
 	for k, v := range want {
-		if got[k] != v {
-			t.Fatalf("%s = %v, want %v (all %v)", k, got[k], v, got)
+		if got()[k] != v {
+			t.Fatalf("%s = %v, want %v (all %v)", k, got()[k], v, got())
 		}
 	}
-	// 列表不完整 / 混入别组 / 重复 → 拒绝
-	for _, bad := range [][]string{
-		{"task_bt_recC", "task_bt_recA", "task_bt_recB"},
-		{"task_bt_recC", "task_bt_recX", "task_bt_recA", "task_bt_recC1"},
-		{"task_bt_recC", "task_bt_recC", "task_bt_recA", "task_bt_recB"},
-	} {
-		if err := svc.ReorderTasks("", bad); !errors.Is(err, ErrReorderStale) {
+	// 不存在 / 重复 → 拒绝
+	for _, bad := range [][]string{{"a", "zzz"}, {"a", "a", "b"}} {
+		if err := svc.ReorderTasks(bad); !errors.Is(err, ErrReorderStale) {
 			t.Fatalf("expected stale for %v, got %v", bad, err)
 		}
 	}
 }
 
-// 新行补排序：父记录已不在清单的行算一级，新行排到一级末尾
+// 现有排序值缺失或重复：顺延补齐，不与其他任务撞值
+func TestReorderTasks_RepairsMissingAndDuplicate(t *testing.T) {
+	svc, store := newMockService(t)
+	if err := store.ReplaceTasks([]*model.Task{
+		{ID: "a", BitableRecordID: "recA", SortOrder: 10},
+		{ID: "b", BitableRecordID: "recB", SortOrder: 10},
+		{ID: "c", BitableRecordID: "recC", SortOrder: 0},
+		{ID: "x", BitableRecordID: "recX", SortOrder: 11},
+		{ID: "y", BitableRecordID: "recY", SortOrder: 40},
+	}); err != nil {
+		t.Fatal(err)
+	}
+	if err := svc.ReorderTasks([]string{"c", "b", "a"}); err != nil {
+		t.Fatal(err)
+	}
+	m := map[string]float64{}
+	for _, x := range store.GetAllTasks() {
+		m[x.ID] = x.SortOrder
+	}
+	if !(m["c"] < m["b"] && m["b"] < m["a"]) {
+		t.Fatalf("order not applied: %v", m)
+	}
+	if m["x"] != 11 || m["y"] != 40 {
+		t.Fatalf("others changed: %v", m)
+	}
+	seen := map[float64]string{}
+	for id, v := range m {
+		if o, dup := seen[v]; dup {
+			t.Fatalf("duplicate %v for %s and %s", v, id, o)
+		}
+		seen[v] = id
+	}
+}
+
+// 新行补排序：排到整张清单末尾；失效父记录清空
 func TestFillMissingSortOrders_DanglingParentIsRoot(t *testing.T) {
 	svc, _ := newMockService(t)
 	tasks := []*model.Task{
