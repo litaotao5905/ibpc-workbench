@@ -1328,7 +1328,7 @@ async function refreshBitableData() {
   el.btnRefreshBitable.innerHTML = `${SPINNER}<span>正在同步...</span>`;
 
   try {
-    const { json } = await apiFetch('/api/tasks-sync?force=true', { method: 'POST', timeout: 60000 });
+    const { json } = await apiFetch('/api/tasks-sync?force=true', { method: 'POST', timeout: 180000 });
     if (json.code === 0) {
       if (json.data?.fields) {
         state.bitableFields = json.data.fields;

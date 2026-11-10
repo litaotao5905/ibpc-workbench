@@ -1,12 +1,14 @@
 package api
 
 import (
+	"context"
 	"crypto/rand"
 	"encoding/hex"
 	"encoding/json"
 	"errors"
 	"fmt"
 	"html"
+	"log"
 	"mime"
 	"net/http"
 	"net/url"
@@ -179,6 +181,20 @@ func (h *Handler) RegisterRoutes(mux *http.ServeMux) {
 	}
 }
 
+// syncWriteTimeout 「刷新多维表格」接口的写超时（其余接口沿用服务端 30 秒）
+const syncWriteTimeout = 3 * time.Minute
+
+type syncRequestedAtKey struct{}
+
+func withSyncRequestedAt(ctx context.Context, t time.Time) context.Context {
+	return context.WithValue(ctx, syncRequestedAtKey{}, t)
+}
+
+func syncRequestedAt(ctx context.Context) time.Time {
+	t, _ := ctx.Value(syncRequestedAtKey{}).(time.Time)
+	return t
+}
+
 const (
 	maxRequestBody  = 1 << 20 // 1MB
 	maxErrorMsgRune = 300
@@ -239,6 +255,12 @@ func (h *Handler) guard(next http.HandlerFunc, public bool) http.HandlerFunc {
 			return
 		}
 		r = r.WithContext(withUser(r.Context(), user))
+		if r.URL.Path == "/api/tasks-sync" {
+			// 刷新多维表格要排队等飞书令牌锁（后台同步可能正占着），再完整拉一遍，常超过服务端 30 秒写超时，
+			// 被断开后反代报 502。只对这个接口放宽写超时，并记下到达时间供排队期间去重。
+			_ = http.NewResponseController(w).SetWriteDeadline(time.Now().Add(syncWriteTimeout))
+			r = r.WithContext(withSyncRequestedAt(r.Context(), time.Now()))
+		}
 		// 只读本地数据不能排在飞书令牌锁后面。后台同步（开发清单、话题消息、新消息检查）会占着这把锁打飞书。
 		// 开发清单、字段、状态选项和登录身份都只读缓存；飞书刷新在后台进行，或由「刷新多维表格」显式触发。
 		if isLocalRead(r) {
@@ -509,7 +531,10 @@ func (h *Handler) handleSyncBitable(w http.ResponseWriter, r *http.Request) {
 
 	onlyMine := r.URL.Query().Get("only_mine") == "true"
 	forceRefresh := r.URL.Query().Get("force") != "false"
-	count, err := h.svc.SyncFromBitable(onlyMine, forceRefresh)
+	count, reused, err := h.svc.SyncFromBitableAfter(onlyMine, forceRefresh, syncRequestedAt(r.Context()))
+	if reused {
+		log.Printf("🔄 手动刷新多维表格：排队期间已有全量同步完成，直接返回最新结果（%d 项）", count)
+	}
 	if err != nil {
 		h.error(w, http.StatusInternalServerError, "同步多维表格失败: "+err.Error())
 		return

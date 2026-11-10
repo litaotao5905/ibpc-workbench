@@ -109,6 +109,8 @@ type WorkbenchService struct {
 	bitableRunning bool
 	bitableLastRun time.Time
 	bitableGen     uint64
+	// bitableLastFullOK 最近一次全量同步成功完成的时间（手动刷新排队期间若已有全量同步完成，直接复用）
+	bitableLastFullOK time.Time
 }
 
 func NewWorkbenchService(cfg *config.AppConfig, store *storage.Store) *WorkbenchService {
@@ -315,7 +317,27 @@ func (s *WorkbenchService) SyncFromBitable(onlyMine bool, forceRefresh bool) (in
 		}
 	}
 
+	if !onlyMine {
+		s.bitableMu.Lock()
+		s.bitableLastFullOK = time.Now()
+		s.bitableMu.Unlock()
+	}
 	return len(remoteTasks), nil
+}
+
+// SyncFromBitableAfter 手动刷新入口。requestedAt 为请求到达时间：排队等锁期间若已有全量同步成功完成
+// （例如页面打开触发的后台刷新），数据已是点击之后拉取的，直接返回本地结果，不再重复拉一遍飞书。
+func (s *WorkbenchService) SyncFromBitableAfter(onlyMine, forceRefresh bool, requestedAt time.Time) (int, bool, error) {
+	if !onlyMine && !requestedAt.IsZero() {
+		s.bitableMu.Lock()
+		fresh := s.bitableLastFullOK.After(requestedAt)
+		s.bitableMu.Unlock()
+		if fresh {
+			return len(s.store.GetTasks("", "")), true, nil
+		}
+	}
+	count, err := s.SyncFromBitable(onlyMine, forceRefresh)
+	return count, false, err
 }
 
 // GetBitableFields 获取多维表格的动态列结构元数据。
