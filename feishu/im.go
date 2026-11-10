@@ -34,6 +34,8 @@ const (
 	maxMessagePages = 10
 	// threadIncrementalPageSize 飞书「获取会话历史消息」单页上限。增量同步每次只拉一页。
 	threadIncrementalPageSize = 50
+	// threadIncrementalMaxPages 增量倒序回翻的页数上限（每页 50 条）
+	threadIncrementalMaxPages = 10
 )
 
 func NewIMService(client *Client, cfg *config.AppConfig) *IMService {
@@ -459,40 +461,49 @@ func isThreadReply(it rawFeishuMessage) bool {
 func (s *IMService) listMessages(q url.Values, maxPages int) ([]rawFeishuMessage, error) {
 	var all []rawFeishuMessage
 	pageToken := ""
-	// 默认返回的卡片 content 是「请升级至最新版本客户端」降级内容，必须显式要求完整卡片 JSON
-	q.Set(cardMsgContentTypeKey, cardMsgContentTypeVal)
 	for page := 0; page < maxPages; page++ {
-		if pageToken != "" {
-			q.Set("page_token", pageToken)
-		} else {
-			q.Del("page_token")
-		}
-		respBytes, err := s.client.DoUserRequest("GET", "/open-apis/im/v1/messages?"+q.Encode(), nil)
+		items, hasMore, next, err := s.fetchMessagePage(q, pageToken)
 		if err != nil {
 			return nil, err
 		}
-		var resp struct {
-			Code int    `json:"code"`
-			Msg  string `json:"msg"`
-			Data struct {
-				HasMore   bool               `json:"has_more"`
-				PageToken string             `json:"page_token"`
-				Items     []rawFeishuMessage `json:"items"`
-			} `json:"data"`
-		}
-		if err := json.Unmarshal(respBytes, &resp); err != nil {
-			return nil, fmt.Errorf("解析消息列表失败: %w", err)
-		}
-		if resp.Code != 0 {
-			return nil, fmt.Errorf("飞书消息列表接口错误 [code=%d]: %s", resp.Code, resp.Msg)
-		}
-		all = append(all, resp.Data.Items...)
-		if !resp.Data.HasMore || resp.Data.PageToken == "" {
+		all = append(all, items...)
+		if !hasMore || next == "" {
 			break
 		}
-		pageToken = resp.Data.PageToken
+		pageToken = next
 	}
 	return all, nil
+}
+
+// fetchMessagePage 请求「获取会话历史消息」的一页
+func (s *IMService) fetchMessagePage(q url.Values, pageToken string) ([]rawFeishuMessage, bool, string, error) {
+	// 默认返回的卡片 content 是「请升级至最新版本客户端」降级内容，必须显式要求完整卡片 JSON
+	q.Set(cardMsgContentTypeKey, cardMsgContentTypeVal)
+	if pageToken != "" {
+		q.Set("page_token", pageToken)
+	} else {
+		q.Del("page_token")
+	}
+	respBytes, err := s.client.DoUserRequest("GET", "/open-apis/im/v1/messages?"+q.Encode(), nil)
+	if err != nil {
+		return nil, false, "", err
+	}
+	var resp struct {
+		Code int    `json:"code"`
+		Msg  string `json:"msg"`
+		Data struct {
+			HasMore   bool               `json:"has_more"`
+			PageToken string             `json:"page_token"`
+			Items     []rawFeishuMessage `json:"items"`
+		} `json:"data"`
+	}
+	if err := json.Unmarshal(respBytes, &resp); err != nil {
+		return nil, false, "", fmt.Errorf("解析消息列表失败: %w", err)
+	}
+	if resp.Code != 0 {
+		return nil, false, "", fmt.Errorf("飞书消息列表接口错误 [code=%d]: %s", resp.Code, resp.Msg)
+	}
+	return resp.Data.Items, resp.Data.HasMore, resp.Data.PageToken, nil
 }
 
 // fetchRawMessage 拉取单条消息。消息不存在时返回 (nil, nil)。
@@ -575,8 +586,10 @@ func (s *IMService) FetchThreadMessages(threadID, rootMessageID string) ([]*mode
 	return messages, nil
 }
 
-// FetchThreadIncremental 增量拉取话题消息：自 since（含该秒）起按创建时间升序只请求一页，page_size 为 50。
-// 飞书该接口单页上限就是 50。本地已有消息时用这一页接上新消息即可，不再翻完整历史。
+// FetchThreadIncremental 增量拉取话题消息：取 since（含该秒）之后的新消息。
+// 飞书 thread 容器不支持 start_time（实测会被忽略，总是从话题最早的消息返回），升序只拉一页时
+// 超过 50 条的话题永远拿不到新消息。所以按创建时间倒序从最新一页往回翻，翻到早于 since 的消息即停
+// （最多 threadIncrementalMaxPages 页），再按升序返回。
 // since 为零值时返回错误，避免把「从最早开始」当成增量。
 // includeRoot 为 true 且本页没有根消息时，再请求一次根消息。
 func (s *IMService) FetchThreadIncremental(threadID, rootMessageID string, since time.Time, includeRoot bool) ([]*model.Message, error) {
@@ -594,15 +607,31 @@ func (s *IMService) FetchThreadIncremental(threadID, rootMessageID string, since
 		q := url.Values{}
 		q.Set("container_id_type", "thread")
 		q.Set("container_id", threadID)
-		q.Set("sort_type", "ByCreateTimeAsc")
+		q.Set("sort_type", "ByCreateTimeDesc")
 		q.Set("page_size", strconv.Itoa(threadIncrementalPageSize))
-		// start_time 单位是秒，与拉取群话题列表一致；含该秒，边界上的消息编辑能被合并更新
-		q.Set("start_time", strconv.FormatInt(since.Unix(), 10))
-		items, err := s.listMessages(q, 1)
-		if err != nil {
-			return nil, fmt.Errorf("增量拉取话题消息失败: %w", err)
+		sinceMs := since.Unix() * 1000 // 含该秒，边界上的消息编辑能被合并更新
+		var newest []rawFeishuMessage  // 倒序收集
+		pageToken := ""
+		for page := 0; page < threadIncrementalMaxPages; page++ {
+			items, hasMore, next, err := s.fetchMessagePage(q, pageToken)
+			if err != nil {
+				return nil, fmt.Errorf("增量拉取话题消息失败: %w", err)
+			}
+			reachedOld := false
+			for _, item := range items {
+				if ms, err := strconv.ParseInt(item.CreateTime, 10, 64); err == nil && ms < sinceMs {
+					reachedOld = true
+					break
+				}
+				newest = append(newest, item)
+			}
+			if reachedOld || !hasMore || next == "" {
+				break
+			}
+			pageToken = next
 		}
-		for _, item := range items {
+		for i := len(newest) - 1; i >= 0; i-- {
+			item := newest[i]
 			if item.MessageID == "" || seen[item.MessageID] {
 				continue
 			}

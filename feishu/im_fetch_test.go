@@ -3,6 +3,7 @@ package feishu
 import (
 	"net/http"
 	"net/http/httptest"
+	"strconv"
 	"strings"
 	"sync"
 	"sync/atomic"
@@ -116,62 +117,66 @@ func TestFetchThreadLatest_PageSizeOneDesc(t *testing.T) {
 	}
 }
 
-func TestFetchThreadIncremental_OnePageOfFifty(t *testing.T) {
+func TestFetchThreadIncremental_NewestFirstStopsAtSince(t *testing.T) {
 	var listCalls int32
-	var rootCalls int32
 	mux := http.NewServeMux()
 	mux.HandleFunc("/open-apis/im/v1/messages/om_root", func(w http.ResponseWriter, r *http.Request) {
-		atomic.AddInt32(&rootCalls, 1)
 		t.Errorf("根消息已在缓存中时不应再请求单条接口")
 	})
+	msg := func(id string, sec int64, text string) map[string]any {
+		return map[string]any{"message_id": id, "msg_type": "text", "create_time": strconv.FormatInt(sec*1000, 10),
+			"sender": map[string]any{"id": "ou_x", "sender_type": "user"}, "body": map[string]any{"content": `{"text":"` + text + `"}`}}
+	}
 	mux.HandleFunc("/open-apis/im/v1/messages", func(w http.ResponseWriter, r *http.Request) {
-		if r.URL.Query().Get("page_token") != "" {
-			atomic.AddInt32(&listCalls, 100)
-		}
-		atomic.AddInt32(&listCalls, 1)
+		n := atomic.AddInt32(&listCalls, 1)
 		q := r.URL.Query()
 		if q.Get("container_id_type") != "thread" || q.Get("container_id") != "omt_9" ||
-			q.Get("sort_type") != "ByCreateTimeAsc" || q.Get("page_size") != "50" ||
-			q.Get("start_time") != "1700000001" || q.Get("card_msg_content_type") != "user_card_content" {
+			q.Get("sort_type") != "ByCreateTimeDesc" || q.Get("page_size") != "50" ||
+			q.Get("card_msg_content_type") != "user_card_content" {
 			t.Errorf("unexpected query: %s", r.URL.RawQuery)
 		}
-		// has_more 仍只许打一页：增量不翻历史
-		writeJSON(w, 200, map[string]any{"code": 0, "data": map[string]any{
-			"has_more": true, "page_token": "p2",
-			"items": []any{
-				map[string]any{"message_id": "om_1", "msg_type": "text", "create_time": "1700000001000",
-					"sender": map[string]any{"id": "ou_x", "sender_type": "user"}, "body": map[string]any{"content": `{"text":"旧"}`}},
-				map[string]any{"message_id": "om_1", "msg_type": "text", "create_time": "1700000001000",
-					"sender": map[string]any{"id": "ou_x", "sender_type": "user"}, "body": map[string]any{"content": `{"text":"重复"}`}},
-				map[string]any{"message_id": "om_2", "msg_type": "text", "create_time": "1700000002000",
-					"sender": map[string]any{"id": "ou_x", "sender_type": "user"}, "body": map[string]any{"content": `{"text":"新"}`}},
-			},
-		}})
+		switch n {
+		case 1: // 最新一页：都晚于 since
+			if q.Get("page_token") != "" {
+				t.Errorf("第一页不应带 page_token")
+			}
+			writeJSON(w, 200, map[string]any{"code": 0, "data": map[string]any{"has_more": true, "page_token": "p2",
+				"items": []any{msg("om_5", 1700000009, "最新"), msg("om_4", 1700000008, "次新")}}})
+		case 2: // 第二页：越过 since 即停
+			if q.Get("page_token") != "p2" {
+				t.Errorf("第二页应带 page_token=p2, got %q", q.Get("page_token"))
+			}
+			writeJSON(w, 200, map[string]any{"code": 0, "data": map[string]any{"has_more": true, "page_token": "p3",
+				"items": []any{msg("om_3", 1700000001, "边界"), msg("om_2", 1700000000, "旧"), msg("om_1", 1699999999, "更旧")}}})
+		default:
+			t.Errorf("越过 since 后不应再翻页")
+			writeJSON(w, 200, map[string]any{"code": 0, "data": map[string]any{"has_more": false}})
+		}
 	})
 	srv := httptest.NewServer(mux)
 	defer srv.Close()
 
 	cfg := newTestConfig(srv.URL)
 	s := NewIMService(newUserAuthedClient(cfg), cfg)
-	since := time.Unix(1700000001, 0)
-	msgs, err := s.FetchThreadIncremental("omt_9", "om_1", since, true)
+	msgs, err := s.FetchThreadIncremental("omt_9", "om_1", time.Unix(1700000001, 500e6), false)
 	if err != nil {
 		t.Fatalf("FetchThreadIncremental: %v", err)
 	}
-	if atomic.LoadInt32(&listCalls) != 1 {
-		t.Fatalf("增量只应请求一页，listCalls=%d", listCalls)
+	if atomic.LoadInt32(&listCalls) != 2 {
+		t.Fatalf("应翻 2 页后停止，listCalls=%d", listCalls)
 	}
-	if atomic.LoadInt32(&rootCalls) != 0 {
-		t.Fatalf("根消息已在本页中，不应再拉单条，rootCalls=%d", rootCalls)
+	var ids []string
+	for _, m := range msgs {
+		ids = append(ids, m.ID)
 	}
-	if len(msgs) != 2 || msgs[0].ID != "om_1" || msgs[1].Content != "新" {
-		t.Fatalf("应去重为 2 条: %+v", msgs)
+	if strings.Join(ids, ",") != "om_3,om_4,om_5" {
+		t.Fatalf("应按升序返回 since 起的消息（含该秒）: %v", ids)
 	}
 
 	if _, err := s.FetchThreadIncremental("omt_9", "om_1", time.Time{}, false); err == nil {
 		t.Fatal("缺少起始时间时应返回错误")
 	}
-	if msgs, err := s.FetchThreadIncremental("", "", since, false); err != nil || msgs != nil {
+	if msgs, err := s.FetchThreadIncremental("", "", time.Unix(1700000001, 0), false); err != nil || msgs != nil {
 		t.Fatalf("空话题应直接返回: %v %v", msgs, err)
 	}
 }
