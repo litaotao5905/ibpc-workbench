@@ -842,3 +842,37 @@ func TestGetMessages_NotBlockedByFeishuLock(t *testing.T) {
 		t.Fatal("释放锁后发消息没有返回")
 	}
 }
+
+func TestConversationBindingAPI_MultiTaskIDs(t *testing.T) {
+	_, mux, cleanup := setupTestServer(t)
+	defer cleanup()
+
+	w := postJSON(mux, "/api/conversations/conv_001_1/binding", map[string][]string{"task_ids": {"task_002", "task_003", "task_004"}})
+	if w.Code != http.StatusOK {
+		t.Fatalf("多选绑定失败: %d %s", w.Code, w.Body.String())
+	}
+	var resp struct {
+		Data *model.Conversation `json:"data"`
+	}
+	if err := json.Unmarshal(w.Body.Bytes(), &resp); err != nil || resp.Data == nil {
+		t.Fatalf("解析失败: %v", err)
+	}
+	if len(resp.Data.TaskIDs) != 3 || resp.Data.TaskID != "task_002" || len(resp.Data.TaskCodes) != 3 {
+		t.Fatalf("响应绑定 = %+v", resp.Data)
+	}
+	for _, id := range []string{"task_002", "task_003", "task_004"} {
+		if !convListHas(t, mux, "/api/conversations?task_id="+id, "conv_001_1") {
+			t.Fatalf("%s 下应能看到该话题", id)
+		}
+	}
+	if w := postJSON(mux, "/api/conversations/conv_001_1/binding", map[string][]string{"task_ids": {"task_002", "task_missing"}}); w.Code != http.StatusBadRequest {
+		t.Fatalf("含不存在的开发项期望 400，实际 %d", w.Code)
+	}
+	w = postJSON(mux, "/api/conversations/conv_001_1/binding", map[string][]string{"task_ids": {}})
+	if w.Code != http.StatusOK {
+		t.Fatalf("清空失败: %d %s", w.Code, w.Body.String())
+	}
+	if !convListHas(t, mux, "/api/conversations?task_id=general", "conv_001_1") {
+		t.Fatal("清空后应归入通用会话")
+	}
+}
