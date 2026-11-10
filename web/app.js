@@ -633,16 +633,16 @@ function installDelegatedHandlers() {
       handleCopyClick(copyBtn);
       return;
     }
-    const treeToggle = e.target.closest('[data-tree-toggle]');
-    if (treeToggle) {
+    const groupToggle = e.target.closest('[data-group-toggle]');
+    if (groupToggle) {
       e.preventDefault();
-      toggleTreeNode(treeToggle.dataset.treeToggle);
+      toggleGroup(groupToggle.dataset.groupToggle);
       return;
     }
     const treeAll = e.target.closest('[data-tree-all]');
     if (treeAll && !treeAll.disabled) {
       e.preventDefault();
-      toggleTreeAll(treeAll.dataset.treeAll);
+      toggleGroupAll(treeAll.dataset.treeAll);
       return;
     }
     const taskEl = e.target.closest('[data-open-task]');
@@ -1014,6 +1014,10 @@ function bindEvents() {
     state.filterStatus = e.target.value;
     renderTasksTable();
     persistUIState();
+  });
+
+  document.getElementById('taskGroupBySelect')?.addEventListener('change', (e) => {
+    setGroupBy(e.target.value);
   });
 
   // 刷新多维表格
@@ -1395,19 +1399,104 @@ function taskMatchesFilters(t) {
     return true;
 }
 
-// ---------- 开发清单父子树（多维表格「父记录」自关联字段） ----------
-// 展开/收起状态按浏览器保存（记 record_id）；默认全部展开。有搜索或状态筛选时忽略收起，保证命中项可见。
-const TREE_COLLAPSE_KEY = 'ibpc.devlist.collapsed';
-function loadTreeCollapsed() {
+// ---------- 开发清单分组（按所选字段分组，组内按多维表格「排序」） ----------
+// 分组字段与收起状态按浏览器保存；默认按「功能菜单」分组。有搜索或状态筛选时忽略收起，保证命中项可见。
+const GROUP_BY_KEY = 'ibpc.devlist.groupBy';
+const GROUP_COLLAPSE_KEY = 'ibpc.devlist.groupCollapsed';
+const GROUP_BY_DEFAULT = '功能菜单';
+const GROUP_NONE = '';
+const GROUP_EMPTY_LABEL = '（空）';
+// 适合分组的字段类型（文本、单选、多选、人员、公式、查找引用、复选框等）；日期、数字、附件等不适合
+const GROUPABLE_UI_TYPES = new Set(['Text', 'SingleSelect', 'MultiSelect', 'User', 'CreatedUser', 'ModifiedUser',
+  'Formula', 'Lookup', 'Checkbox', 'SingleLink', 'DuplexLink', 'GroupChat', 'Email', 'Phone', 'Barcode']);
+const GROUPABLE_TYPES = new Set([1, 3, 4, 7, 11, 13, 18, 19, 20, 21, 22, 23, 1001, 1002]);
+
+function loadGroupBy() {
   try {
-    const arr = JSON.parse(localStorage.getItem(TREE_COLLAPSE_KEY) || '[]');
-    return new Set(Array.isArray(arr) ? arr.filter(x => typeof x === 'string') : []);
-  } catch (e) { return new Set(); }
+    const v = localStorage.getItem(GROUP_BY_KEY);
+    return v === null ? GROUP_BY_DEFAULT : v;
+  } catch (e) { return GROUP_BY_DEFAULT; }
 }
-function saveTreeCollapsed() {
-  try { localStorage.setItem(TREE_COLLAPSE_KEY, JSON.stringify([...state.treeCollapsed])); } catch (e) { /* 忽略 */ }
+function saveGroupBy(v) {
+  try { localStorage.setItem(GROUP_BY_KEY, v); } catch (e) { /* 忽略 */ }
 }
-function treeKey(t) { return t.bitable_record_id || t.id; }
+function loadGroupCollapsed() {
+  try {
+    const obj = JSON.parse(localStorage.getItem(GROUP_COLLAPSE_KEY) || '{}');
+    return (obj && typeof obj === 'object' && !Array.isArray(obj)) ? obj : {};
+  } catch (e) { return {}; }
+}
+function saveGroupCollapsed() {
+  try { localStorage.setItem(GROUP_COLLAPSE_KEY, JSON.stringify(state.groupCollapsed || {})); } catch (e) { /* 忽略 */ }
+}
+function currentGroupBy() {
+  if (typeof state.groupBy !== 'string') state.groupBy = loadGroupBy();
+  return state.groupBy;
+}
+function collapsedSetFor(field) {
+  if (!state.groupCollapsed) state.groupCollapsed = loadGroupCollapsed();
+  return new Set(Array.isArray(state.groupCollapsed[field]) ? state.groupCollapsed[field] : []);
+}
+function setCollapsedFor(field, set) {
+  if (!state.groupCollapsed) state.groupCollapsed = loadGroupCollapsed();
+  state.groupCollapsed[field] = [...set];
+  saveGroupCollapsed();
+}
+
+// 可选的分组字段：多维表格里适合分组的字段（主字段「序号」、开发项描述、备注这类每行各不相同的除外）
+function groupableFields() {
+  const out = [];
+  const fm = state.config?.bitable?.field_mapping || {};
+  const seen = new Set([fm.title || FIELD_MAPPING_DEFAULTS.title, fm.description || FIELD_MAPPING_DEFAULTS.description, '测试用例文档']);
+  (state.bitableFields || []).forEach(f => {
+    const name = f && f.field_name;
+    if (!name || seen.has(name) || f.is_primary) return;
+    const ok = f.ui_type ? GROUPABLE_UI_TYPES.has(f.ui_type) : GROUPABLE_TYPES.has(Number(f.type));
+    if (!ok) return;
+    seen.add(name);
+    out.push(f);
+  });
+  return out;
+}
+
+function renderGroupBySelect() {
+  const sel = document.getElementById('taskGroupBySelect');
+  if (!sel) return;
+  const cur = currentGroupBy();
+  const fields = groupableFields();
+  const names = fields.map(f => f.field_name);
+  // 选中的字段暂未加载到（字段定义还没同步回来）也保留在下拉里，避免被悄悄改掉
+  if (cur && !names.includes(cur)) names.unshift(cur);
+  const html = `<option value="">不分组</option>` + names.map(n =>
+    `<option value="${escapeHTML(n)}">按「${escapeHTML(n)}」分组</option>`).join('');
+  if (sel.dataset.sig !== html) {
+    sel.innerHTML = html;
+    sel.dataset.sig = html;
+  }
+  sel.value = cur;
+}
+
+function setGroupBy(field) {
+  state.groupBy = field || GROUP_NONE;
+  saveGroupBy(state.groupBy);
+  renderTasksTable();
+}
+
+function taskStartTime(t) { return t.start_date || formatFieldValue(t.fields?.['开发开始时间'] || t.fields?.['开始时间'] || t.fields?.['开始日期'] || t.fields?.['FS开始时间']); }
+
+// 任务在分组字段上的显示值；多值（多选、多人）按多维表格的习惯合成一组，如「张三, 李四」
+function groupValueOf(t, field) {
+  if (!field) return '';
+  let raw = t.fields ? t.fields[field] : undefined;
+  if (raw === undefined) {
+    const fm = state.config?.bitable?.field_mapping || {};
+    if (field === (fm.status || FIELD_MAPPING_DEFAULTS.status)) return taskStatusText(t) || '';
+  }
+  if (typeof raw === 'boolean') return raw ? '已勾选' : '未勾选';
+  const v = formatFieldValue(raw);
+  return (v && v !== '-') ? String(v).trim() : '';
+}
+
 function taskSeqNum(t) {
   const m = String(t.code || '').match(/(\d+)\s*$/);
   return m ? Number(m[1]) : Number.MAX_SAFE_INTEGER;
@@ -1421,90 +1510,53 @@ function compareTaskSeq(a, b) {
   if (d !== 0) return d;
   return String(a.id).localeCompare(String(b.id));
 }
-function treeFilterActive() {
+function listFilterActive() {
   return !!state.searchQuery || state.filterStatus !== 'all';
 }
 
-// 生成要渲染的行：[{task, depth, hasChildren, childCount, expanded, context, orphan}]
-// - 命中筛选的行正常显示；其祖先作为上下文（置灰）一起显示
-// - 父项命中时，其全部子孙一起显示（不置灰）
-// - 父记录不在清单里的子项按一级显示并标注
-function buildTaskTree() {
-  if (!(state.treeCollapsed instanceof Set)) state.treeCollapsed = loadTreeCollapsed();
-  const all = state.tasks || [];
-  const byKey = new Map();
-  all.forEach(t => byKey.set(treeKey(t), t));
-  const children = new Map();
-  const roots = [];
-  const orphan = new Set();
-  all.forEach(t => {
-    const pid = t.parent_record_id || '';
-    if (pid && byKey.has(pid) && pid !== treeKey(t)) {
-      if (!children.has(pid)) children.set(pid, []);
-      children.get(pid).push(t);
-    } else {
-      if (pid && !byKey.has(pid)) orphan.add(treeKey(t));
-      roots.push(t);
-    }
+// 生成分组：[{key, label, tasks(命中筛选、按排序), total(该组全部任务数), collapsed}]
+// 组的先后：单选字段按多维表格选项顺序；其余按组内最靠前的「排序」；空值组放最后
+function buildTaskGroups() {
+  const field = currentGroupBy();
+  const all = (state.tasks || []).slice().sort(compareTaskSeq);
+  const matched = all.filter(taskMatchesFilters);
+  if (!field) {
+    return { field, matchedCount: matched.length, groups: [{ key: '', label: '', tasks: matched, total: all.length, collapsed: false }] };
+  }
+  const groups = new Map();
+  all.forEach((t, idx) => {
+    const key = groupValueOf(t, field);
+    if (!groups.has(key)) groups.set(key, { key, label: key || GROUP_EMPTY_LABEL, tasks: [], total: 0, first: idx });
+    groups.get(key).total++;
   });
-  roots.sort(compareTaskSeq);
-  children.forEach(list => list.sort(compareTaskSeq));
-
-  const matched = new Set();
-  all.forEach(t => { if (taskMatchesFilters(t)) matched.add(treeKey(t)); });
-
-  // include：自己命中 / 有子孙命中（上下文）/ 有祖先命中
-  const include = new Map(); // key -> 'match' | 'context' | 'descendant'
-  const seen = new Set();
-  function visit(t, ancestorMatched) {
-    const k = treeKey(t);
-    if (seen.has(k)) return false; // 防御父记录成环
-    seen.add(k);
-    const selfMatch = matched.has(k);
-    let anyDesc = false;
-    (children.get(k) || []).forEach(c => { if (visit(c, ancestorMatched || selfMatch)) anyDesc = true; });
-    if (selfMatch) include.set(k, 'match');
-    else if (ancestorMatched) include.set(k, 'descendant');
-    else if (anyDesc) include.set(k, 'context');
-    return selfMatch || anyDesc;
-  }
-  roots.forEach(r => visit(r, false));
-
-  const ignoreCollapse = treeFilterActive();
-  const rows = [];
-  let parentCount = 0;
-  let contextCount = 0;
-  const emitted = new Set();
-  function emit(t, depth) {
-    const k = treeKey(t);
-    if (!include.has(k) || emitted.has(k)) return;
-    emitted.add(k);
-    const kids = (children.get(k) || []).filter(c => include.has(treeKey(c)));
-    const totalKids = (children.get(k) || []).length;
-    const expanded = ignoreCollapse || !state.treeCollapsed.has(k);
-    if (include.get(k) === 'context') contextCount++;
-    else if (totalKids > 0) parentCount++;
-    rows.push({ task: t, depth, hasChildren: totalKids > 0, childCount: totalKids, expanded,
-      groupKey: (t.parent_record_id && byKey.has(t.parent_record_id) && t.parent_record_id !== k) ? t.parent_record_id : '',
-      context: include.get(k) === 'context', orphan: orphan.has(k) });
-    if (expanded) kids.forEach(c => emit(c, depth + 1));
-  }
-  roots.forEach(r => emit(r, 0));
-  return { rows, matchedCount: matched.size, parentCount, contextCount, children, byKey, roots };
+  matched.forEach(t => groups.get(groupValueOf(t, field)).tasks.push(t));
+  const meta = (state.bitableFields || []).find(f => f.field_name === field);
+  const optIndex = new Map((meta?.options || []).map((o, i) => [o, i]));
+  const collapsed = collapsedSetFor(field);
+  const ignoreCollapse = listFilterActive();
+  const list = [...groups.values()]
+    .filter(g => g.tasks.length > 0)
+    .sort((a, b) => {
+      if (!a.key !== !b.key) return a.key ? -1 : 1;
+      const oa = optIndex.has(a.key) ? optIndex.get(a.key) : Infinity;
+      const ob = optIndex.has(b.key) ? optIndex.get(b.key) : Infinity;
+      if (oa !== ob) return oa - ob;
+      return a.first - b.first;
+    });
+  list.forEach(g => { g.collapsed = !ignoreCollapse && collapsed.has(g.key); });
+  return { field, matchedCount: matched.length, groups: list };
 }
 
 // ---------- 拖动调整顺序（全员共用一份，仅管理员；回写多维表格「排序」） ----------
-// 只在显示完整清单时可拖：搜索、状态筛选、「和我相关」时同组可能不完整，不允许
+// 只在同一分组内拖；服务端只在这组任务现有的排序值之间互换，搜索/筛选时拖动也不会打乱未显示的行
 function canReorderTasks() {
   if (state.sessionUser?.role !== 'admin') return false;
-  if (treeFilterActive() || state.filterScope === 'mine') return false;
   return !window.matchMedia('(max-width: 820px)').matches;
 }
 
-function siblingTasks(groupKey) {
-  const tree = state.lastTree;
-  if (!tree) return [];
-  return groupKey ? (tree.children.get(groupKey) || []) : tree.roots;
+function groupVisibleTasks(groupKey) {
+  const g = (state.lastGroups?.groups || []).find(x => x.key === groupKey);
+  return g ? g.tasks : [];
 }
 
 function clearDropMarks() {
@@ -1530,7 +1582,7 @@ function initTaskReorder() {
     const tr = e.target.closest?.('tr.task-row');
     if (!d || !tr) return;
     document.querySelectorAll('.task-row.drop-before, .task-row.drop-after').forEach(r => r.classList.remove('drop-before', 'drop-after'));
-    if ((tr.dataset.groupKey || '') !== d.group || tr.dataset.taskId === d.id) return; // 只能在同一层级内调整
+    if ((tr.dataset.groupKey || '') !== d.group || tr.dataset.taskId === d.id) return; // 只能在同一分组内调整
     e.preventDefault();
     e.dataTransfer.dropEffect = 'move';
     const rect = tr.getBoundingClientRect();
@@ -1544,29 +1596,34 @@ function initTaskReorder() {
     const before = tr.classList.contains('drop-before');
     clearDropMarks();
     state.dragTask = null;
-    const ids = siblingTasks(d.group).map(t => t.id).filter(id => id !== d.id);
+    const ids = groupVisibleTasks(d.group).map(t => t.id).filter(id => id !== d.id);
     let at = ids.indexOf(tr.dataset.taskId);
     if (at < 0) return;
     if (!before) at += 1;
     ids.splice(at, 0, d.id);
-    await saveTaskOrder(d.group, ids);
+    await saveTaskOrder(ids);
   });
   body.addEventListener('dragend', () => { clearDropMarks(); state.dragTask = null; });
 }
 
-async function saveTaskOrder(groupKey, ids) {
-  // 先在页面上生效，失败再按服务端数据恢复
+async function saveTaskOrder(ids) {
+  // 先在页面上生效（这组任务现有排序值按新顺序重新分配），失败再按服务端数据恢复
   const prev = new Map(state.tasks.map(t => [t.id, t.sort_order]));
-  ids.forEach((id, i) => { const t = state.tasks.find(x => x.id === id); if (t) t.sort_order = (i + 1) * 10; });
-  renderTasksTable();
+  const byId = new Map(state.tasks.map(t => [t.id, t]));
+  const slots = ids.map(id => Number(byId.get(id)?.sort_order) || 0).sort((a, b) => a - b);
+  if (slots.every((v, i) => v > 0 && (i === 0 || v > slots[i - 1]))) {
+    ids.forEach((id, i) => { const t = byId.get(id); if (t) t.sort_order = slots[i]; });
+    renderTasksTable();
+  }
   try {
     const { json } = await apiFetch('/api/tasks-reorder', {
       method: 'POST',
       timeout: 30000,
-      body: JSON.stringify({ parent_record_id: groupKey, task_ids: ids }),
+      body: JSON.stringify({ task_ids: ids }),
     });
     if (json.code === 0) {
       showToast('顺序已调整，并已同步到多维表格', 'success');
+      loadTasks();
       return;
     }
     showToast('调整顺序失败: ' + (json.msg || '未知错误'), 'error');
@@ -1578,47 +1635,47 @@ async function saveTaskOrder(groupKey, ids) {
   loadTasks();
 }
 
-function syncTreeToggleAllButton(tree) {
+function syncGroupToggleAllButton(result) {
   const btn = document.getElementById('treeToggleAllBtn');
   if (!btn) return;
-  const parents = [...(tree.children?.keys() || [])];
-  btn.hidden = parents.length === 0 || tree.rows.length === 0;
-  const anyCollapsed = parents.some(k => state.treeCollapsed.has(k));
+  btn.hidden = !result.field || result.groups.length === 0;
+  const anyCollapsed = result.groups.some(g => g.collapsed);
   btn.textContent = anyCollapsed ? '全部展开' : '全部收起';
   btn.dataset.treeAll = anyCollapsed ? 'expand' : 'collapse';
-  btn.disabled = treeFilterActive();
-  btn.title = treeFilterActive() ? '搜索或筛选时自动展开全部' : '';
+  btn.disabled = listFilterActive();
+  btn.title = listFilterActive() ? '搜索或筛选时自动展开全部' : '';
 }
 
-function toggleTreeNode(key) {
-  if (!(state.treeCollapsed instanceof Set)) state.treeCollapsed = loadTreeCollapsed();
-  if (state.treeCollapsed.has(key)) state.treeCollapsed.delete(key); else state.treeCollapsed.add(key);
-  saveTreeCollapsed();
+function toggleGroup(key) {
+  const field = currentGroupBy();
+  const set = collapsedSetFor(field);
+  if (set.has(key)) set.delete(key); else set.add(key);
+  setCollapsedFor(field, set);
   renderTasksTable();
 }
 
-function toggleTreeAll(mode) {
-  if (!(state.treeCollapsed instanceof Set)) state.treeCollapsed = loadTreeCollapsed();
-  if (mode === 'collapse') {
-    (state.tasks || []).forEach(t => { if (t.parent_record_id) state.treeCollapsed.add(t.parent_record_id); });
-  } else {
-    state.treeCollapsed.clear();
-  }
-  saveTreeCollapsed();
+function toggleGroupAll(mode) {
+  const field = currentGroupBy();
+  if (!field) return;
+  const set = new Set();
+  if (mode === 'collapse') (state.lastGroups?.groups || []).forEach(g => set.add(g.key));
+  setCollapsedFor(field, set);
   renderTasksTable();
 }
 
 function renderTasksTable() {
-  // 1. 筛选过滤 + 父子树
-  const tree = buildTaskTree();
+  // 1. 筛选过滤 + 按所选字段分组
+  renderGroupBySelect();
+  const result = buildTaskGroups();
+  state.lastGroups = result;
+  const reorderable = canReorderTasks();
 
-  el.tableCountText.textContent = `显示 ${tree.matchedCount} / ${state.tasks.length} 项`
-    + (tree.parentCount ? ` · 其中父项 ${tree.parentCount}` : '')
-    + (tree.contextCount ? ` · 另列 ${tree.contextCount} 个父项作参照` : '')
-    + (state.sessionUser?.role === 'admin'
-      ? (canReorderTasks() ? ' · 拖动左侧 ⋮⋮ 可调整顺序' : ' · 切到「全部任务」且不搜索、不筛选时可拖动调整顺序')
+  el.tableCountText.textContent = `显示 ${result.matchedCount} / ${state.tasks.length} 项`
+    + (result.field ? ` · ${result.groups.length} 组` : '')
+    + (state.sessionUser?.role === 'admin' && reorderable
+      ? (result.field ? ' · 拖动左侧 ⋮⋮ 可在组内调整顺序' : ' · 拖动左侧 ⋮⋮ 可调整顺序')
       : '');
-  syncTreeToggleAllButton(tree);
+  syncGroupToggleAllButton(result);
   if (state.tasksSyncing) {
     el.lastSyncTimeText.textContent = '正在后台同步飞书…';
   } else if (state.lastSyncTime) {
@@ -1641,7 +1698,7 @@ function renderTasksTable() {
   el.tasksTableHead.innerHTML = headHTML;
 
   // 3. 渲染数据行
-  if (tree.rows.length === 0) {
+  if (result.matchedCount === 0) {
     // 提示与过滤用同一个姓名（见上）；全局配置里的 current_user 是租户级的，不能代表当前登录人
     const who = getFilterName();
     const hint = state.filterScope === 'mine' ? `当前以“${who || '本人'}”过滤，可切换至「全部任务」查看所有开发项` : '';
@@ -1649,17 +1706,16 @@ function renderTasksTable() {
     return;
   }
 
-  state.lastTree = tree;
-  const reorderable = canReorderTasks();
   if (el.tasksTableBody) el.tasksTableBody.classList.toggle('is-reorderable', reorderable);
-  const rowsHTML = tree.rows.map(row => {
-    const task = row.task;
+  const groupedByModule = !!result.field && result.field === (state.config?.bitable?.field_mapping?.module || FIELD_MAPPING_DEFAULTS.module);
+  const renderRow = (task, groupKey) => {
     // 1. 编号
     const code = task.code || '-';
 
     // 2. 描述
     const title = task.title || '未命名开发项';
-    const moduleTag = task.module && task.module !== '默认模块' 
+    // 已按「功能菜单」分组时，组标题就是模块，行内不再重复显示模块标签
+    const moduleTag = task.module && task.module !== '默认模块' && !groupedByModule 
       ? `<span class="badge-phase" title="${escapeHTML(task.module)}">${escapeHTML(task.module)}</span>` 
       : '';
     // 列表「描述」列只展示主标题一行（对齐飞书多维表主字段）；备注/说明进 tooltip，避免灰字叠在标题/模块徽标下造成错位
@@ -1703,13 +1759,10 @@ function renderTasksTable() {
       : '<span class="unassigned-text">未分配</span>';
 
     return `
-      <tr class="task-row${row.depth > 0 ? ' is-child' : ''}${row.context ? ' is-context' : ''}${row.hasChildren ? ' is-parent' : ''}" data-depth="${row.depth}" data-task-id="${escapeHTML(task.id)}" data-group-key="${escapeHTML(row.groupKey)}">
+      <tr class="task-row" data-task-id="${escapeHTML(task.id)}" data-group-key="${escapeHTML(groupKey)}">
         <td class="td-code" data-label="编号">
-          <div class="tree-cell" style="--tree-depth:${row.depth}">
-            ${reorderable ? `<span class="drag-handle" draggable="true" data-drag-task="${escapeHTML(task.id)}" title="拖动调整顺序（同一层级内），会同步到多维表格">⋮⋮</span>` : ''}
-            ${row.hasChildren
-              ? `<button type="button" class="tree-toggle${row.expanded ? ' expanded' : ''}" data-tree-toggle="${escapeHTML(treeKey(task))}" aria-expanded="${row.expanded}" title="${row.expanded ? '收起子项' : '展开子项'}">${row.expanded ? '▾' : '▸'}</button>`
-              : '<span class="tree-toggle-spacer"></span>'}
+          <div class="tree-cell">
+            ${reorderable ? `<span class="drag-handle" draggable="true" data-drag-task="${escapeHTML(task.id)}" title="拖动调整顺序（同一分组内），会同步到多维表格">⋮⋮</span>` : ''}
             <span class="cell-code" data-open-task="${escapeHTML(task.id)}" title="进入【${escapeHTML(code)}】协同会话">
               <span class="code-pill">${escapeHTML(code)}</span>
             </span>
@@ -1718,9 +1771,6 @@ function renderTasksTable() {
         <td class="td-desc cell-title-wrap" data-label="描述">
           <div class="cell-title" data-open-task="${escapeHTML(task.id)}" title="${descTip}">
             <span class="title-text">${escapeHTML(title)}</span>
-            ${row.context ? '<span class="badge-context" title="该父项本身不符合筛选条件，仅作参照显示">参照</span>' : ''}
-            ${row.hasChildren ? `<span class="badge-children" title="共 ${row.childCount} 个子项">子项 ${row.childCount}</span>` : ''}
-            ${row.orphan ? '<span class="badge-orphan" title="父记录已不在开发清单中">父项不在清单</span>' : ''}
             ${moduleTag}
           </div>
         </td>
@@ -1751,6 +1801,22 @@ function renderTasksTable() {
         </td>
       </tr>
     `;
+  };
+
+  const rowsHTML = result.groups.map(g => {
+    if (!result.field) return g.tasks.map(t => renderRow(t, '')).join('');
+    const countText = g.tasks.length === g.total ? `${g.total}` : `${g.tasks.length} / ${g.total}`;
+    const header = `
+      <tr class="group-row${g.collapsed ? ' is-collapsed' : ''}">
+        <td colspan="8">
+          <button type="button" class="group-toggle" data-group-toggle="${escapeHTML(g.key)}" aria-expanded="${!g.collapsed}" title="${g.collapsed ? '展开' : '收起'}">
+            <span class="group-caret">${g.collapsed ? '▸' : '▾'}</span>
+            <span class="group-label${g.key ? '' : ' is-empty'}">${escapeHTML(g.label)}</span>
+            <span class="group-count">${escapeHTML(countText)}</span>
+          </button>
+        </td>
+      </tr>`;
+    return header + (g.collapsed ? '' : g.tasks.map(t => renderRow(t, g.key)).join(''));
   }).join('');
 
   el.tasksTableBody.innerHTML = rowsHTML;
