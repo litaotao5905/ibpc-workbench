@@ -481,7 +481,13 @@ function normalizeMarkdownSource(src) {
 function wrapMarkdownTables(html) {
   return String(html ?? '').replace(/<table\b[\s\S]*?<\/table>/gi, (m) => {
     if (/class=["'][^"']*md-table-wrap/.test(m)) return m;
-    return `<div class="md-table-wrap">${m}</div>`;
+    // 表格按气泡宽度自动换行；短单元格（≤8 字）不换行，避免被长列挤成一字一行
+    const t = m.replace(/<(td|th)(\s[^>]*)?>([\s\S]*?)<\/\1>/gi, (cell, tag, attrs = '', inner) => {
+      const plain = inner.replace(/<[^>]*>/g, '').replace(/&[a-z#0-9]+;/gi, 'x').trim();
+      if (Array.from(plain).length > 8 || /class=/.test(attrs)) return cell;
+      return `<${tag}${attrs} class="md-nowrap">${inner}</${tag}>`;
+    });
+    return `<div class="md-table-wrap">${t}</div>`;
   });
 }
 

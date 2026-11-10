@@ -1060,9 +1060,10 @@ input[type="checkbox"] { width: 14px; height: 14px; margin: 0; accent-color: var
   padding: 7px 12px;
   text-align: left;
   vertical-align: top;
-  word-break: break-word;
-  overflow-wrap: anywhere;
+  word-break: normal;
+  overflow-wrap: break-word;
 }
+.msg-bubble .md-nowrap { white-space: nowrap; } /* 短单元格不换行（渲染时按字数标记） */
 .msg-bubble th {
   background: var(--bg-subtle);
   font-weight: 600;
