@@ -628,6 +628,18 @@ function installDelegatedHandlers() {
       handleCopyClick(copyBtn);
       return;
     }
+    const treeToggle = e.target.closest('[data-tree-toggle]');
+    if (treeToggle) {
+      e.preventDefault();
+      toggleTreeNode(treeToggle.dataset.treeToggle);
+      return;
+    }
+    const treeAll = e.target.closest('[data-tree-all]');
+    if (treeAll && !treeAll.disabled) {
+      e.preventDefault();
+      toggleTreeAll(treeAll.dataset.treeAll);
+      return;
+    }
     const taskEl = e.target.closest('[data-open-task]');
     if (taskEl) {
       openTaskConversations(taskEl.dataset.openTask);
@@ -1330,9 +1342,7 @@ async function refreshBitableData() {
 }
 
 // 渲染多维表格任务数据列表 (动态表头与单元格)
-function renderTasksTable() {
-  // 1. 筛选过滤
-  const filtered = state.tasks.filter(t => {
+function taskMatchesFilters(t) {
     if (state.filterScope === 'mine') {
       const myName = getFilterName().toLowerCase();
       const myId = (state.sessionUser?.open_id || '').toLowerCase();
@@ -1371,9 +1381,139 @@ function renderTasksTable() {
     }
 
     return true;
-  });
+}
 
-  el.tableCountText.textContent = `显示 ${filtered.length} / ${state.tasks.length} 项`;
+// ---------- 开发清单父子树（多维表格「父记录」自关联字段） ----------
+// 展开/收起状态按浏览器保存（记 record_id）；默认全部展开。有搜索或状态筛选时忽略收起，保证命中项可见。
+const TREE_COLLAPSE_KEY = 'ibpc.devlist.collapsed';
+function loadTreeCollapsed() {
+  try {
+    const arr = JSON.parse(localStorage.getItem(TREE_COLLAPSE_KEY) || '[]');
+    return new Set(Array.isArray(arr) ? arr.filter(x => typeof x === 'string') : []);
+  } catch (e) { return new Set(); }
+}
+function saveTreeCollapsed() {
+  try { localStorage.setItem(TREE_COLLAPSE_KEY, JSON.stringify([...state.treeCollapsed])); } catch (e) { /* 忽略 */ }
+}
+function treeKey(t) { return t.bitable_record_id || t.id; }
+function taskSeqNum(t) {
+  const m = String(t.code || '').match(/(\d+)\s*$/);
+  return m ? Number(m[1]) : Number.MAX_SAFE_INTEGER;
+}
+function compareTaskSeq(a, b) {
+  const d = taskSeqNum(a) - taskSeqNum(b);
+  if (d !== 0) return d;
+  return String(a.id).localeCompare(String(b.id));
+}
+function treeFilterActive() {
+  return !!state.searchQuery || state.filterStatus !== 'all';
+}
+
+// 生成要渲染的行：[{task, depth, hasChildren, childCount, expanded, context, orphan}]
+// - 命中筛选的行正常显示；其祖先作为上下文（置灰）一起显示
+// - 父项命中时，其全部子孙一起显示（不置灰）
+// - 父记录不在清单里的子项按一级显示并标注
+function buildTaskTree() {
+  if (!(state.treeCollapsed instanceof Set)) state.treeCollapsed = loadTreeCollapsed();
+  const all = state.tasks || [];
+  const byKey = new Map();
+  all.forEach(t => byKey.set(treeKey(t), t));
+  const children = new Map();
+  const roots = [];
+  const orphan = new Set();
+  all.forEach(t => {
+    const pid = t.parent_record_id || '';
+    if (pid && byKey.has(pid) && pid !== treeKey(t)) {
+      if (!children.has(pid)) children.set(pid, []);
+      children.get(pid).push(t);
+    } else {
+      if (pid && !byKey.has(pid)) orphan.add(treeKey(t));
+      roots.push(t);
+    }
+  });
+  roots.sort(compareTaskSeq);
+  children.forEach(list => list.sort(compareTaskSeq));
+
+  const matched = new Set();
+  all.forEach(t => { if (taskMatchesFilters(t)) matched.add(treeKey(t)); });
+
+  // include：自己命中 / 有子孙命中（上下文）/ 有祖先命中
+  const include = new Map(); // key -> 'match' | 'context' | 'descendant'
+  const seen = new Set();
+  function visit(t, ancestorMatched) {
+    const k = treeKey(t);
+    if (seen.has(k)) return false; // 防御父记录成环
+    seen.add(k);
+    const selfMatch = matched.has(k);
+    let anyDesc = false;
+    (children.get(k) || []).forEach(c => { if (visit(c, ancestorMatched || selfMatch)) anyDesc = true; });
+    if (selfMatch) include.set(k, 'match');
+    else if (ancestorMatched) include.set(k, 'descendant');
+    else if (anyDesc) include.set(k, 'context');
+    return selfMatch || anyDesc;
+  }
+  roots.forEach(r => visit(r, false));
+
+  const ignoreCollapse = treeFilterActive();
+  const rows = [];
+  let parentCount = 0;
+  let contextCount = 0;
+  const emitted = new Set();
+  function emit(t, depth) {
+    const k = treeKey(t);
+    if (!include.has(k) || emitted.has(k)) return;
+    emitted.add(k);
+    const kids = (children.get(k) || []).filter(c => include.has(treeKey(c)));
+    const totalKids = (children.get(k) || []).length;
+    const expanded = ignoreCollapse || !state.treeCollapsed.has(k);
+    if (include.get(k) === 'context') contextCount++;
+    else if (totalKids > 0) parentCount++;
+    rows.push({ task: t, depth, hasChildren: totalKids > 0, childCount: totalKids, expanded,
+      context: include.get(k) === 'context', orphan: orphan.has(k) });
+    if (expanded) kids.forEach(c => emit(c, depth + 1));
+  }
+  roots.forEach(r => emit(r, 0));
+  return { rows, matchedCount: matched.size, parentCount, contextCount, children, byKey };
+}
+
+function syncTreeToggleAllButton(tree) {
+  const btn = document.getElementById('treeToggleAllBtn');
+  if (!btn) return;
+  const parents = [...(tree.children?.keys() || [])];
+  btn.hidden = parents.length === 0 || tree.rows.length === 0;
+  const anyCollapsed = parents.some(k => state.treeCollapsed.has(k));
+  btn.textContent = anyCollapsed ? '全部展开' : '全部收起';
+  btn.dataset.treeAll = anyCollapsed ? 'expand' : 'collapse';
+  btn.disabled = treeFilterActive();
+  btn.title = treeFilterActive() ? '搜索或筛选时自动展开全部' : '';
+}
+
+function toggleTreeNode(key) {
+  if (!(state.treeCollapsed instanceof Set)) state.treeCollapsed = loadTreeCollapsed();
+  if (state.treeCollapsed.has(key)) state.treeCollapsed.delete(key); else state.treeCollapsed.add(key);
+  saveTreeCollapsed();
+  renderTasksTable();
+}
+
+function toggleTreeAll(mode) {
+  if (!(state.treeCollapsed instanceof Set)) state.treeCollapsed = loadTreeCollapsed();
+  if (mode === 'collapse') {
+    (state.tasks || []).forEach(t => { if (t.parent_record_id) state.treeCollapsed.add(t.parent_record_id); });
+  } else {
+    state.treeCollapsed.clear();
+  }
+  saveTreeCollapsed();
+  renderTasksTable();
+}
+
+function renderTasksTable() {
+  // 1. 筛选过滤 + 父子树
+  const tree = buildTaskTree();
+
+  el.tableCountText.textContent = `显示 ${tree.matchedCount} / ${state.tasks.length} 项`
+    + (tree.parentCount ? ` · 其中父项 ${tree.parentCount}` : '')
+    + (tree.contextCount ? ` · 另列 ${tree.contextCount} 个父项作参照` : '');
+  syncTreeToggleAllButton(tree);
   if (state.tasksSyncing) {
     el.lastSyncTimeText.textContent = '正在后台同步飞书…';
   } else if (state.lastSyncTime) {
@@ -1396,7 +1536,7 @@ function renderTasksTable() {
   el.tasksTableHead.innerHTML = headHTML;
 
   // 3. 渲染数据行
-  if (filtered.length === 0) {
+  if (tree.rows.length === 0) {
     // 提示与过滤用同一个姓名（见上）；全局配置里的 current_user 是租户级的，不能代表当前登录人
     const who = getFilterName();
     const hint = state.filterScope === 'mine' ? `当前以“${who || '本人'}”过滤，可切换至「全部任务」查看所有开发项` : '';
@@ -1404,7 +1544,8 @@ function renderTasksTable() {
     return;
   }
 
-  const rowsHTML = filtered.map(task => {
+  const rowsHTML = tree.rows.map(row => {
+    const task = row.task;
     // 1. 编号
     const code = task.code || '-';
 
@@ -1454,15 +1595,23 @@ function renderTasksTable() {
       : '<span class="unassigned-text">未分配</span>';
 
     return `
-      <tr class="task-row">
+      <tr class="task-row${row.depth > 0 ? ' is-child' : ''}${row.context ? ' is-context' : ''}${row.hasChildren ? ' is-parent' : ''}" data-depth="${row.depth}">
         <td class="td-code" data-label="编号">
-          <span class="cell-code" data-open-task="${escapeHTML(task.id)}" title="进入【${escapeHTML(code)}】协同会话">
-            <span class="code-pill">${escapeHTML(code)}</span>
-          </span>
+          <div class="tree-cell" style="--tree-depth:${row.depth}">
+            ${row.hasChildren
+              ? `<button type="button" class="tree-toggle${row.expanded ? ' expanded' : ''}" data-tree-toggle="${escapeHTML(treeKey(task))}" aria-expanded="${row.expanded}" title="${row.expanded ? '收起子项' : '展开子项'}">${row.expanded ? '▾' : '▸'}</button>`
+              : '<span class="tree-toggle-spacer"></span>'}
+            <span class="cell-code" data-open-task="${escapeHTML(task.id)}" title="进入【${escapeHTML(code)}】协同会话">
+              <span class="code-pill">${escapeHTML(code)}</span>
+            </span>
+          </div>
         </td>
         <td class="td-desc cell-title-wrap" data-label="描述">
           <div class="cell-title" data-open-task="${escapeHTML(task.id)}" title="${descTip}">
             <span class="title-text">${escapeHTML(title)}</span>
+            ${row.context ? '<span class="badge-context" title="该父项本身不符合筛选条件，仅作参照显示">参照</span>' : ''}
+            ${row.hasChildren ? `<span class="badge-children" title="共 ${row.childCount} 个子项">子项 ${row.childCount}</span>` : ''}
+            ${row.orphan ? '<span class="badge-orphan" title="父记录已不在开发清单中">父项不在清单</span>' : ''}
             ${moduleTag}
           </div>
         </td>

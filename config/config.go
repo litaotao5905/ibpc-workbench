@@ -54,6 +54,7 @@ type FieldMapping struct {
 	Assignee    string `yaml:"assignee" json:"assignee"`
 	Deadline    string `yaml:"deadline" json:"deadline"`
 	Module      string `yaml:"module" json:"module"`
+	Parent      string `yaml:"parent" json:"parent"` // 父记录（自关联字段），用于开发清单树形展示
 }
 
 type BitableConfig struct {
@@ -198,6 +199,9 @@ func (c *AppConfig) applyDefaults() {
 	}
 	if fm.Deadline == "" {
 		fm.Deadline = "开发完成时间"
+	}
+	if fm.Parent == "" {
+		fm.Parent = "父记录"
 	}
 	if fm.Module == "" {
 		fm.Module = "功能菜单"
@@ -592,6 +596,7 @@ func (c *AppConfig) UpdateFromWeb(req SafeConfigForWeb) error {
 	setIfNonEmpty(&fm.Assignee, rfm.Assignee)
 	setIfNonEmpty(&fm.Deadline, rfm.Deadline)
 	setIfNonEmpty(&fm.Module, rfm.Module)
+	setIfNonEmpty(&fm.Parent, rfm.Parent)
 
 	// 注意：开发者画像（开发机 / Git）按人保存在 store 里，不再经由这里写入全局配置。
 

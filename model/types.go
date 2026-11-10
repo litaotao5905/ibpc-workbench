@@ -78,27 +78,28 @@ type AssigneeUser struct {
 
 // Task 表示一个 iBPC 开发任务（包含标准归一化字段与飞书多维表格全部动态原生列）
 type Task struct {
-	ID                string                 `json:"id"`                       // 任务内部唯一标识
-	Code              string                 `json:"code"`                     // 开发编号 (如 DEV-003)
-	Title             string                 `json:"title"`                    // 任务名称 / 开发项描述
-	Description       string                 `json:"description"`              // 详细说明 / 备注
-	Status            TaskStatus             `json:"status"`                   // 当前开发状态
-	Progress          int                    `json:"progress"`                 // 开发进度百分比 (0-100)
-	Priority          string                 `json:"priority"`                 // 优先级 (P0, P1, P2, P3)
-	Assignee          string                 `json:"assignee"`                 // 责任人 / 负责人 (姓名)
-	AssigneeID        string                 `json:"assignee_id"`              // 负责人飞书 Open ID (可选)
-	AssigneeUsers     []AssigneeUser         `json:"assignee_users,omitempty"` // 责任人详情（含飞书头像）
-	StartDate         string                 `json:"start_date,omitempty"`     // 开始日期 (如 2026-11-16)
-	Deadline          string                 `json:"deadline"`                 // 结束日期 / 交付截止时间 (如 2026-11-27)
-	Module            string                 `json:"module"`                   // 归属模块 (如 我的蓝筹)
-	FSDocURL          string                 `json:"fs_doc_url,omitempty"`     // FS功能规格/方案设计文档链接
-	FSDocName         string                 `json:"fs_doc_name,omitempty"`    // FS功能说明书文档名称
-	BitableRecordID   string                 `json:"bitable_record_id"`        // 飞书多维表格关联 record_id
-	ConversationCount int                    `json:"conversation_count"`       // 关联会话数
-	Fields            map[string]interface{} `json:"fields,omitempty"`         // 飞书多维表格原生全部动态字段
-	LastSyncedAt      time.Time              `json:"last_synced_at"`           // 最近同步多维表格时间
-	CreatedAt         time.Time              `json:"created_at"`               // 创建时间
-	UpdatedAt         time.Time              `json:"updated_at"`               // 更新时间
+	ID                string                 `json:"id"`                         // 任务内部唯一标识
+	Code              string                 `json:"code"`                       // 开发编号 (如 DEV-003)
+	Title             string                 `json:"title"`                      // 任务名称 / 开发项描述
+	Description       string                 `json:"description"`                // 详细说明 / 备注
+	Status            TaskStatus             `json:"status"`                     // 当前开发状态
+	Progress          int                    `json:"progress"`                   // 开发进度百分比 (0-100)
+	Priority          string                 `json:"priority"`                   // 优先级 (P0, P1, P2, P3)
+	Assignee          string                 `json:"assignee"`                   // 责任人 / 负责人 (姓名)
+	AssigneeID        string                 `json:"assignee_id"`                // 负责人飞书 Open ID (可选)
+	AssigneeUsers     []AssigneeUser         `json:"assignee_users,omitempty"`   // 责任人详情（含飞书头像）
+	StartDate         string                 `json:"start_date,omitempty"`       // 开始日期 (如 2026-11-16)
+	Deadline          string                 `json:"deadline"`                   // 结束日期 / 交付截止时间 (如 2026-11-27)
+	Module            string                 `json:"module"`                     // 归属模块 (如 我的蓝筹)
+	FSDocURL          string                 `json:"fs_doc_url,omitempty"`       // FS功能规格/方案设计文档链接
+	FSDocName         string                 `json:"fs_doc_name,omitempty"`      // FS功能说明书文档名称
+	BitableRecordID   string                 `json:"bitable_record_id"`          // 飞书多维表格关联 record_id
+	ParentRecordID    string                 `json:"parent_record_id,omitempty"` // 父记录的 record_id（多维表格「父记录」自关联字段，空=一级）
+	ConversationCount int                    `json:"conversation_count"`         // 关联会话数
+	Fields            map[string]interface{} `json:"fields,omitempty"`           // 飞书多维表格原生全部动态字段
+	LastSyncedAt      time.Time              `json:"last_synced_at"`             // 最近同步多维表格时间
+	CreatedAt         time.Time              `json:"created_at"`                 // 创建时间
+	UpdatedAt         time.Time              `json:"updated_at"`                 // 更新时间
 }
 
 // Conversation 表示围绕某个开发任务发起的一个飞书群话题/会话

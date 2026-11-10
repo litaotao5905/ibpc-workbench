@@ -930,7 +930,49 @@ func (b *BitableService) mapRecordToTask(item bitableRecordItem, m config.FieldM
 	task.FSDocURL = fsDocURL
 	task.FSDocName = fsDocName
 
+	// 12. 父记录 (ParentRecordID): 多维表格自关联字段，取第一个关联的 record_id；指向自己视为无父记录
+	parentCol := m.Parent
+	if parentCol == "" {
+		parentCol = "父记录"
+	}
+	if pid := extractLinkRecordID(item.Fields[parentCol]); pid != "" && pid != item.RecordID {
+		task.ParentRecordID = pid
+	}
+
 	return task
+}
+
+// extractLinkRecordID 从关联字段取第一个被关联记录的 record_id。兼容：
+//   - {"link_record_ids":["rec1"]} / {"record_ids":["rec1"]}
+//   - [{"record_ids":["rec1"],"text":"..."}] / [{"id":"rec1"}] / [{"record_id":"rec1"}]
+//   - ["rec1"] / "rec1"
+func extractLinkRecordID(v interface{}) string {
+	switch x := v.(type) {
+	case string:
+		return strings.TrimSpace(x)
+	case []interface{}:
+		for _, it := range x {
+			if id := extractLinkRecordID(it); id != "" {
+				return id
+			}
+		}
+	case map[string]interface{}:
+		for _, k := range []string{"link_record_ids", "record_ids"} {
+			if ids := stringList(x[k]); len(ids) > 0 {
+				for _, id := range ids {
+					if id = strings.TrimSpace(id); id != "" {
+						return id
+					}
+				}
+			}
+		}
+		for _, k := range []string{"record_id", "id"} {
+			if s, ok := x[k].(string); ok && strings.TrimSpace(s) != "" {
+				return strings.TrimSpace(s)
+			}
+		}
+	}
+	return ""
 }
 
 // assigneeColumns 负责人候选列（自定义映射优先，去重）

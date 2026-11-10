@@ -254,7 +254,7 @@
   }
   .task-row .td-code { grid-area: code; align-self: center; }
   .task-row .td-status { grid-area: status; justify-self: end; align-self: center; }
-  .task-row .td-desc { grid-area: desc; }
+  .task-row .td-desc { grid-area: desc; height: auto; }
   .task-row .td-date:nth-child(3) { grid-area: start; }
   .task-row .td-date:nth-child(4) { grid-area: end; justify-self: end; text-align: right; }
   .task-row .td-progress { grid-area: progress; min-width: 0; }

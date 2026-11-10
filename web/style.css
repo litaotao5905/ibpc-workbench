@@ -1856,3 +1856,67 @@ body.is-admin .member-only { display: none !important; }
 .member-actions { width: 72px; }
 .member-role-lock { color: var(--text-2); font-size: 12px; }
 .member-role-select { height: 32px; }
+
+/* ---------- 开发清单父子树 ---------- */
+.tree-cell {
+  display: inline-flex;
+  align-items: center;
+  gap: 2px;
+  padding-left: calc(var(--tree-depth, 0) * 18px);
+}
+.tree-toggle,
+.tree-toggle-spacer {
+  flex: 0 0 18px;
+  width: 18px;
+  height: 22px;
+}
+.tree-toggle {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  padding: 0;
+  border: 0;
+  border-radius: 4px;
+  background: transparent;
+  color: var(--text-2);
+  font-size: 12px;
+  line-height: 1;
+  cursor: pointer;
+}
+.tree-toggle:hover { background: var(--bg-hover); color: var(--text-1, inherit); }
+.th-code { width: 150px; }
+.task-row.is-parent .title-text { font-weight: 600; }
+.task-row.is-context td { background: #F2F4F7 !important; }
+.task-row.is-context td > * { opacity: .42; }
+.task-row.is-context:hover td > * { opacity: .75; }
+.task-row.is-context .title-text { font-weight: 400; }
+.badge-context {
+  display: inline-flex; align-items: center; height: 20px; padding: 0 6px; border-radius: 4px;
+  border: 1px dashed var(--border, #D0D5DD); color: var(--text-2); font-size: var(--fs-small); flex-shrink: 0;
+}
+.badge-children,
+.badge-orphan {
+  display: inline-flex;
+  align-items: center;
+  height: 20px;
+  padding: 0 6px;
+  border-radius: 4px;
+  font-size: var(--fs-small);
+  white-space: nowrap;
+  flex-shrink: 0;
+}
+.badge-children { background: var(--primary-bg); color: var(--primary-hover); }
+.badge-orphan { background: var(--warning-bg); color: var(--warning); }
+.btn-tree-all {
+  height: 28px;
+  padding: 0 10px;
+  border: 1px solid var(--border, #E5E7EB);
+  border-radius: 6px;
+  background: #fff;
+  color: var(--text-2);
+  font-size: var(--fs-small);
+  cursor: pointer;
+  white-space: nowrap;
+}
+.btn-tree-all:hover:not(:disabled) { color: var(--primary-hover); border-color: var(--primary-hover); }
+.btn-tree-all:disabled { opacity: .5; cursor: not-allowed; }

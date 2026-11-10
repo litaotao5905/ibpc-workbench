@@ -67,3 +67,5 @@ bitable:
     assignee: "开发人员"
     deadline: "开发完成时间"
     module: "功能菜单"
+    # 父记录（自关联）字段：开发清单按父子树形展示
+    parent: "父记录"
