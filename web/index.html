@@ -409,25 +409,12 @@
               </section>
 
               <section class="form-section">
-                <h4 class="form-section-title">Git 代码仓与访问凭据</h4>
-                <div class="form-grid-2">
-                  <div class="form-group">
-                    <label for="cfgGitRepo">Git 仓库地址（HTTPS 或 SSH）</label>
-                    <input type="text" id="cfgGitRepo" placeholder="例如: https://gitlab.example.com/ibpc/ibpc-core.git" />
-                  </div>
-                  <div class="form-group">
-                    <label for="cfgGitBranch">协同开发分支</label>
-                    <input type="text" id="cfgGitBranch" placeholder="例如: feature/DEV-2026" />
-                  </div>
-                  <div class="form-group">
-                    <label for="cfgGitUsername">Git 账号</label>
-                    <input type="text" id="cfgGitUsername" placeholder="例如: litaotao" />
-                  </div>
-                  <div class="form-group">
-                    <label for="cfgGitToken">Git 访问 Token / 密码</label>
-                    <input type="password" id="cfgGitToken" placeholder="保持不变请留空" />
-                  </div>
+                <div class="form-section-head">
+                  <h4 class="form-section-title">Git 代码仓与访问凭据</h4>
+                  <button type="button" class="btn btn-sm btn-secondary" data-repo-add>＋ 添加仓库</button>
                 </div>
+                <small class="form-hint">可配置多个仓库，其中一个为默认。新建会话时可勾选本次涉及的仓库，群话题里只出现仓库名称，地址与凭据只写入私密云文档。</small>
+                <div class="repo-list" id="cfgRepoList"></div>
               </section>
             </div>
 
@@ -632,6 +619,10 @@
               <input type="checkbox" id="dispAttachProfile" checked />
               <span>附带我的开发机与 Git 连接信息（私密云文档，仅本人可见，群内不显示）</span>
             </label>
+          </div>
+          <div class="form-group disp-repo-group" id="dispRepoGroup" hidden>
+            <label>本次涉及的仓库 <span class="label-sub">（群话题里只写仓库名称）</span></label>
+            <div class="repo-check-list" id="dispRepoList"></div>
           </div>
           <div class="dev-doc-card dev-doc-card-modal" id="dispDevDocCard">
             <div class="dev-doc-main">

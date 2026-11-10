@@ -373,7 +373,7 @@
   .msg-bubble { overflow-wrap: anywhere; }
   .msg-bubble pre,
   .code-block-wrapper pre,
-  .md-table-wrap { overflow-x: auto; }
+  .md-table-wrap { overflow: hidden; }
 
   .chat-input-panel { padding: 6px 12px calc(10px + var(--kb, 0px)); }
   .input-form textarea {

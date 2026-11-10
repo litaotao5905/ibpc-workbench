@@ -148,7 +148,7 @@ func (s *IMService) ResolveChatID() (string, error) {
 // 正文中不得出现 IP、账号、密码、Token、仓库地址、分支等任何连接信息。成功后返回 message_id 和 thread_id。
 //
 // initiatorName 是发起这次话题的登录人姓名（通用协同话题会写进「【发起人】」），不再取配置里的全局姓名。
-func (s *IMService) DispatchTaskTopic(task *model.Task, convTitle, initialPrompt string, secureDoc *SecureDocResult, initiatorName string) (messageID, threadID string, err error) {
+func (s *IMService) DispatchTaskTopic(task *model.Task, convTitle, initialPrompt string, secureDoc *SecureDocResult, initiatorName string, repoNames ...string) (messageID, threadID string, err error) {
 	chatID, err := s.ResolveChatID()
 	if err != nil {
 		return "", "", err
@@ -174,7 +174,7 @@ func (s *IMService) DispatchTaskTopic(task *model.Task, convTitle, initialPrompt
 		}
 	}
 
-	contentParagraphs := buildTopicParagraphs(task, convTitle, initialPrompt, secureDoc, strings.TrimSpace(initiatorName))
+	contentParagraphs := buildTopicParagraphs(task, convTitle, initialPrompt, secureDoc, strings.TrimSpace(initiatorName), repoNames...)
 
 	postBody := map[string]interface{}{
 		"zh_cn": map[string]interface{}{
@@ -214,7 +214,8 @@ func (s *IMService) DispatchTaskTopic(task *model.Task, convTitle, initialPrompt
 
 // buildTopicParagraphs 构建话题首条富文本（post）段落。只使用任务的非敏感字段、用户指令和私密文档 ID（纯文本）。
 // myName 是发起人姓名（登录人），仅通用协同话题会写出来。
-func buildTopicParagraphs(task *model.Task, convTitle, initialPrompt string, secureDoc *SecureDocResult, myName string) [][]map[string]interface{} {
+// repoNames 是本次涉及的仓库显示名（只写名称，地址与凭据只在私密文档里），仅在附带私密文档时写出。
+func buildTopicParagraphs(task *model.Task, convTitle, initialPrompt string, secureDoc *SecureDocResult, myName string, repoNames ...string) [][]map[string]interface{} {
 	var paragraphs [][]map[string]interface{}
 	text := func(t string) map[string]interface{} {
 		return map[string]interface{}{"tag": "text", "text": t}
@@ -275,10 +276,20 @@ func buildTopicParagraphs(task *model.Task, convTitle, initialPrompt string, sec
 	// 飞书会把消息里的云文档链接识别成可点击的文档卡片，并展开内容预览，权限就不可控了
 	// （实际发生过：预览把文档里的密码展示给了群里的人）。连接信息本身只在发起人本人的私密文档里。
 	if secureDoc != nil && strings.TrimSpace(secureDoc.DocToken) != "" {
-		paragraphs = append(paragraphs, []map[string]interface{}{
+		p3 := []map[string]interface{}{
 			text("🔒 开发机与 Git 连接信息已写入发起人的私密云文档（仅本人可见，已关闭链接分享）。请以发起人本人的身份读取，切勿在群内回显其中任何内容。\n"),
-			text(fmt.Sprintf("私密文档 ID（纯文本，非链接）：%s", strings.TrimSpace(secureDoc.DocToken))),
-		})
+		}
+		var names []string
+		for _, n := range repoNames {
+			if n = strings.TrimSpace(n); n != "" {
+				names = append(names, n)
+			}
+		}
+		if len(names) > 0 {
+			p3 = append(p3, text(fmt.Sprintf("📦 【本次涉及仓库】：%s（地址与凭据见私密文档中同名条目）\n", strings.Join(names, "、"))))
+		}
+		p3 = append(p3, text(fmt.Sprintf("私密文档 ID（纯文本，非链接）：%s", strings.TrimSpace(secureDoc.DocToken))))
+		paragraphs = append(paragraphs, p3)
 	}
 
 	return paragraphs

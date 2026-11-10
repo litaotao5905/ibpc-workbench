@@ -680,15 +680,16 @@ func (h *Handler) handleTaskConversations(w http.ResponseWriter, r *http.Request
 		})
 	case http.MethodPost:
 		var req struct {
-			Title            string `json:"title"`
-			Prompt           string `json:"prompt"`
-			AttachDevProfile bool   `json:"attach_dev_profile"`
+			Title            string   `json:"title"`
+			Prompt           string   `json:"prompt"`
+			AttachDevProfile bool     `json:"attach_dev_profile"`
+			RepoIDs          []string `json:"repo_ids"`
 		}
 		if err := json.NewDecoder(r.Body).Decode(&req); err != nil {
 			h.error(w, http.StatusBadRequest, "参数解析失败: "+err.Error())
 			return
 		}
-		conv, err := h.svc.CreateConversation(service.ActorFromUser(userFrom(r)), taskID, req.Title, req.Prompt, req.AttachDevProfile)
+		conv, err := h.svc.CreateConversation(service.ActorFromUser(userFrom(r)), taskID, req.Title, req.Prompt, req.AttachDevProfile, req.RepoIDs...)
 		if err != nil {
 			h.serviceError(w, http.StatusInternalServerError, "创建关联会话失败: ", err)
 			return

@@ -244,19 +244,35 @@ func buildDocContent(dev *model.DeveloperProfile) string {
 - 远程工作根目录: %s
 
 【Git 代码仓】：
-- 仓库地址: %s
-- Git 账号: %s
-- 访问凭据 (Token/密码): %s
-- 目标分支: %s
-
+%s
 【环境与运行参数】：
 %s
 --------------------------------------------------`,
 		dev.DeveloperName, dev.EmployeeID,
 		dev.Server.Host, dev.Server.Port, dev.Server.Username, dev.Server.Password, dev.Server.SSHKey, dev.Server.WorkDir,
-		dev.Git.RepoURL, dev.Git.Username, dev.Git.Token, dev.Git.Branch,
+		formatRepos(dev),
 		formatCustomEnv(dev.CustomEnv),
 	)
+}
+
+// formatRepos 私密文档里的仓库清单：多个仓库逐个列出，标出默认仓库与名称（群话题里只会提到名称）
+func formatRepos(dev *model.DeveloperProfile) string {
+	d := *dev
+	d.Repos = append([]model.GitProfile(nil), dev.Repos...)
+	d.NormalizeRepos()
+	if len(d.Repos) == 0 {
+		return "（未配置）\n"
+	}
+	var b strings.Builder
+	for i, r := range d.Repos {
+		def := ""
+		if r.Default {
+			def = "（默认）"
+		}
+		fmt.Fprintf(&b, "%d. %s%s\n- 仓库地址: %s\n- Git 账号: %s\n- 访问凭据 (Token/密码): %s\n- 目标分支: %s\n",
+			i+1, r.DisplayName(), def, r.RepoURL, r.Username, r.Token, r.Branch)
+	}
+	return b.String()
 }
 
 func formatCustomEnv(env map[string]string) string {

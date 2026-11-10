@@ -444,6 +444,14 @@ func MaskDeveloperProfile(dev model.DeveloperProfile) model.DeveloperProfile {
 	dev.Server.Password = maskSecret(dev.Server.Password)
 	dev.Server.SSHKey = maskSecret(dev.Server.SSHKey)
 	dev.Git.Token = maskSecret(dev.Git.Token)
+	if dev.Repos != nil {
+		repos := make([]model.GitProfile, len(dev.Repos))
+		for i, r := range dev.Repos {
+			r.Token = maskSecret(r.Token)
+			repos[i] = r
+		}
+		dev.Repos = repos
+	}
 	if dev.CustomEnv != nil {
 		masked := make(map[string]string, len(dev.CustomEnv))
 		for k, v := range dev.CustomEnv {
@@ -478,12 +486,47 @@ func MergeDeveloperProfile(old, req model.DeveloperProfile) model.DeveloperProfi
 		out.Server.SSHKey = req.Server.SSHKey
 	}
 
-	setIfNonEmpty(&out.Git.RepoURL, req.Git.RepoURL)
-	setIfNonEmpty(&out.Git.Username, req.Git.Username)
-	setIfNonEmpty(&out.Git.Branch, req.Git.Branch)
-	if !isUnchangedSecret(req.Git.Token) {
-		out.Git.Token = req.Git.Token
+	out.Repos = append([]model.GitProfile(nil), old.Repos...)
+	out.NormalizeRepos() // 旧版单仓库先迁移成列表
+	if req.Repos != nil {
+		// 页面提交了仓库列表：整体替换；Token 为空或掩码视为未修改，按 ID 取回原值
+		oldByID := map[string]model.GitProfile{}
+		for _, r := range out.Repos {
+			oldByID[r.ID] = r
+		}
+		repos := make([]model.GitProfile, 0, len(req.Repos))
+		for _, r := range req.Repos {
+			if isUnchangedSecret(r.Token) {
+				r.Token = ""
+				if o, ok := oldByID[strings.TrimSpace(r.ID)]; ok {
+					r.Token = o.Token
+				}
+			}
+			repos = append(repos, r)
+		}
+		out.Repos = repos
+		out.Git = model.GitProfile{}
+	} else {
+		// 旧版页面 / 接口只提交单个 Git：合并进默认仓库
+		g := out.Git
+		setIfNonEmpty(&g.RepoURL, req.Git.RepoURL)
+		setIfNonEmpty(&g.Username, req.Git.Username)
+		setIfNonEmpty(&g.Branch, req.Git.Branch)
+		if !isUnchangedSecret(req.Git.Token) {
+			g.Token = req.Git.Token
+		}
+		replaced := false
+		for i := range out.Repos {
+			if out.Repos[i].Default {
+				out.Repos[i] = g
+				replaced = true
+			}
+		}
+		if !replaced {
+			out.Git = g
+		}
 	}
+	out.NormalizeRepos()
 
 	if req.CustomEnv != nil {
 		merged := make(map[string]string, len(req.CustomEnv))

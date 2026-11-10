@@ -12,7 +12,9 @@ import (
 // GetDevProfile 某个用户保存的开发者画像（开发机 / Git）。没有保存过则返回零值（端口 22），不会返回别人的数据。
 func (s *WorkbenchService) GetDevProfile(openID string) model.DeveloperProfile {
 	if p := s.store.GetDevProfile(strings.TrimSpace(openID)); p != nil {
-		return *p
+		dev := *p
+		dev.NormalizeRepos() // 旧版单仓库画像读出时迁移成仓库列表
+		return dev
 	}
 	return model.DeveloperProfile{Server: model.ServerProfile{Port: 22}}
 }

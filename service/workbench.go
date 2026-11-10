@@ -737,7 +737,7 @@ func (s *WorkbenchService) DispatchTask(actor Actor, req model.DispatchTaskReq) 
 	var err error
 
 	if !snap.Server.Mock && snap.Feishu.AppID != "" && snap.Feishu.GroupChatID != "" {
-		rootMsgID, threadID, err = s.imService.DispatchTaskTopic(task, title, req.InitialPrompt, secureDoc, actor.displayName())
+		rootMsgID, threadID, err = s.imService.DispatchTaskTopic(task, title, req.InitialPrompt, secureDoc, actor.displayName(), s.repoNames(actor, req.RepoIDs)...)
 		if err != nil {
 			return nil, nil, fmt.Errorf("向飞书群【%s】发起话题失败: %w", snap.Feishu.GroupName, err)
 		}
@@ -886,13 +886,29 @@ func (s *WorkbenchService) DispatchTask(actor Actor, req model.DispatchTaskReq) 
 	return conv, userMsg, nil
 }
 
+// repoNames 把页面选中的仓库 ID 换成显示名（只取本人画像里存在的；没选则返回 nil）
+func (s *WorkbenchService) repoNames(actor Actor, ids []string) []string {
+	if len(ids) == 0 {
+		return nil
+	}
+	dev := s.GetDevProfile(actor.OpenID)
+	var names []string
+	for _, id := range ids {
+		if r := dev.RepoByID(strings.TrimSpace(id)); r != nil {
+			names = append(names, r.DisplayName())
+		}
+	}
+	return names
+}
+
 // CreateConversation 为开发任务增加新的关联会话
-func (s *WorkbenchService) CreateConversation(actor Actor, taskID, title, prompt string, attachDevProfile bool) (*model.Conversation, error) {
+func (s *WorkbenchService) CreateConversation(actor Actor, taskID, title, prompt string, attachDevProfile bool, repoIDs ...string) (*model.Conversation, error) {
 	req := model.DispatchTaskReq{
 		TaskID:            taskID,
 		ConversationTitle: title,
 		InitialPrompt:     prompt,
 		AttachDevProfile:  attachDevProfile,
+		RepoIDs:           repoIDs,
 	}
 	conv, _, err := s.DispatchTask(actor, req)
 	return conv, err

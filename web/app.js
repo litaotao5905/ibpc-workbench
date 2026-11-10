@@ -240,10 +240,9 @@ const el = {
   cfgServerUsername: document.getElementById('cfgServerUsername'),
   cfgServerPassword: document.getElementById('cfgServerPassword'),
   cfgServerWorkDir: document.getElementById('cfgServerWorkDir'),
-  cfgGitRepo: document.getElementById('cfgGitRepo'),
-  cfgGitBranch: document.getElementById('cfgGitBranch'),
-  cfgGitUsername: document.getElementById('cfgGitUsername'),
-  cfgGitToken: document.getElementById('cfgGitToken'),
+  cfgRepoList: document.getElementById('cfgRepoList'),
+  dispRepoGroup: document.getElementById('dispRepoGroup'),
+  dispRepoList: document.getElementById('dispRepoList'),
   cfgBitableAppToken: document.getElementById('cfgBitableAppToken'),
   cfgBitableTableId: document.getElementById('cfgBitableTableId'),
   btnDetectTables: document.getElementById('btnDetectTables'),
@@ -1055,6 +1054,12 @@ function bindEvents() {
     setTopicBindMenu(false);
   });
   el.btnConfirmDispatch.addEventListener('click', handleConfirmDispatch);
+  if (el.dispAttachProfile) el.dispAttachProfile.addEventListener('change', syncDispatchRepoVisibility);
+  document.addEventListener('click', (e) => {
+    if (e.target.closest('[data-repo-add]')) { e.preventDefault(); addRepoCard(); return; }
+    const rm = e.target.closest('[data-repo-remove]');
+    if (rm) { e.preventDefault(); removeRepoCard(rm); }
+  });
   if (el.dispTaskSelect) {
     el.dispTaskSelect.addEventListener('change', (e) => {
       updateModalPromptForTask(e.target.value);
@@ -3431,6 +3436,7 @@ function openDispatchModal() {
 
   updateModalPromptForTask(defaultTaskId);
 
+  renderDispatchRepos();
   renderDevDocStatus();
   loadDevDoc();
   el.dispatchModal.style.display = 'flex';
@@ -3557,7 +3563,8 @@ async function handleConfirmDispatch() {
         task_id: targetTaskId,
         conversation_title: convTitle,
         initial_prompt: prompt,
-        attach_dev_profile: el.dispAttachProfile ? el.dispAttachProfile.checked : true
+        attach_dev_profile: el.dispAttachProfile ? el.dispAttachProfile.checked : true,
+        repo_ids: selectedDispatchRepoIds()
       })
     });
     if (json.code === 0) {
@@ -3584,6 +3591,146 @@ async function handleConfirmDispatch() {
   }
 }
 
+// ---------- 多仓库（个人配置 · Git 代码仓） ----------
+// 画像里的仓库列表；旧版只有单个 git 时当作一个默认仓库
+function getProfileRepos(dev) {
+  if (!dev) return [];
+  if (Array.isArray(dev.repos) && dev.repos.length) return dev.repos;
+  const g = dev.git || {};
+  if (g.repo_url || g.username || g.branch) return [{ ...g, default: true }];
+  return [];
+}
+
+function repoDisplayName(r) {
+  const n = String(r.name || '').trim();
+  if (n) return n;
+  const u = String(r.repo_url || '').trim().replace(/\/+$/, '').replace(/\.git$/, '');
+  const last = u.split(/[\/:]/).pop();
+  return last || '未命名仓库';
+}
+
+function repoCardHTML(r, idx) {
+  const hasToken = !!r.token;
+  return `
+    <div class="repo-card" data-repo-id="${escapeHTML(r.id || '')}">
+      <div class="repo-card-head">
+        <input type="text" class="repo-name" placeholder="仓库名称，如：后端 / 前端" value="${escapeHTML(r.name || '')}" />
+        <label class="repo-default"><input type="radio" name="cfgRepoDefault" ${r.default ? 'checked' : ''} /> 默认</label>
+        <button type="button" class="btn btn-sm btn-text repo-remove" data-repo-remove title="删除该仓库">删除</button>
+      </div>
+      <div class="form-grid-2">
+        <div class="form-group">
+          <label>Git 仓库地址（HTTPS 或 SSH）</label>
+          <input type="text" class="repo-url" placeholder="例如: https://gitlab.example.com/ibpc/ibpc-core.git" value="${escapeHTML(r.repo_url || '')}" />
+        </div>
+        <div class="form-group">
+          <label>协同开发分支</label>
+          <input type="text" class="repo-branch" placeholder="例如: feature/DEV-2026" value="${escapeHTML(r.branch || '')}" />
+        </div>
+        <div class="form-group">
+          <label>Git 账号</label>
+          <input type="text" class="repo-username" placeholder="例如: litaotao" value="${escapeHTML(r.username || '')}" />
+        </div>
+        <div class="form-group">
+          <label>Git 访问 Token / 密码</label>
+          <input type="password" class="repo-token" autocomplete="new-password" placeholder="${hasToken ? '已设置，保持不变请留空' : '未设置'}" />
+        </div>
+      </div>
+    </div>`;
+}
+
+function renderRepoEditor(repos) {
+  if (!el.cfgRepoList) return;
+  const list = repos && repos.length ? repos : [{ default: true }];
+  el.cfgRepoList.innerHTML = list.map(repoCardHTML).join('');
+  syncRepoRemoveButtons();
+}
+
+function syncRepoRemoveButtons() {
+  if (!el.cfgRepoList) return;
+  const cards = el.cfgRepoList.querySelectorAll('.repo-card');
+  cards.forEach(c => { const b = c.querySelector('[data-repo-remove]'); if (b) b.hidden = cards.length <= 1; });
+  if (!el.cfgRepoList.querySelector('input[name="cfgRepoDefault"]:checked') && cards[0]) {
+    cards[0].querySelector('input[name="cfgRepoDefault"]').checked = true;
+  }
+}
+
+function addRepoCard() {
+  if (!el.cfgRepoList) return;
+  el.cfgRepoList.insertAdjacentHTML('beforeend', repoCardHTML({}, 0));
+  syncRepoRemoveButtons();
+  const cards = el.cfgRepoList.querySelectorAll('.repo-card');
+  cards[cards.length - 1].querySelector('.repo-name').focus();
+}
+
+function removeRepoCard(btn) {
+  const card = btn.closest('.repo-card');
+  if (!card) return;
+  const name = card.querySelector('.repo-name').value.trim() || card.querySelector('.repo-url').value.trim();
+  if (name && !confirm(`确定删除仓库「${name}」吗？保存后生效。`)) return;
+  card.remove();
+  syncRepoRemoveButtons();
+}
+
+// 读出页面上的仓库列表；Token 留空表示保持不变（服务端按 id 取回原值）。校验失败返回 null。
+function collectRepoEditor() {
+  if (!el.cfgRepoList) return [];
+  const out = [];
+  const seen = new Set();
+  for (const card of el.cfgRepoList.querySelectorAll('.repo-card')) {
+    const v = (sel) => card.querySelector(sel).value.trim();
+    const r = {
+      id: card.dataset.repoId || '',
+      name: v('.repo-name'),
+      repo_url: v('.repo-url'),
+      branch: v('.repo-branch'),
+      username: v('.repo-username'),
+      default: card.querySelector('input[name="cfgRepoDefault"]').checked,
+    };
+    const token = card.querySelector('.repo-token').value.trim();
+    if (token) r.token = token;
+    if (!r.name && !r.repo_url && !r.branch && !r.username && !token) continue; // 空卡片忽略
+    if (!r.repo_url) {
+      showToast(`仓库「${r.name || '未命名'}」还没填仓库地址`, 'error');
+      card.querySelector('.repo-url').focus();
+      return null;
+    }
+    const dn = repoDisplayName(r);
+    if (seen.has(dn)) {
+      showToast(`仓库名称「${dn}」重复，请改成不同的名称`, 'error');
+      card.querySelector('.repo-name').focus();
+      return null;
+    }
+    seen.add(dn);
+    out.push(r);
+  }
+  if (out.length && !out.some(r => r.default)) out[0].default = true;
+  return out;
+}
+
+// 新建会话弹窗：勾选本次涉及的仓库（默认勾选默认仓库）；只在附带私密文档时显示
+function renderDispatchRepos() {
+  if (!el.dispRepoGroup || !el.dispRepoList) return;
+  const repos = getProfileRepos(state.config?.developer).filter(r => r.id);
+  el.dispRepoList.innerHTML = repos.map(r => `
+    <label class="repo-check">
+      <input type="checkbox" value="${escapeHTML(r.id)}" ${r.default ? 'checked' : ''} />
+      <span>${escapeHTML(repoDisplayName(r))}</span>${r.default ? '<span class="repo-default-tag">默认</span>' : ''}
+    </label>`).join('');
+  syncDispatchRepoVisibility();
+}
+
+function syncDispatchRepoVisibility() {
+  if (!el.dispRepoGroup) return;
+  const attach = el.dispAttachProfile ? el.dispAttachProfile.checked : true;
+  el.dispRepoGroup.hidden = !attach || !el.dispRepoList.children.length;
+}
+
+function selectedDispatchRepoIds() {
+  if (!el.dispRepoList || (el.dispAttachProfile && !el.dispAttachProfile.checked)) return [];
+  return Array.from(el.dispRepoList.querySelectorAll('input[type="checkbox"]:checked')).map(i => i.value);
+}
+
 // 填充配置表单
 function populateSettingsForm(cfg) {
   if (cfg.developer) {
@@ -3592,10 +3739,7 @@ function populateSettingsForm(cfg) {
     el.cfgServerUsername.value = cfg.developer.server?.username || '';
     el.cfgServerPassword.value = '';
     el.cfgServerWorkDir.value = cfg.developer.server?.work_dir || '';
-    el.cfgGitRepo.value = cfg.developer.git?.repo_url || '';
-    el.cfgGitBranch.value = cfg.developer.git?.branch || '';
-    el.cfgGitUsername.value = cfg.developer.git?.username || '';
-    el.cfgGitToken.value = '';
+    renderRepoEditor(getProfileRepos(cfg.developer));
   }
 
   el.cfgBitableAppToken.value = cfg.bitable?.app_token || '';
@@ -3655,7 +3799,6 @@ async function saveAllSettings() {
     bitable: { ...(base.bitable || {}) },
   };
   payload.developer.server = { ...(base.developer?.server || {}) };
-  payload.developer.git = { ...(base.developer?.git || {}) };
   payload.bitable.field_mapping = { ...(base.bitable?.field_mapping || {}) };
 
   const val = (input) => (input ? input.value.trim() : '');
@@ -3673,10 +3816,11 @@ async function saveAllSettings() {
   payload.developer.server.username = val(el.cfgServerUsername);
   setIf(payload.developer.server, 'password', val(el.cfgServerPassword));
   payload.developer.server.work_dir = val(el.cfgServerWorkDir);
-  payload.developer.git.repo_url = val(el.cfgGitRepo);
-  payload.developer.git.branch = val(el.cfgGitBranch);
-  payload.developer.git.username = val(el.cfgGitUsername);
-  setIf(payload.developer.git, 'token', val(el.cfgGitToken));
+  const repos = collectRepoEditor();
+  if (repos === null) return;
+  payload.developer.repos = repos;
+  // 旧字段 git 由服务端按默认仓库回填，这里不再提交
+  delete payload.developer.git;
 
   // 多维表格
   setIf(payload.bitable, 'app_token', val(el.cfgBitableAppToken));

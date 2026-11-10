@@ -1,6 +1,7 @@
 package model
 
 import (
+	"fmt"
 	"strings"
 	"time"
 )
@@ -36,12 +37,15 @@ type ServerProfile struct {
 	WorkDir  string `yaml:"work_dir" json:"work_dir"` // 远程工作根目录
 }
 
-// GitProfile 个人代码仓账号与鉴权配置
+// GitProfile 个人代码仓账号与鉴权配置（一个仓库一份）
 type GitProfile struct {
-	RepoURL  string `yaml:"repo_url" json:"repo_url"` // Git 仓库地址
-	Username string `yaml:"username" json:"username"` // Git 账号
-	Token    string `yaml:"token" json:"token"`       // Git 访问凭据 (Token/密码)
-	Branch   string `yaml:"branch" json:"branch"`     // 目标开发分支
+	ID       string `yaml:"id,omitempty" json:"id,omitempty"`           // 仓库条目 ID（服务端生成，用于保存时匹配原 Token）
+	Name     string `yaml:"name,omitempty" json:"name,omitempty"`       // 仓库显示名（如 后端 / 前端），只有它会出现在群话题里
+	Default  bool   `yaml:"default,omitempty" json:"default,omitempty"` // 是否默认仓库（有且仅有一个）
+	RepoURL  string `yaml:"repo_url" json:"repo_url"`                   // Git 仓库地址
+	Username string `yaml:"username" json:"username"`                   // Git 账号
+	Token    string `yaml:"token" json:"token"`                         // Git 访问凭据 (Token/密码)
+	Branch   string `yaml:"branch" json:"branch"`                       // 目标开发分支
 }
 
 // DeveloperProfile 个人开发全局环境画像
@@ -50,13 +54,116 @@ type DeveloperProfile struct {
 	EmployeeID    string            `yaml:"employee_id" json:"employee_id"`       // 员工工号/邮箱
 	FeishuOpenID  string            `yaml:"feishu_open_id" json:"feishu_open_id"` // 飞书 OpenID
 	Server        ServerProfile     `yaml:"server" json:"server"`                 // 专属开发机
-	Git           GitProfile        `yaml:"git" json:"git"`                       // Git 账号与仓库
+	Git           GitProfile        `yaml:"git" json:"git"`                       // 默认仓库（兼容旧版单仓库，始终与 Repos 中的默认项一致）
+	Repos         []GitProfile      `yaml:"repos" json:"repos"`                   // 全部 Git 仓库（可多个，其中一个为默认）
 	CustomEnv     map[string]string `yaml:"custom_env" json:"custom_env"`         // 扩展环境变量
 }
 
 // IsEmpty 开发机与 Git 都还没填写（用来拦住「附带开发环境」生成一份空文档）
 func (p DeveloperProfile) IsEmpty() bool {
-	return strings.TrimSpace(p.Server.Host) == "" && strings.TrimSpace(p.Git.RepoURL) == ""
+	if strings.TrimSpace(p.Server.Host) != "" || strings.TrimSpace(p.Git.RepoURL) != "" {
+		return false
+	}
+	for _, r := range p.Repos {
+		if strings.TrimSpace(r.RepoURL) != "" {
+			return false
+		}
+	}
+	return true
+}
+
+// IsBlank 仓库条目是否完全没填（保存时丢弃）
+func (g GitProfile) IsBlank() bool {
+	return strings.TrimSpace(g.Name) == "" && strings.TrimSpace(g.RepoURL) == "" &&
+		strings.TrimSpace(g.Username) == "" && strings.TrimSpace(g.Token) == "" && strings.TrimSpace(g.Branch) == ""
+}
+
+// DisplayName 仓库显示名：没填名称时取仓库地址最后一段（去掉 .git）
+func (g GitProfile) DisplayName() string {
+	if n := strings.TrimSpace(g.Name); n != "" {
+		return n
+	}
+	u := strings.TrimSuffix(strings.TrimRight(strings.TrimSpace(g.RepoURL), "/"), ".git")
+	if i := strings.LastIndexAny(u, "/:"); i >= 0 {
+		u = u[i+1:]
+	}
+	if u == "" {
+		return "未命名仓库"
+	}
+	return u
+}
+
+// NormalizeRepos 整理仓库列表（原地修改）：
+//   - 旧版只有单个 Git 时迁移为列表第一项并设为默认；
+//   - 丢弃空条目、补齐 ID、保证有且仅有一个默认（没有则取第一个）；
+//   - Git 字段同步为默认仓库（没有仓库则清空），供旧逻辑继续使用。
+func (p *DeveloperProfile) NormalizeRepos() {
+	if len(p.Repos) == 0 && !p.Git.IsBlank() {
+		g := p.Git
+		g.Default = true
+		p.Repos = []GitProfile{g}
+	}
+	out := make([]GitProfile, 0, len(p.Repos))
+	used := map[string]bool{}
+	for _, r := range p.Repos {
+		if r.IsBlank() {
+			continue
+		}
+		r.ID = strings.TrimSpace(r.ID)
+		r.Name = strings.TrimSpace(r.Name)
+		r.RepoURL = strings.TrimSpace(r.RepoURL)
+		r.Username = strings.TrimSpace(r.Username)
+		r.Branch = strings.TrimSpace(r.Branch)
+		if r.ID == "" || used[r.ID] {
+			r.ID = ""
+		}
+		out = append(out, r)
+		if r.ID != "" {
+			used[r.ID] = true
+		}
+	}
+	next := 1
+	for i := range out {
+		if out[i].ID != "" {
+			continue
+		}
+		for used[fmt.Sprintf("repo-%d", next)] {
+			next++
+		}
+		out[i].ID = fmt.Sprintf("repo-%d", next)
+		used[out[i].ID] = true
+	}
+	def := -1
+	for i := range out {
+		if out[i].Default && def < 0 {
+			def = i
+		}
+		out[i].Default = false
+	}
+	if def < 0 && len(out) > 0 {
+		def = 0
+	}
+	if def >= 0 {
+		out[def].Default = true
+		p.Git = out[def]
+	} else {
+		p.Git = GitProfile{}
+	}
+	if len(out) == 0 {
+		out = nil
+	}
+	p.Repos = out
+}
+
+// RepoByID 按 ID 查仓库（未找到返回 nil）
+func (p DeveloperProfile) RepoByID(id string) *GitProfile {
+	for i := range p.Repos {
+		if p.Repos[i].ID == id {
+			r := p.Repos[i]
+			return &r
+		}
+	}
+	return nil
 }
 
 // UserProfileInfo 项目人员信息 (姓名、飞书 Open ID、头像 URL 等)
@@ -150,10 +257,11 @@ type Message struct {
 
 // DispatchTaskReq 发起开发任务到飞书群话题的请求体
 type DispatchTaskReq struct {
-	TaskID            string `json:"task_id"`            // 任务ID
-	ConversationTitle string `json:"conversation_title"` // 会话主题
-	InitialPrompt     string `json:"initial_prompt"`     // 对呆呆鸟的首次发言/指令
-	AttachDevProfile  bool   `json:"attach_dev_profile"` // 是否附带个人开发机与Git凭据私密文档（仅本人可见）
+	TaskID            string   `json:"task_id"`            // 任务ID
+	ConversationTitle string   `json:"conversation_title"` // 会话主题
+	InitialPrompt     string   `json:"initial_prompt"`     // 对呆呆鸟的首次发言/指令
+	AttachDevProfile  bool     `json:"attach_dev_profile"` // 是否附带个人开发机与Git凭据私密文档（仅本人可见）
+	RepoIDs           []string `json:"repo_ids,omitempty"` // 本次涉及的仓库（个人配置中的仓库 ID），只在附带私密文档时写入话题
 }
 
 // SendMessageReq 在指定会话中发送消息的请求体
