@@ -47,3 +47,21 @@ func TestReorderTasks_Mock(t *testing.T) {
 		}
 	}
 }
+
+// 新行补排序：父记录已不在清单的行算一级，新行排到一级末尾
+func TestFillMissingSortOrders_DanglingParentIsRoot(t *testing.T) {
+	svc, _ := newMockService(t)
+	tasks := []*model.Task{
+		{BitableRecordID: "recA", ParentRecordID: "recGone", SortOrder: 10, SeqNo: 1},
+		{BitableRecordID: "recB", ParentRecordID: "recGone2", SortOrder: 490, SeqNo: 2},
+		{BitableRecordID: "recC", SortOrder: 0, SeqNo: 124},
+		{BitableRecordID: "recD", SortOrder: 0, SeqNo: 123},
+	}
+	svc.fillMissingSortOrders(tasks, "排序") // mock 模式回写失败只记日志
+	if tasks[3].SortOrder != 500 || tasks[2].SortOrder != 510 {
+		t.Fatalf("got D=%v C=%v, want 500/510", tasks[3].SortOrder, tasks[2].SortOrder)
+	}
+	if tasks[0].ParentRecordID != "" || tasks[1].ParentRecordID != "" {
+		t.Fatalf("dangling parent not cleared")
+	}
+}

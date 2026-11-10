@@ -26,6 +26,7 @@ func sortFieldName(name string) string {
 // fillMissingSortOrders 给「排序」为空的任务补值：排到同一父项分组末尾（按原序号先后），并回写多维表格。
 // 回写失败只记日志，本地仍按补的值显示，下次同步再试。
 func (s *WorkbenchService) fillMissingSortOrders(tasks []*model.Task, fieldName string) {
+	dropDanglingParents(tasks)
 	maxByParent := map[string]float64{}
 	var missing []*model.Task
 	for _, t := range tasks {
@@ -126,4 +127,20 @@ func parentOf(t *model.Task, records map[string]bool) string {
 		return t.ParentRecordID
 	}
 	return ""
+}
+
+// dropDanglingParents 父记录已不在清单里（被删除的父行，飞书关联字段仍残留其 record_id）时按一级处理，
+// 与页面树形展示、拖动分组保持一致，避免把这类行当成另一个分组。
+func dropDanglingParents(tasks []*model.Task) {
+	records := make(map[string]bool, len(tasks))
+	for _, t := range tasks {
+		if t != nil && t.BitableRecordID != "" {
+			records[t.BitableRecordID] = true
+		}
+	}
+	for _, t := range tasks {
+		if t != nil && t.ParentRecordID != "" && !records[t.ParentRecordID] {
+			t.ParentRecordID = ""
+		}
+	}
 }
