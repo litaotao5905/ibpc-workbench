@@ -144,10 +144,6 @@
               <option value="na">不涉及</option>
             </select>
 
-            <select id="taskGroupBySelect" class="status-dropdown-filter group-by-select" title="选择分组字段（按浏览器记住）">
-              <option value="功能菜单">按「功能菜单」分组</option>
-            </select>
-
             <button type="button" class="btn-tree-all" id="treeToggleAllBtn" data-tree-all="collapse" hidden>全部收起</button>
 
             <div class="filter-meta">
@@ -376,7 +372,7 @@
                     <label for="cfgParentField">父子项关联字段</label>
                     <input type="text" id="cfgParentField" list="cfgParentFieldList" placeholder="父记录 6" />
                     <datalist id="cfgParentFieldList"></datalist>
-                    <small class="form-hint">开发清单选择「按父子项分组」时，用多维表格里的这个关联字段确定父项与子项。默认「父记录 6」</small>
+                    <small class="form-hint">开发清单按这个关联字段显示父项与子项的层级。默认「父记录 6」</small>
                   </div>
                   <div class="form-group admin-only">
                     <label for="cfgBitableTableId">关联数据表（表名 / Table ID）</label>

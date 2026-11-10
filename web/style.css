@@ -2007,3 +2007,9 @@ body.is-admin .member-only { display: none !important; }
 .group-row.is-dragging td { opacity: .45; }
 .group-row.drop-before td { box-shadow: inset 0 2px 0 var(--primary); }
 .group-row.drop-after td { box-shadow: inset 0 -2px 0 var(--primary); }
+
+/* 开发清单父子层级 */
+.tree-caret { width: 20px; height: 20px; padding: 0; border: 0; background: transparent; color: var(--text-2); cursor: pointer; font-size: 12px; flex-shrink: 0; border-radius: 4px; }
+.tree-caret:hover { background: #EEF0F4; color: var(--text-1); }
+.tree-caret-gap { display: inline-block; width: 20px; flex-shrink: 0; }
+.task-row.is-context td { opacity: .6; }

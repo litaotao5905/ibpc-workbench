@@ -160,23 +160,3 @@ func TestFieldDisplayText(t *testing.T) {
 		}
 	}
 }
-
-// 服务方法（mock）：按组顺序重排并写本地
-func TestReorderTaskGroups_Mock(t *testing.T) {
-	svc, store := newMockService(t)
-	if err := store.ReplaceTasks([]*model.Task{
-		gt("a1", "A", 10, 1), gt("b1", "B", 20, 2), gt("a2", "A", 30, 3),
-	}); err != nil {
-		t.Fatal(err)
-	}
-	if err := svc.ReorderTaskGroups([]string{"B", "A"}); err != nil {
-		t.Fatal(err)
-	}
-	m := map[string]float64{}
-	for _, x := range store.GetAllTasks() {
-		m[x.ID] = x.SortOrder
-	}
-	if m["b1"] != 10 || m["a1"] != 20 || m["a2"] != 30 {
-		t.Fatalf("got %v", m)
-	}
-}

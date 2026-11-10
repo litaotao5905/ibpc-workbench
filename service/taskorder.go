@@ -265,34 +265,6 @@ func planMissingSortOrders(tasks []*model.Task, groupOf func(*model.Task) string
 	return changes, false
 }
 
-// ReorderTaskGroups 按给定的功能菜单组顺序把全部开发项重排成 10、20、30…（组连续、组内保持现有先后），
-// 只把值有变化的记录回写多维表格「排序」。未列出的组按当前最小排序追加在后，空值组（""）最后。
-// 本地立即生效，多维表格由后台队列异步回写（离线 / mock 只改本地）。
-func (s *WorkbenchService) ReorderTaskGroups(groups []string) error {
-	snap := s.cfg.Snapshot()
-	all := s.store.GetAllTasks()
-	changes := contiguousGroupOrder(all, moduleGroupOf(snap.Bitable.FieldMapping.Module), groups)
-	if len(changes) == 0 {
-		return nil
-	}
-	local := make(map[string]float64, len(changes))
-	remote := map[string]float64{}
-	for t, v := range changes {
-		local[t.ID] = v
-		if t.BitableRecordID != "" {
-			remote[t.BitableRecordID] = v
-		}
-	}
-	// 本地先生效、立即返回；多维表格「排序」由后台队列合并回写（见 sortwriteback.go）
-	if err := s.store.SetTaskSortOrders(local); err != nil {
-		return err
-	}
-	if !isOffline(&snap) {
-		s.queueSortWriteback(sortFieldName(snap.Bitable.FieldMapping.Sort), remote)
-	}
-	return nil
-}
-
 // ReorderTasks 调整一组开发项的相对顺序（全员共用一份），并回写多维表格「排序」字段。
 // orderedTaskIDs 是页面上同一分组内、拖动后的可见顺序：把这些任务现有的排序值从小到大
 // 依次分给新顺序，其他任务的排序值不动，因此按任何字段分组、或带筛选时拖动都不会打乱别处。
