@@ -342,7 +342,7 @@
           <p class="m-admin-desktop-note admin-only">字段映射和成员管理请在桌面浏览器中操作。手机上仍可保存自己的开发机、Git，以及完成飞书个人授权。</p>
 
           <div class="settings-panes-card">
-            <p class="member-only settings-scope-note" id="settingsScopeNote">你是成员。这里只能保存自己的开发机与 Git；飞书应用、多维表格和成员名单由管理员维护。「和我相关」按当前登录的飞书姓名过滤。</p>
+            <p class="member-only settings-scope-note" id="settingsScopeNote">你是成员。这里只能保存自己的开发机与 Git；飞书应用、多维表格和成员名单由管理员维护。「和我相关」按下面的「我的姓名」过滤（默认是你的飞书姓名）。</p>
             <!-- Pane 1: 开发机与 Git -->
             <div class="pane active" id="settingsPaneDeveloper">
               <div class="security-banner">
@@ -358,9 +358,9 @@
                   <div class="form-group">
                     <label for="cfgCurrentUser">我的姓名 / 开发者过滤标识</label>
                     <input type="text" id="cfgCurrentUser" placeholder="例如: 张三" />
-                    <small class="form-hint">用于过滤开发清单中“和我相关”的开发任务</small>
+                    <small class="form-hint">用于过滤开发清单中“和我相关”的开发任务。默认是你的飞书姓名；多维表格里「开发人员」写的是别的名字时，改成那个名字再保存</small>
                   </div>
-                  <div class="form-group">
+                  <div class="form-group admin-only">
                     <label for="cfgBitableTableId">关联数据表（表名 / Table ID）</label>
                     <div class="input-with-btn">
                       <input type="text" id="cfgBitableTableId" placeholder="开发清单 或 tbl...，也可粘贴浏览器完整链接" />

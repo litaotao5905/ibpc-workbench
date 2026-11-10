@@ -72,9 +72,11 @@ type envOverride struct {
 }
 
 type AppConfig struct {
-	Server    ServerConfig           `yaml:"server" json:"server"`
-	Feishu    FeishuConfig           `yaml:"feishu" json:"feishu"`
-	Bitable   BitableConfig          `yaml:"bitable" json:"bitable"`
+	Server  ServerConfig  `yaml:"server" json:"server"`
+	Feishu  FeishuConfig  `yaml:"feishu" json:"feishu"`
+	Bitable BitableConfig `yaml:"bitable" json:"bitable"`
+	// Developer 已废弃，仅为兼容旧版 config.yaml 的解析而保留，运行时不再读写。
+	// 开发者画像（开发机 / Git）按人保存在 store 里；旧文件里残留的 developer 段含有密码和 Token，请手动删除。
 	Developer model.DeveloperProfile `yaml:"developer" json:"developer"`
 
 	filePath string `yaml:"-" json:"-"`
@@ -201,26 +203,7 @@ func (c *AppConfig) applyDefaults() {
 		fm.Module = "功能菜单"
 	}
 
-	// 开发者个人配置默认值
-	if c.Developer.DeveloperName == "" {
-		c.Developer.DeveloperName = c.Feishu.MyUserName
-		if c.Developer.DeveloperName == "" {
-			c.Developer.DeveloperName = "李涛涛"
-		}
-	}
-	if c.Developer.Server.Port == 0 {
-		c.Developer.Server.Port = 22
-	}
-	if c.Developer.Server.Host == "" {
-		c.Developer.Server.Host = "192.168.1.120"
-		c.Developer.Server.Username = "work"
-		c.Developer.Server.WorkDir = "/home/work/workspace/ibpc-project"
-	}
-	if c.Developer.Git.RepoURL == "" {
-		c.Developer.Git.RepoURL = "https://gitlab.example.com/ibpc/ibpc-core.git"
-		c.Developer.Git.Branch = "feature/DEV-2026"
-		c.Developer.Git.Username = "litaotao"
-	}
+	// 注意：不再给 Developer 填任何默认值。开发机 / Git 画像按人保存，每个人首次使用时自己填写。
 }
 
 // strField 返回可被环境变量覆盖的字符串字段指针（key 为 YAML 路径）
@@ -444,24 +427,92 @@ func (c *AppConfig) ToSafeWeb() SafeConfigForWeb {
 
 	snap.Feishu.AppSecret = maskSecret(snap.Feishu.AppSecret)
 
-	safeDev := snap.Developer
-	safeDev.Server.Password = maskSecret(safeDev.Server.Password)
-	safeDev.Server.SSHKey = maskSecret(safeDev.Server.SSHKey)
-	safeDev.Git.Token = maskSecret(safeDev.Git.Token)
-	if safeDev.CustomEnv != nil {
-		masked := make(map[string]string, len(safeDev.CustomEnv))
-		for k, v := range safeDev.CustomEnv {
-			masked[k] = maskSecret(v)
-		}
-		safeDev.CustomEnv = masked
-	}
-
 	return SafeConfigForWeb{
 		Server:    snap.Server,
 		Feishu:    snap.Feishu,
 		Bitable:   snap.Bitable,
-		Developer: safeDev,
+		Developer: MaskDeveloperProfile(snap.Developer),
 	}
+}
+
+// MaskDeveloperProfile 返回密码 / 私钥 / Token / 环境变量值已打码的画像副本（供页面展示，不改动入参）
+func MaskDeveloperProfile(dev model.DeveloperProfile) model.DeveloperProfile {
+	dev.Server.Password = maskSecret(dev.Server.Password)
+	dev.Server.SSHKey = maskSecret(dev.Server.SSHKey)
+	dev.Git.Token = maskSecret(dev.Git.Token)
+	if dev.CustomEnv != nil {
+		masked := make(map[string]string, len(dev.CustomEnv))
+		for k, v := range dev.CustomEnv {
+			masked[k] = maskSecret(v)
+		}
+		dev.CustomEnv = masked
+	}
+	return dev
+}
+
+// MergeDeveloperProfile 把页面提交的画像合并进已保存的画像（纯函数，结果与入参不共享 map）。规则：
+// 字符串字段去空白后非空才覆盖；端口大于 0 才覆盖；密码 / 私钥 / Token 为空或等于掩码视为未修改；
+// CustomEnv 提交了才整体替换，值为掩码的键保留原值（原来没有该键则丢弃）。
+func MergeDeveloperProfile(old, req model.DeveloperProfile) model.DeveloperProfile {
+	out := old
+	out.CustomEnv = maps.Clone(old.CustomEnv)
+
+	setIfNonEmpty(&out.DeveloperName, req.DeveloperName)
+	setIfNonEmpty(&out.EmployeeID, req.EmployeeID)
+	setIfNonEmpty(&out.FeishuOpenID, req.FeishuOpenID)
+
+	setIfNonEmpty(&out.Server.Host, req.Server.Host)
+	if req.Server.Port > 0 {
+		out.Server.Port = req.Server.Port
+	}
+	setIfNonEmpty(&out.Server.Username, req.Server.Username)
+	setIfNonEmpty(&out.Server.WorkDir, req.Server.WorkDir)
+	if !isUnchangedSecret(req.Server.Password) {
+		out.Server.Password = req.Server.Password
+	}
+	if !isUnchangedSecret(req.Server.SSHKey) {
+		out.Server.SSHKey = req.Server.SSHKey
+	}
+
+	setIfNonEmpty(&out.Git.RepoURL, req.Git.RepoURL)
+	setIfNonEmpty(&out.Git.Username, req.Git.Username)
+	setIfNonEmpty(&out.Git.Branch, req.Git.Branch)
+	if !isUnchangedSecret(req.Git.Token) {
+		out.Git.Token = req.Git.Token
+	}
+
+	if req.CustomEnv != nil {
+		merged := make(map[string]string, len(req.CustomEnv))
+		for k, v := range req.CustomEnv {
+			if v == MaskedValue {
+				if o, ok := old.CustomEnv[k]; ok {
+					merged[k] = o
+				}
+				continue
+			}
+			merged[k] = v
+		}
+		out.CustomEnv = merged
+	}
+	if out.Server.Port == 0 {
+		out.Server.Port = 22
+	}
+	return out
+}
+
+// ForMember 返回面向普通成员的裁剪版本：只保留页面必需的非敏感字段。
+// 飞书应用 / 群 / 机器人 / 回调地址、多维表格 app_token 与视图、监听地址与数据目录都属于租户配置，成员不需要，也不该拿到。
+// developer 原样保留（调用方应换成登录人自己的画像）。
+func (c SafeConfigForWeb) ForMember() SafeConfigForWeb {
+	var out SafeConfigForWeb
+	out.Server.Mock = c.Server.Mock
+	out.Feishu.GroupName = c.Feishu.GroupName
+	out.Feishu.BotName = c.Feishu.BotName
+	out.Bitable.Enabled = c.Bitable.Enabled
+	out.Bitable.TableID = c.Bitable.TableID
+	out.Bitable.FieldMapping = c.Bitable.FieldMapping
+	out.Developer = c.Developer
+	return out
 }
 
 // validateRedirectURI 校验 OAuth 回调地址：http/https 且 Host 非空
@@ -542,105 +593,12 @@ func (c *AppConfig) UpdateFromWeb(req SafeConfigForWeb) error {
 	setIfNonEmpty(&fm.Deadline, rfm.Deadline)
 	setIfNonEmpty(&fm.Module, rfm.Module)
 
-	// 开发者个人配置（保留未修改的密码/Token）
-	setIfNonEmpty(&c.Developer.DeveloperName, req.Developer.DeveloperName)
-	setIfNonEmpty(&c.Developer.EmployeeID, req.Developer.EmployeeID)
-	setIfNonEmpty(&c.Developer.FeishuOpenID, req.Developer.FeishuOpenID)
-
-	setIfNonEmpty(&c.Developer.Server.Host, req.Developer.Server.Host)
-	if req.Developer.Server.Port > 0 {
-		c.Developer.Server.Port = req.Developer.Server.Port
-	}
-	setIfNonEmpty(&c.Developer.Server.Username, req.Developer.Server.Username)
-	setIfNonEmpty(&c.Developer.Server.WorkDir, req.Developer.Server.WorkDir)
-	if !isUnchangedSecret(req.Developer.Server.Password) {
-		c.Developer.Server.Password = req.Developer.Server.Password
-	}
-	if !isUnchangedSecret(req.Developer.Server.SSHKey) {
-		c.Developer.Server.SSHKey = req.Developer.Server.SSHKey
-	}
-
-	setIfNonEmpty(&c.Developer.Git.RepoURL, req.Developer.Git.RepoURL)
-	setIfNonEmpty(&c.Developer.Git.Username, req.Developer.Git.Username)
-	setIfNonEmpty(&c.Developer.Git.Branch, req.Developer.Git.Branch)
-	if !isUnchangedSecret(req.Developer.Git.Token) {
-		c.Developer.Git.Token = req.Developer.Git.Token
-	}
-
-	// 扩展环境变量：请求提交了 map 才整体替换；值为掩码的键保留原值
-	if req.Developer.CustomEnv != nil {
-		merged := make(map[string]string, len(req.Developer.CustomEnv))
-		for k, v := range req.Developer.CustomEnv {
-			if v == MaskedValue {
-				if old, ok := c.Developer.CustomEnv[k]; ok {
-					merged[k] = old
-				}
-				continue
-			}
-			merged[k] = v
-		}
-		c.Developer.CustomEnv = merged
-	}
+	// 注意：开发者画像（开发机 / Git）按人保存在 store 里，不再经由这里写入全局配置。
 
 	c.applyDefaults()
 
 	if err := c.saveLocked(); err != nil {
 		// 写盘失败则回滚内存修改，保持内存与文件一致
-		c.Server, c.Feishu, c.Bitable, c.Developer = backup.Server, backup.Feishu, backup.Bitable, backup.Developer
-		return err
-	}
-	return nil
-}
-
-// UpdatePersonalFromWeb 只更新开发者个人画像（开发机 / Git）。
-// 飞书应用、群、OAuth 回调、监听地址和多维表格等租户配置保持不变，供成员保存个人环境时使用。
-func (c *AppConfig) UpdatePersonalFromWeb(dev model.DeveloperProfile) error {
-	cfgMu.Lock()
-	defer cfgMu.Unlock()
-
-	backup := c.copyLocked()
-
-	setIfNonEmpty(&c.Developer.DeveloperName, dev.DeveloperName)
-	setIfNonEmpty(&c.Developer.EmployeeID, dev.EmployeeID)
-	setIfNonEmpty(&c.Developer.FeishuOpenID, dev.FeishuOpenID)
-
-	setIfNonEmpty(&c.Developer.Server.Host, dev.Server.Host)
-	if dev.Server.Port > 0 {
-		c.Developer.Server.Port = dev.Server.Port
-	}
-	setIfNonEmpty(&c.Developer.Server.Username, dev.Server.Username)
-	setIfNonEmpty(&c.Developer.Server.WorkDir, dev.Server.WorkDir)
-	if !isUnchangedSecret(dev.Server.Password) {
-		c.Developer.Server.Password = dev.Server.Password
-	}
-	if !isUnchangedSecret(dev.Server.SSHKey) {
-		c.Developer.Server.SSHKey = dev.Server.SSHKey
-	}
-
-	setIfNonEmpty(&c.Developer.Git.RepoURL, dev.Git.RepoURL)
-	setIfNonEmpty(&c.Developer.Git.Username, dev.Git.Username)
-	setIfNonEmpty(&c.Developer.Git.Branch, dev.Git.Branch)
-	if !isUnchangedSecret(dev.Git.Token) {
-		c.Developer.Git.Token = dev.Git.Token
-	}
-
-	if dev.CustomEnv != nil {
-		merged := make(map[string]string, len(dev.CustomEnv))
-		for k, v := range dev.CustomEnv {
-			if v == MaskedValue {
-				if old, ok := c.Developer.CustomEnv[k]; ok {
-					merged[k] = old
-				}
-				continue
-			}
-			merged[k] = v
-		}
-		c.Developer.CustomEnv = merged
-	}
-
-	c.applyDefaults()
-
-	if err := c.saveLocked(); err != nil {
 		c.Server, c.Feishu, c.Bitable, c.Developer = backup.Server, backup.Feishu, backup.Bitable, backup.Developer
 		return err
 	}

@@ -1,6 +1,9 @@
 package model
 
-import "time"
+import (
+	"strings"
+	"time"
+)
 
 // TaskStatus 开发任务状态枚举
 type TaskStatus string
@@ -49,6 +52,11 @@ type DeveloperProfile struct {
 	Server        ServerProfile     `yaml:"server" json:"server"`                 // 专属开发机
 	Git           GitProfile        `yaml:"git" json:"git"`                       // Git 账号与仓库
 	CustomEnv     map[string]string `yaml:"custom_env" json:"custom_env"`         // 扩展环境变量
+}
+
+// IsEmpty 开发机与 Git 都还没填写（用来拦住「附带开发环境」生成一份空文档）
+func (p DeveloperProfile) IsEmpty() bool {
+	return strings.TrimSpace(p.Server.Host) == "" && strings.TrimSpace(p.Git.RepoURL) == ""
 }
 
 // UserProfileInfo 项目人员信息 (姓名、飞书 Open ID、头像 URL 等)

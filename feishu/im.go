@@ -146,7 +146,9 @@ func (s *IMService) ResolveChatID() (string, error) {
 // DispatchTaskTopic 以开发者本人身份在 iBPC 呆呆鸟协同群发起一个话题帖子（task 可为 nil，表示通用协同）。
 // 消息只包含开发项编号/标题/功能菜单/备注等非敏感信息与用户指令；开发机与 Git 连接信息只以私密文档链接形式出现，
 // 正文中不得出现 IP、账号、密码、Token、仓库地址、分支等任何连接信息。成功后返回 message_id 和 thread_id。
-func (s *IMService) DispatchTaskTopic(task *model.Task, convTitle, initialPrompt string, secureDoc *SecureDocResult) (messageID, threadID string, err error) {
+//
+// initiatorName 是发起这次话题的登录人姓名（通用协同话题会写进「【发起人】」），不再取配置里的全局姓名。
+func (s *IMService) DispatchTaskTopic(task *model.Task, convTitle, initialPrompt string, secureDoc *SecureDocResult, initiatorName string) (messageID, threadID string, err error) {
 	chatID, err := s.ResolveChatID()
 	if err != nil {
 		return "", "", err
@@ -172,7 +174,7 @@ func (s *IMService) DispatchTaskTopic(task *model.Task, convTitle, initialPrompt
 		}
 	}
 
-	contentParagraphs := buildTopicParagraphs(task, convTitle, initialPrompt, secureDoc, s.cfg.Feishu.MyUserName)
+	contentParagraphs := buildTopicParagraphs(task, convTitle, initialPrompt, secureDoc, strings.TrimSpace(initiatorName))
 
 	postBody := map[string]interface{}{
 		"zh_cn": map[string]interface{}{
@@ -210,7 +212,8 @@ func (s *IMService) DispatchTaskTopic(task *model.Task, convTitle, initialPrompt
 	return resp.Data.MessageID, tID, nil
 }
 
-// buildTopicParagraphs 构建话题首条富文本（post）段落。只使用任务的非敏感字段、用户指令和私密文档链接。
+// buildTopicParagraphs 构建话题首条富文本（post）段落。只使用任务的非敏感字段、用户指令和私密文档 ID（纯文本）。
+// myName 是发起人姓名（登录人），仅通用协同话题会写出来。
 func buildTopicParagraphs(task *model.Task, convTitle, initialPrompt string, secureDoc *SecureDocResult, myName string) [][]map[string]interface{} {
 	var paragraphs [][]map[string]interface{}
 	text := func(t string) map[string]interface{} {
@@ -268,10 +271,13 @@ func buildTopicParagraphs(task *model.Task, convTitle, initialPrompt string, sec
 		paragraphs = append(paragraphs, p2)
 	}
 
-	// 段落 3: 私密文档链接（仅链接；连接信息本身只在开发者本人可见的私密文档中）
-	if secureDoc != nil && strings.TrimSpace(secureDoc.DocURL) != "" {
+	// 段落 3: 私密文档引用。只发文档 ID（纯文本），绝不发文档链接：
+	// 飞书会把消息里的云文档链接识别成可点击的文档卡片，并展开内容预览，权限就不可控了
+	// （实际发生过：预览把文档里的密码展示给了群里的人）。连接信息本身只在发起人本人的私密文档里。
+	if secureDoc != nil && strings.TrimSpace(secureDoc.DocToken) != "" {
 		paragraphs = append(paragraphs, []map[string]interface{}{
-			text(fmt.Sprintf("🔒 开发机与 Git 连接信息：%s（私密文档，仅本人可见；请以我的身份读取，切勿在群内回显其中任何内容）", secureDoc.DocURL)),
+			text("🔒 开发机与 Git 连接信息已写入发起人的私密云文档（仅本人可见，已关闭链接分享）。请以发起人本人的身份读取，切勿在群内回显其中任何内容。\n"),
+			text(fmt.Sprintf("私密文档 ID（纯文本，非链接）：%s", strings.TrimSpace(secureDoc.DocToken))),
 		})
 	}
 
@@ -358,14 +364,8 @@ func (s *IMService) FetchGroupTopics(chatID string) ([]*FeishuTopic, error) {
 			senderName, senderAvatar = s.userLookup(it.Sender.ID)
 		}
 		if senderName == "" {
-			if it.Sender.ID == s.cfg.Developer.FeishuOpenID || it.Sender.ID == s.cfg.Feishu.MyUserID {
+			if it.Sender.ID != "" && it.Sender.ID == s.cfg.Feishu.MyUserID && s.cfg.Feishu.MyUserName != "" {
 				senderName = s.cfg.Feishu.MyUserName
-				if senderName == "" {
-					senderName = s.cfg.Developer.DeveloperName
-				}
-				if senderName == "" {
-					senderName = "李涛涛"
-				}
 				if s.userLookup != nil {
 					_, senderAvatar = s.userLookup(senderName)
 				}
@@ -817,26 +817,14 @@ func (s *IMService) parseFeishuMessage(raw rawFeishuMessage) *model.Message {
 			msg.SenderName = "呆呆鸟"
 		}
 		msg.SenderAvatar = "https://s1-imfile.feishucdn.com/static-resource/v1/v3_0013i_62c3c241-fd87-4e38-be56-05b699bf1b2g~?image_size=100x100&cut_type=&quality=&format=jpeg&sticker_format=.webp"
-	} else if raw.Sender.ID == s.cfg.Feishu.MyUserID || raw.Sender.ID == "ou_addef40d53fdd4b54cd6011bbe9cc01c" {
-		msg.SenderType = "user"
-		msg.SenderName = s.cfg.Feishu.MyUserName
-		if msg.SenderName == "" {
-			msg.SenderName = "李涛涛"
-		}
-		if s.userLookup != nil {
-			if name, avatar := s.userLookup(raw.Sender.ID); avatar != "" {
-				msg.SenderAvatar = avatar
-				if name != "" {
-					msg.SenderName = name
-				}
-			}
-		}
-		if msg.SenderAvatar == "" {
-			msg.SenderAvatar = "https://s1-imfile.feishucdn.com/static-resource/v1/v3_00i2_90d3d546-c9eb-4555-a610-e0d39a8deb6g~?image_size=72x72&cut_type=default-face&quality=&format=jpeg&sticker_format=.webp"
-		}
 	} else {
 		msg.SenderType = "user"
 		msg.SenderName = "项目协作者"
+		// 不再写死某个人的 Open ID / 姓名 / 头像：名字与头像一律按 Open ID 反查（工作台成员、通讯录），
+		// 只有反查不到时，才对配置里的「当前开发者」兜底用配置的名字。
+		if s.cfg.Feishu.MyUserID != "" && raw.Sender.ID == s.cfg.Feishu.MyUserID && s.cfg.Feishu.MyUserName != "" {
+			msg.SenderName = s.cfg.Feishu.MyUserName
+		}
 		if s.userLookup != nil {
 			if name, avatar := s.userLookup(raw.Sender.ID); name != "" || avatar != "" {
 				if name != "" {

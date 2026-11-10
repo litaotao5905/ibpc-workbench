@@ -79,17 +79,69 @@ func TestUserAuthIndexedByOpenID(t *testing.T) {
 	if got := st.GetUserAuthByOpenID(b.OpenID); got == nil || got.AccessToken != "u-b" {
 		t.Fatalf("乙的令牌丢失: %+v", got)
 	}
-	if err := st.ClearUserAuth(); err != nil {
+
+	// 旧版单槽不再是「最近一次保存授权的人」：普通成员的令牌只进按 open_id 的索引
+	if st.GetUserAuth() != nil {
+		t.Fatalf("成员的令牌不应写入旧版单槽: %+v", st.GetUserAuth())
+	}
+	adm := &model.FeishuUserAuth{OpenID: model.SeedAdminOpenID, AccessToken: "u-adm", Name: "管理员"}
+	if err := st.SaveUserAuth(adm); err != nil {
+		t.Fatal(err)
+	}
+	if got := st.GetUserAuth(); got == nil || got.OpenID != model.SeedAdminOpenID {
+		t.Fatalf("种子管理员的令牌应写入单槽: %+v", got)
+	}
+	// 乙刷新令牌（再次保存）后，单槽仍是管理员，不会被覆盖
+	b.AccessToken = "u-b2"
+	if err := st.SaveUserAuth(b); err != nil {
+		t.Fatal(err)
+	}
+	if got := st.GetUserAuth(); got == nil || got.OpenID != model.SeedAdminOpenID || got.AccessToken != "u-adm" {
+		t.Fatalf("乙保存令牌不应冲掉单槽里的管理员: %+v", got)
+	}
+
+	// 只删乙：甲、管理员的令牌和单槽都不受影响
+	if err := st.DeleteUserAuth(b.OpenID); err != nil {
+		t.Fatal(err)
+	}
+	if st.GetUserAuthByOpenID(b.OpenID) != nil {
+		t.Fatal("乙的令牌应被删除")
+	}
+	if got := st.GetUserAuthByOpenID(a.OpenID); got == nil || got.AccessToken != "u-a" {
+		t.Fatalf("删除乙不应影响甲: %+v", got)
+	}
+	if got := st.GetUserAuth(); got == nil || got.OpenID != model.SeedAdminOpenID {
+		t.Fatalf("删除乙不应清掉管理员的单槽: %+v", got)
+	}
+	if got := st.GetUserAuthByOpenID(model.SeedAdminOpenID); got == nil {
+		t.Fatal("删除乙不应影响管理员")
+	}
+}
+
+func TestDeleteUserAuth_LegacySlotWithoutOpenIDBelongsToSeedAdmin(t *testing.T) {
+	st, err := NewStore(t.TempDir())
+	if err != nil {
+		t.Fatal(err)
+	}
+	// 单用户时代遗留：没有 open_id 的令牌
+	if err := st.SaveUserAuth(&model.FeishuUserAuth{AccessToken: "legacy"}); err != nil {
+		t.Fatal(err)
+	}
+	if got := st.GetUserAuth(); got == nil || got.AccessToken != "legacy" {
+		t.Fatalf("无 open_id 的令牌应写入单槽: %+v", got)
+	}
+	other := "ou_cccccccccccccccccccccccccccccccc"
+	if err := st.DeleteUserAuth(other); err != nil {
+		t.Fatal(err)
+	}
+	if st.GetUserAuth() == nil {
+		t.Fatal("别人删除授权不应清掉遗留单槽")
+	}
+	if err := st.DeleteUserAuth(model.SeedAdminOpenID); err != nil {
 		t.Fatal(err)
 	}
 	if st.GetUserAuth() != nil {
-		t.Fatal("单槽应被清除")
-	}
-	if got := st.GetUserAuthByOpenID(a.OpenID); got == nil || got.AccessToken != "u-a" {
-		t.Fatalf("清除最近一条不应删掉其他人的令牌: %+v", got)
-	}
-	if st.GetUserAuthByOpenID(b.OpenID) != nil {
-		t.Fatal("最近保存的乙应随单槽一起清除")
+		t.Fatal("种子管理员删除授权时，遗留单槽应一并清掉")
 	}
 }
 

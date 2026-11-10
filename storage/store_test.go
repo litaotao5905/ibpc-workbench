@@ -319,37 +319,6 @@ func TestStore_NoSeedWithoutMock(t *testing.T) {
 	}
 }
 
-func TestStore_DevDocPersistAndClear(t *testing.T) {
-	store, dir := newSeededStore(t)
-	if store.GetDevDoc() != nil {
-		t.Fatalf("新库不应有凭据文档记录")
-	}
-	now := time.Now().Truncate(time.Second)
-	if err := store.SaveDevDoc(&model.DevDocRecord{Token: "doxcn_a", URL: "https://x/docx/doxcn_a", Hash: "h1", CreatedAt: now}); err != nil {
-		t.Fatalf("保存凭据文档记录失败: %v", err)
-	}
-	// 返回副本：修改不影响内部
-	got := store.GetDevDoc()
-	got.Token = "changed"
-	if store.GetDevDoc().Token != "doxcn_a" {
-		t.Errorf("GetDevDoc 应返回副本")
-	}
-	// 重启后仍在
-	reopened, err := NewStore(dir)
-	if err != nil {
-		t.Fatalf("重新打开 Store 失败: %v", err)
-	}
-	if rec := reopened.GetDevDoc(); rec == nil || rec.Hash != "h1" || !rec.CreatedAt.Equal(now) {
-		t.Fatalf("凭据文档记录未持久化: %+v", rec)
-	}
-	if err := reopened.ClearDevDoc(); err != nil {
-		t.Fatalf("清除凭据文档记录失败: %v", err)
-	}
-	if reopened.GetDevDoc() != nil {
-		t.Errorf("清除后应为 nil")
-	}
-}
-
 func TestStore_UpdateTaskStatusOption(t *testing.T) {
 	store, _ := newSeededStore(t)
 	task, err := store.UpdateTaskStatusOption("task_003", "开发状态", "进行中 40%", model.StatusInProgress, 40)

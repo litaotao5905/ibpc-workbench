@@ -31,6 +31,12 @@ func (s *Store) ensureMapsLocked() {
 	if s.data.Sessions == nil {
 		s.data.Sessions = map[string]*model.Session{}
 	}
+	if s.data.DevProfiles == nil {
+		s.data.DevProfiles = map[string]*model.DeveloperProfile{}
+	}
+	if s.data.DevDocs == nil {
+		s.data.DevDocs = map[string]*model.DevDocRecord{}
+	}
 }
 
 // ensureSeedLocked 保证种子管理员存在且角色为 admin，并把已停用的旧 ID 从管理员降为成员。
@@ -159,7 +165,9 @@ func (s *Store) DeleteUserAuth(openID string) error {
 	if openID != "" {
 		delete(s.data.UserAuths, openID)
 	}
-	if s.data.UserAuth != nil && (openID == "" || s.data.UserAuth.OpenID == openID) {
+	// 旧版单槽：属于该用户、或没有 open_id（单用户时代遗留，归种子管理员）时一并清掉；别人的不动
+	if s.data.UserAuth != nil && (openID == "" || s.data.UserAuth.OpenID == openID ||
+		(s.data.UserAuth.OpenID == "" && openID == model.SeedAdminOpenID)) {
 		s.data.UserAuth = nil
 	}
 	return s.save()
@@ -278,6 +286,8 @@ func (s *Store) RemoveWorkbenchUser(openID string) error {
 		}
 	}
 	delete(s.data.UserAuths, openID)
+	delete(s.data.DevProfiles, openID)
+	delete(s.data.DevDocs, openID)
 	if s.data.UserAuth != nil && s.data.UserAuth.OpenID == openID {
 		s.data.UserAuth = nil
 	}

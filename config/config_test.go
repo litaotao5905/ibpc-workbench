@@ -7,6 +7,8 @@ import (
 	"testing"
 
 	"gopkg.in/yaml.v3"
+
+	"ibpc-workbench/model"
 )
 
 func newTestConfig(t *testing.T) *AppConfig {
@@ -53,6 +55,9 @@ func TestUpdateFromWeb_KeepsUnsubmittedFields(t *testing.T) {
 	req.Bitable.FieldMapping.Deadline = ""
 	req.Bitable.FieldMapping.Title = "新标题列"
 	req.Feishu.AppID = ""
+	// 开发者画像按人保存，不再经由 UpdateFromWeb 写入全局配置：提交了也应被忽略
+	req.Developer.Server.Host = "9.9.9.9"
+	req.Developer.Server.Password = "overwrite-pwd"
 	req.Developer.CustomEnv = map[string]string{"A": MaskedValue, "C": "3"}
 
 	if err := cfg.UpdateFromWeb(req); err != nil {
@@ -75,14 +80,11 @@ func TestUpdateFromWeb_KeepsUnsubmittedFields(t *testing.T) {
 	if snap.Feishu.AppSecret != "secret-with-*-star" {
 		t.Errorf("掩码提交后密钥被修改")
 	}
-	if snap.Developer.Server.Password != "pwd" || snap.Developer.Git.Token != "tok" {
-		t.Errorf("掩码提交后开发机密码/Git Token 被修改")
+	if snap.Developer.Server.Host != "" || snap.Developer.Server.Password != "pwd" || snap.Developer.Git.Token != "tok" {
+		t.Errorf("UpdateFromWeb 不应再改动 developer 段: %+v", snap.Developer)
 	}
-	if snap.Developer.CustomEnv["A"] != "1" || snap.Developer.CustomEnv["C"] != "3" {
-		t.Errorf("CustomEnv 合并异常: %v", snap.Developer.CustomEnv)
-	}
-	if _, ok := snap.Developer.CustomEnv["B"]; ok {
-		t.Errorf("CustomEnv 中前端删除的键应被移除")
+	if snap.Developer.CustomEnv["A"] != "1" || snap.Developer.CustomEnv["B"] != "2" || len(snap.Developer.CustomEnv) != 2 {
+		t.Errorf("UpdateFromWeb 不应再改动 developer.custom_env: %v", snap.Developer.CustomEnv)
 	}
 
 	info, err := os.Stat(cfg.filePath)
@@ -169,26 +171,109 @@ func TestSave_DoesNotPersistEnvSecret(t *testing.T) {
 	}
 }
 
-func TestUpdatePersonalFromWebLeavesTenant(t *testing.T) {
+func TestMergeDeveloperProfile(t *testing.T) {
+	old := model.DeveloperProfile{
+		DeveloperName: "张三", EmployeeID: "E1",
+		Server:    model.ServerProfile{Host: "10.0.0.1", Port: 22, Username: "u", Password: "pwd", SSHKey: "key", WorkDir: "/w"},
+		Git:       model.GitProfile{RepoURL: "https://g/x.git", Username: "gu", Token: "tok", Branch: "main"},
+		CustomEnv: map[string]string{"A": "1", "B": "2"},
+	}
+	req := model.DeveloperProfile{
+		Server:    model.ServerProfile{Host: " 10.9.9.9 ", Password: MaskedValue},
+		Git:       model.GitProfile{Token: ""},
+		CustomEnv: map[string]string{"A": MaskedValue, "C": "3"},
+	}
+	got := MergeDeveloperProfile(old, req)
+
+	if got.Server.Host != "10.9.9.9" {
+		t.Errorf("host 应去空白后覆盖: %q", got.Server.Host)
+	}
+	if got.Server.Port != 22 || got.Server.Username != "u" || got.Server.WorkDir != "/w" || got.DeveloperName != "张三" || got.EmployeeID != "E1" {
+		t.Errorf("未提交的字段不应被清空: %+v", got)
+	}
+	if got.Server.Password != "pwd" || got.Server.SSHKey != "key" || got.Git.Token != "tok" {
+		t.Errorf("掩码 / 空值提交后，密码、私钥、Token 不应被修改: %+v", got)
+	}
+	if got.CustomEnv["A"] != "1" || got.CustomEnv["C"] != "3" || len(got.CustomEnv) != 2 {
+		t.Errorf("CustomEnv：掩码键保留原值、新键写入、未提交的键移除，实际 %v", got.CustomEnv)
+	}
+
+	// 真实的新密码要生效
+	req.Server.Password = "new-pwd"
+	req.Git.Token = "new-tok"
+	got2 := MergeDeveloperProfile(old, req)
+	if got2.Server.Password != "new-pwd" || got2.Git.Token != "new-tok" {
+		t.Errorf("新密码 / Token 应生效: %+v", got2)
+	}
+
+	// 纯函数：不改入参，结果不与入参共享 map
+	if old.Server.Host != "10.0.0.1" || old.CustomEnv["B"] != "2" {
+		t.Errorf("入参被修改: %+v", old)
+	}
+	old.CustomEnv["A"] = "changed"
+	if got.CustomEnv["A"] != "1" {
+		t.Errorf("结果与入参共享了 CustomEnv")
+	}
+
+	// 没有端口时补 22；提交了 CustomEnv=nil 表示不动
+	if p := MergeDeveloperProfile(model.DeveloperProfile{}, model.DeveloperProfile{}).Server.Port; p != 22 {
+		t.Errorf("空画像合并后端口应为 22，实际 %d", p)
+	}
+	keep := MergeDeveloperProfile(old, model.DeveloperProfile{})
+	if keep.CustomEnv["B"] != "2" {
+		t.Errorf("未提交 CustomEnv 时应保持不变: %v", keep.CustomEnv)
+	}
+}
+
+func TestMaskDeveloperProfile(t *testing.T) {
+	dev := model.DeveloperProfile{
+		Server:    model.ServerProfile{Password: "pwd", SSHKey: "", Host: "h"},
+		Git:       model.GitProfile{Token: "tok"},
+		CustomEnv: map[string]string{"A": "1"},
+	}
+	m := MaskDeveloperProfile(dev)
+	if m.Server.Password != MaskedValue || m.Git.Token != MaskedValue || m.CustomEnv["A"] != MaskedValue {
+		t.Errorf("密码 / Token / 环境变量值应打码: %+v", m)
+	}
+	if m.Server.SSHKey != "" {
+		t.Errorf("本来为空的私钥不应显示成掩码: %q", m.Server.SSHKey)
+	}
+	if m.Server.Host != "h" {
+		t.Errorf("非敏感字段应原样保留")
+	}
+	if dev.Server.Password != "pwd" || dev.CustomEnv["A"] != "1" {
+		t.Errorf("打码不应改动入参")
+	}
+}
+
+func TestSafeConfigForMember_TrimsTenantConfig(t *testing.T) {
 	cfg := newTestConfig(t)
-	dev := cfg.Snapshot().Developer
-	dev.Server.Host = "10.9.9.9"
-	dev.Server.Password = MaskedValue
-	if err := cfg.UpdatePersonalFromWeb(dev); err != nil {
-		t.Fatal(err)
+	cfg.Server.Addr = "0.0.0.0:8099"
+	cfg.Server.DataDir = "/srv/data"
+	cfg.Feishu.GroupChatID = "oc_secret_group"
+	cfg.Feishu.BotUserID = "ou_bot"
+	cfg.Feishu.GroupName = "协同群"
+	full := cfg.ToSafeWeb()
+	m := full.ForMember()
+
+	if m.Feishu.AppID != "" || m.Feishu.AppSecret != "" || m.Feishu.GroupChatID != "" || m.Feishu.BotUserID != "" || m.Feishu.OAuthRedirectURI != "" || m.Feishu.BaseURL != "" {
+		t.Errorf("成员不应拿到飞书应用 / 群 / 机器人 / 回调配置: %+v", m.Feishu)
 	}
-	snap := cfg.Snapshot()
-	if snap.Feishu.AppID != "cli_test" || snap.Feishu.AppSecret != "secret-with-*-star" {
-		t.Fatalf("飞书应用配置被改动: %+v", snap.Feishu)
+	if m.Bitable.AppToken != "" || m.Bitable.ViewID != "" || m.Bitable.CurrentUser != "" {
+		t.Errorf("成员不应拿到多维表格 token / 视图 / 全局当前用户: %+v", m.Bitable)
 	}
-	if snap.Bitable.AppToken != "app_token_test" || snap.Bitable.TableID != "tbl_test" {
-		t.Fatalf("多维表格配置被改动: %+v", snap.Bitable)
+	if m.Server.Addr != "" || m.Server.DataDir != "" {
+		t.Errorf("成员不应拿到监听地址与数据目录: %+v", m.Server)
 	}
-	if snap.Developer.Server.Host != "10.9.9.9" {
-		t.Fatalf("开发机地址未更新: %s", snap.Developer.Server.Host)
+	if m.Bitable.TableID != "tbl_test" || m.Bitable.FieldMapping.Status != "开发状态" {
+		t.Errorf("页面必需的字段应保留: %+v", m.Bitable)
 	}
-	if snap.Developer.Server.Password != "pwd" {
-		t.Fatal("掩码密码不应改掉原值")
+	if m.Feishu.GroupName != "协同群" {
+		t.Errorf("群名称应保留: %q", m.Feishu.GroupName)
+	}
+	// 管理员看到的完整配置不受影响
+	if full.Feishu.AppID != "cli_test" || full.Bitable.AppToken != "app_token_test" || full.Server.Addr != "0.0.0.0:8099" {
+		t.Errorf("ForMember 不应改动原值: %+v", full)
 	}
 }
 
