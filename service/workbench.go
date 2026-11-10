@@ -6,6 +6,8 @@ import (
 	"errors"
 	"fmt"
 	"log"
+	"reflect"
+	"slices"
 	"sort"
 	"strconv"
 	"strings"
@@ -111,6 +113,10 @@ type WorkbenchService struct {
 	bitableGen     uint64
 	// bitableLastFullOK 最近一次全量同步成功完成的时间（手动刷新排队期间若已有全量同步完成，直接复用）
 	bitableLastFullOK time.Time
+
+	// taskRowMu 串行化「开发任务」表同步（改绑定后的即时推送与全量同步）；taskTableLastErr 上次的错误（同一错误只记一次日志）
+	taskRowMu        sync.Mutex
+	taskTableLastErr string
 }
 
 func NewWorkbenchService(cfg *config.AppConfig, store *storage.Store) *WorkbenchService {
@@ -318,6 +324,8 @@ func (s *WorkbenchService) SyncFromBitable(onlyMine bool, forceRefresh bool) (in
 	}
 
 	if !onlyMine {
+		// 顺带与「开发任务」表双向同步会话绑定（批量读写，失败只记日志，不影响开发清单同步结果）
+		s.syncTaskTable()
 		s.bitableMu.Lock()
 		s.bitableLastFullOK = time.Now()
 		s.bitableMu.Unlock()
@@ -795,6 +803,7 @@ func (s *WorkbenchService) DispatchTask(actor Actor, req model.DispatchTaskReq) 
 		TaskCode: taskCode,
 		// 新建时用户已在弹窗里选定开发项或「不关联」。同步不要再按标题里的编号改写这次选择。
 		BindingManual: true,
+		TaskRowDirty:  task != nil,
 		Title:         title,
 		RootMessageID: rootMsgID,
 		ThreadID:      threadID,
@@ -814,9 +823,14 @@ func (s *WorkbenchService) DispatchTask(actor Actor, req model.DispatchTaskReq) 
 		conv.DocURL = secureDoc.DocURL
 	}
 
+	conv.NormalizeBinding()
 	// AddConversation 落盘失败时会自行回滚内存插入
 	if err := s.store.AddConversation(conv); err != nil {
 		return nil, nil, fmt.Errorf("保存新会话失败: %w", err)
+	}
+	if task != nil {
+		// 新会话已绑定开发项：立即在「开发任务」表建行（失败下次同步重试）
+		s.syncTaskTable(conv.ID)
 	}
 
 	userContent := req.InitialPrompt
@@ -941,42 +955,10 @@ func (s *WorkbenchService) CreateConversation(actor Actor, taskID, title, prompt
 	return conv, err
 }
 
-// BindConversation 把会话绑定到开发项，或在 taskID 为空 / general / none 时去掉绑定。
-// 话题本身保留，之后仍可收发消息。用户这次选择会记为手动绑定，飞书同步不再按标题改写。
-// taskID 可以是任务 ID，也可以是开发编号。登录用户（admin 与 member）均可调用，与发消息同一写权限。
+// BindConversation 把会话绑定到单个开发项，或在 taskID 为空 / general / none 时去掉全部绑定（兼容旧接口）。
+// 多个开发项用 BindConversationTasks。
 func (s *WorkbenchService) BindConversation(convID, taskID string) (*model.Conversation, error) {
-	convID = strings.TrimSpace(convID)
-	if s.store.GetConversationByID(convID) == nil {
-		return nil, fmt.Errorf("%w: %s", storage.ErrConversationNotFound, convID)
-	}
-
-	taskID = strings.TrimSpace(taskID)
-	unbind := taskID == "" || strings.EqualFold(taskID, "general") || strings.EqualFold(taskID, "none")
-
-	var task *model.Task
-	if !unbind {
-		task = s.store.GetTaskByID(taskID)
-		if task == nil {
-			task = s.store.GetTaskByCode(taskID)
-		}
-		if task == nil {
-			return nil, fmt.Errorf("%w: %s", ErrTaskNotFound, taskID)
-		}
-	}
-
-	if err := s.store.UpdateConversationFn(convID, func(c *model.Conversation) {
-		c.BindingManual = true
-		if unbind {
-			c.TaskID = ""
-			c.TaskCode = ""
-			return
-		}
-		c.TaskID = task.ID
-		c.TaskCode = task.Code
-	}); err != nil {
-		return nil, err
-	}
-	return s.store.GetConversationByID(convID), nil
+	return s.BindConversationTasks(convID, []string{taskID})
 }
 
 // SyncGroupTopicsFromFeishu 从飞书群拉取话题帖子并与本地会话同步。
@@ -1017,19 +999,40 @@ func (s *WorkbenchService) syncGroupTopicsOnce() error {
 	}
 
 	allTasks := s.store.GetAllTasks()
-	matchTask := func(text string) (string, string) {
+	sort.SliceStable(allTasks, func(i, j int) bool {
+		// 长编号先匹配，避免 DEV-1 抢先命中 DEV-10 的文字
+		return len(strings.TrimSpace(allTasks[i].Code)) > len(strings.TrimSpace(allTasks[j].Code))
+	})
+	// matchTasks 标题/正文里出现的全部开发编号（按在文字中出现的先后）
+	matchTasks := func(text string) (ids, codes []string) {
 		text = strings.ToUpper(text)
+		type hit struct {
+			pos      int
+			id, code string
+		}
+		var hits []hit
 		for _, task := range allTasks {
 			cleanCode := strings.ToUpper(strings.TrimSpace(task.Code))
-			if cleanCode != "" && strings.Contains(text, cleanCode) {
-				return task.ID, task.Code
+			if cleanCode == "" {
+				continue
+			}
+			if pos := strings.Index(text, cleanCode); pos >= 0 {
+				hits = append(hits, hit{pos, task.ID, task.Code})
+				// 被更长编号覆盖掉的文字不再参与匹配
+				text = strings.ReplaceAll(text, cleanCode, strings.Repeat("\x00", len(cleanCode)))
 			}
 		}
-		return "", ""
+		sort.SliceStable(hits, func(i, j int) bool { return hits[i].pos < hits[j].pos })
+		for _, h := range hits {
+			ids = append(ids, h.id)
+			codes = append(codes, h.code)
+		}
+		return ids, codes
 	}
 
 	now := time.Now()
-	return s.store.BatchConversations(func(b *storage.ConversationBatch) {
+	var autoBound []string
+	err = s.store.BatchConversations(func(b *storage.ConversationBatch) {
 		for _, topic := range topics {
 			if topic == nil || topic.MessageID == "" {
 				continue
@@ -1037,14 +1040,15 @@ func (s *WorkbenchService) syncGroupTopicsOnce() error {
 			existing := b.FindByRootOrThread(topic.MessageID, topic.ThreadID)
 
 			if existing != nil {
-				before := *existing
-				// 尚未绑定、且用户没有手动清空过时，才按标题/正文里的开发编号补绑定。
-				// 已有绑定，或 BindingManual（用户选定 / 去掉绑定）时，同步绝不改写。
-				if !existing.BindingManual && existing.TaskID == "" {
-					if id, code := matchTask(topic.Title + " " + topic.Content); id != "" {
-						if existing.TaskCode == "" || strings.EqualFold(strings.TrimSpace(existing.TaskCode), strings.TrimSpace(code)) {
-							existing.TaskID = id
-							existing.TaskCode = code
+				before := existing.Clone()
+				// 用户没有手动改过绑定时，标题/正文里识别到的开发编号追加进绑定列表（不重复、不删除已有）。
+				// BindingManual（用户选定 / 清空过）时，同步绝不改写。
+				if !existing.BindingManual {
+					if ids, codes := matchTasks(topic.Title + " " + topic.Content); len(ids) > 0 {
+						if existing.SetBinding(append(slices.Clone(existing.TaskIDs), ids...), append(slices.Clone(existing.TaskCodes), codes...)) {
+							existing.BindingRev++
+							existing.TaskRowDirty = true
+							autoBound = append(autoBound, existing.ID)
 						}
 					}
 				}
@@ -1066,18 +1070,19 @@ func (s *WorkbenchService) syncGroupTopicsOnce() error {
 				if topic.CreateTime.After(existing.LastMessageAt) {
 					existing.LastMessageAt = topic.CreateTime
 				}
-				if *existing != before {
+				if !reflect.DeepEqual(existing, before) {
 					existing.UpdatedAt = now
 					b.MarkChanged()
 				}
 				continue
 			}
 
-			matchedTaskID, matchedTaskCode := matchTask(topic.Title + " " + topic.Content)
-			b.Add(&model.Conversation{
+			matchedIDs, matchedCodes := matchTasks(topic.Title + " " + topic.Content)
+			conv := &model.Conversation{
 				ID:            fmt.Sprintf("conv_%s", topic.MessageID),
-				TaskID:        matchedTaskID,
-				TaskCode:      matchedTaskCode,
+				TaskIDs:       matchedIDs,
+				TaskCodes:     matchedCodes,
+				TaskRowDirty:  len(matchedIDs) > 0,
 				Title:         topic.Title,
 				RootMessageID: topic.MessageID,
 				ThreadID:      topic.ThreadID,
@@ -1090,9 +1095,20 @@ func (s *WorkbenchService) syncGroupTopicsOnce() error {
 				LastMessageAt: topic.CreateTime,
 				CreatedAt:     topic.CreateTime,
 				UpdatedAt:     now,
-			})
+			}
+			b.Add(conv)
+			if len(matchedIDs) > 0 {
+				autoBound = append(autoBound, conv.ID)
+			}
 		}
 	})
+	if err != nil {
+		return err
+	}
+	if len(autoBound) > 0 {
+		s.syncTaskTable(autoBound...)
+	}
+	return nil
 }
 
 // GetTaskConversations 获取某个开发任务关联的所有会话列表（按显式绑定过滤）

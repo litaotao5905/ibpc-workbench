@@ -65,6 +65,41 @@ type BitableConfig struct {
 	ViewID       string       `yaml:"view_id" json:"view_id"`
 	CurrentUser  string       `yaml:"current_user" json:"current_user"`
 	FieldMapping FieldMapping `yaml:"field_mapping" json:"field_mapping"`
+	// TaskTable 「开发任务」表（会话 ↔ 开发项多对多，与工作台双向同步），可选
+	TaskTable TaskTableConfig `yaml:"task_table,omitempty" json:"task_table"`
+}
+
+// TaskTableConfig 「开发任务」表配置。表与开发清单在同一个多维表格 app 里；
+// TableID 为空时按 TableName 查找，找不到表则整块功能关闭（只记一条日志）。字段名为空时用默认值。
+type TaskTableConfig struct {
+	TableID   string `yaml:"table_id,omitempty" json:"table_id"`     // tbl 开头的表 ID（可选）
+	TableName string `yaml:"table_name,omitempty" json:"table_name"` // 表名，默认「开发任务」
+	Disabled  bool   `yaml:"disabled,omitempty" json:"disabled"`     // 关闭同步
+	// 字段名
+	TitleField    string `yaml:"title_field,omitempty" json:"title_field"`         // 任务名称（会话标题），默认「任务名称」
+	LinksField    string `yaml:"links_field,omitempty" json:"links_field"`         // 关联开发项（双向关联→开发清单），默认「关联开发项」
+	TopicURLField string `yaml:"topic_url_field,omitempty" json:"topic_url_field"` // 话题链接（超链接），默认「话题链接」
+	CreatorField  string `yaml:"creator_field,omitempty" json:"creator_field"`     // 发起人（文本），默认「发起人」
+	ConvIDField   string `yaml:"conv_id_field,omitempty" json:"conv_id_field"`     // 会话ID（文本），默认「会话ID」
+}
+
+// WithDefaults 返回补齐默认表名与字段名的副本
+func (t TaskTableConfig) WithDefaults() TaskTableConfig {
+	def := func(v *string, d string) {
+		if strings.TrimSpace(*v) == "" {
+			*v = d
+		} else {
+			*v = strings.TrimSpace(*v)
+		}
+	}
+	def(&t.TableName, "开发任务")
+	def(&t.TitleField, "任务名称")
+	def(&t.LinksField, "关联开发项")
+	def(&t.TopicURLField, "话题链接")
+	def(&t.CreatorField, "发起人")
+	def(&t.ConvIDField, "会话ID")
+	t.TableID = strings.TrimSpace(t.TableID)
+	return t
 }
 
 // envOverride 记录被环境变量 / 启动参数覆盖的字段：写盘时若内存值仍等于覆盖值，则写回原文件值

@@ -908,7 +908,8 @@ func (h *Handler) handleConversations(w http.ResponseWriter, r *http.Request) {
 	})
 }
 
-// handleConversationBinding 绑定或去掉话题与开发项的关联。空 task_id、general、none 表示去掉绑定。
+// handleConversationBinding 设置话题绑定的开发项（多对多）。body 为 {"task_ids":[...]}，空数组表示清空全部绑定；
+// 兼容旧的 {"task_id":"..."}（空字符串、general、none 表示去掉绑定）。两者都给时以 task_ids 为准。
 // 与发消息相同：已登录的 admin / member 都可写，不额外要求管理员。
 func (h *Handler) handleConversationBinding(w http.ResponseWriter, r *http.Request, convID string) {
 	if r.Method != http.MethodPost && r.Method != http.MethodPut {
@@ -916,17 +917,24 @@ func (h *Handler) handleConversationBinding(w http.ResponseWriter, r *http.Reque
 		return
 	}
 	var req struct {
-		TaskID *string `json:"task_id"`
+		TaskID  *string   `json:"task_id"`
+		TaskIDs *[]string `json:"task_ids"`
 	}
 	if err := json.NewDecoder(r.Body).Decode(&req); err != nil {
 		h.error(w, http.StatusBadRequest, "参数解析失败: "+err.Error())
 		return
 	}
-	if req.TaskID == nil {
-		h.error(w, http.StatusBadRequest, "请提供 task_id，空字符串表示去掉绑定")
+	var ids []string
+	switch {
+	case req.TaskIDs != nil:
+		ids = *req.TaskIDs
+	case req.TaskID != nil:
+		ids = []string{*req.TaskID}
+	default:
+		h.error(w, http.StatusBadRequest, "请提供 task_ids（空数组表示清空绑定）")
 		return
 	}
-	conv, err := h.svc.BindConversation(convID, *req.TaskID)
+	conv, err := h.svc.BindConversationTasks(convID, ids)
 	if err != nil {
 		switch {
 		case errors.Is(err, storage.ErrConversationNotFound):
@@ -938,9 +946,9 @@ func (h *Handler) handleConversationBinding(w http.ResponseWriter, r *http.Reque
 		}
 		return
 	}
-	msg := "已去掉话题绑定"
-	if conv != nil && conv.TaskID != "" {
-		msg = "已绑定到开发项 " + conv.TaskCode
+	msg := "已清空话题绑定"
+	if conv != nil && len(conv.TaskCodes) > 0 {
+		msg = "已绑定到开发项 " + strings.Join(conv.TaskCodes, "、")
 	}
 	h.json(w, http.StatusOK, map[string]interface{}{
 		"code": 0,

@@ -89,6 +89,7 @@ func (s *Store) SeedDemoDataIfEmpty() error {
 		return nil
 	}
 	s.seedInitialData()
+	s.migrateBindingsLocked()
 	return s.save()
 }
 
@@ -147,6 +148,7 @@ func (s *Store) load() error {
 	}
 	s.data = parsed
 	s.ensureMapsLocked()
+	s.migrateBindingsLocked()
 	changed := s.migrateUserAuthLocked()
 	if s.discardLegacyDevDocLocked() {
 		changed = true
@@ -221,11 +223,7 @@ func cloneTask(t *model.Task) *model.Task {
 }
 
 func cloneConversation(c *model.Conversation) *model.Conversation {
-	if c == nil {
-		return nil
-	}
-	cp := *c
-	return &cp
+	return c.Clone()
 }
 
 func cloneMessage(m *model.Message) *model.Message {
@@ -524,15 +522,38 @@ func (s *Store) GetAllTasks() []*model.Task {
 	return s.GetTasks("", "")
 }
 
-// convBelongsToTask 会话归属判断：仅看显式绑定（TaskID 或 TaskCode），不再看标题/消息文本
+// convBelongsToTask 会话归属判断：仅看显式绑定（绑定列表任一项的 ID 或编号匹配），不再看标题/消息文本
 func convBelongsToTask(c *model.Conversation, taskID, taskCodeUpper string) bool {
-	if taskID != "" && c.TaskID == taskID {
-		return true
+	return c.BoundTo(taskID, taskCodeUpper)
+}
+
+// migrateBindingsLocked 旧数据（只有 task_id / task_code）迁移为绑定列表；只有编号的旧绑定按编号找回开发项 ID。
+// 只改内存，下次写入时一并落盘。调用方须持有写锁。
+func (s *Store) migrateBindingsLocked() {
+	for _, c := range s.data.Conversations {
+		if c == nil {
+			continue
+		}
+		if len(c.TaskIDs) == 0 && strings.TrimSpace(c.TaskID) == "" && strings.TrimSpace(c.TaskCode) != "" {
+			if t := s.taskByCodeLocked(c.TaskCode); t != nil {
+				c.TaskID = t.ID
+			}
+		}
+		c.NormalizeBinding()
 	}
-	if taskCodeUpper != "" && strings.ToUpper(strings.TrimSpace(c.TaskCode)) == taskCodeUpper {
-		return true
+}
+
+func (s *Store) taskByCodeLocked(code string) *model.Task {
+	code = strings.TrimSpace(code)
+	if code == "" {
+		return nil
 	}
-	return false
+	for _, t := range s.data.Tasks {
+		if strings.EqualFold(strings.TrimSpace(t.Code), code) {
+			return t
+		}
+	}
+	return nil
 }
 
 func (s *Store) countConversationsLocked(task *model.Task) int {
@@ -775,6 +796,15 @@ func (s *Store) convViewLocked(c *model.Conversation) *model.Conversation {
 	if n := len(s.data.Messages[c.ID]); n > 0 {
 		cp.MessageCount = n
 	}
+	// 编号以当前开发清单为准（开发项编号由工作台映射，通常不变；这里只修正展示）
+	for i, id := range cp.TaskIDs {
+		if t := s.data.Tasks[id]; t != nil && t.Code != "" && i < len(cp.TaskCodes) {
+			cp.TaskCodes[i] = t.Code
+		}
+	}
+	if len(cp.TaskCodes) > 0 {
+		cp.TaskCode = cp.TaskCodes[0]
+	}
 	s.enrichConversation(cp)
 	return cp
 }
@@ -831,7 +861,7 @@ func (s *Store) GetGeneralConversations() []*model.Conversation {
 
 	result := make([]*model.Conversation, 0)
 	for _, c := range s.data.Conversations {
-		if strings.TrimSpace(c.TaskCode) == "" && strings.TrimSpace(c.TaskID) == "" {
+		if !c.HasBinding() {
 			result = append(result, s.convViewLocked(c))
 		}
 	}
@@ -853,6 +883,18 @@ func (s *Store) GetAllConversations() []*model.Conversation {
 	}
 	sortConvsByLastMessage(result)
 	return result
+}
+
+// GetRawConversations 全部会话的原始副本（不补发起人/头像，按 ID 排序），供同步多维表格使用
+func (s *Store) GetRawConversations() []*model.Conversation {
+	s.mu.RLock()
+	defer s.mu.RUnlock()
+	out := make([]*model.Conversation, 0, len(s.data.Conversations))
+	for _, c := range s.data.Conversations {
+		out = append(out, cloneConversation(c))
+	}
+	sort.Slice(out, func(i, j int) bool { return out[i].ID < out[j].ID })
+	return out
 }
 
 func (s *Store) GetConversationByID(convID string) *model.Conversation {
@@ -915,6 +957,7 @@ func (s *Store) UpdateConversation(conv *model.Conversation) error {
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	stored := cloneConversation(conv)
+	stored.NormalizeBinding()
 	stored.UpdatedAt = time.Now()
 	s.data.Conversations[stored.ID] = stored
 	return s.save()
@@ -930,6 +973,7 @@ func (s *Store) UpdateConversationFn(convID string, fn func(c *model.Conversatio
 	}
 	updated := cloneConversation(c)
 	fn(updated)
+	updated.NormalizeBinding()
 	updated.ID = c.ID // 不允许修改主键
 	updated.UpdatedAt = time.Now()
 	s.data.Conversations[convID] = updated
@@ -957,6 +1001,7 @@ func (b *ConversationBatch) Add(conv *model.Conversation) {
 		return
 	}
 	stored := cloneConversation(conv)
+	stored.NormalizeBinding()
 	now := time.Now()
 	if stored.CreatedAt.IsZero() {
 		stored.CreatedAt = now
@@ -967,6 +1012,16 @@ func (b *ConversationBatch) Add(conv *model.Conversation) {
 	stored.UpdatedAt = now
 	b.s.data.Conversations[stored.ID] = stored
 	b.changed = true
+}
+
+// Get 按会话 ID 取内部对象（仅可在回调内修改；不存在返回 nil）
+func (b *ConversationBatch) Get(convID string) *model.Conversation {
+	return b.s.data.Conversations[convID]
+}
+
+// Task 按开发项 ID 取内部对象（只读）
+func (b *ConversationBatch) Task(taskID string) *model.Task {
+	return b.s.data.Tasks[taskID]
 }
 
 // MarkChanged 标记有修改，回调结束后落盘
@@ -1195,7 +1250,9 @@ func (s *Store) AddConversation(conv *model.Conversation) error {
 	}
 
 	prev, existed := s.data.Conversations[conv.ID]
-	s.data.Conversations[conv.ID] = cloneConversation(conv)
+	stored := cloneConversation(conv)
+	stored.NormalizeBinding()
+	s.data.Conversations[conv.ID] = stored
 	if err := s.save(); err != nil {
 		if existed {
 			s.data.Conversations[conv.ID] = prev
