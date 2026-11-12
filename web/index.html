@@ -407,14 +407,7 @@
 
               <section class="form-section">
                 <h4 class="form-section-title">个人开发机</h4>
-                <div class="dev-doc-card" id="settingsDevDocCard">
-                  <div class="dev-doc-main">
-                    <span class="dev-doc-label">私密云文档</span>
-                    <span class="dev-doc-status" id="settingsDevDocStatus">正在查询…</span>
-                  </div>
-                  <button type="button" class="btn btn-sm btn-secondary" data-action="rotate-dev-doc" title="作废当前文档，下次附带连接信息发起话题时按最新配置重新生成">重新生成</button>
-                </div>
-                <small class="form-hint dev-doc-hint">连接信息只写入你本人的私密云文档，不会出现在群聊中。修改开发机或 Git 配置并保存后，可点「重新生成」：当前文档作废，下次附带连接信息发起话题时按最新配置生成。</small>
+                <small class="form-hint dev-doc-hint">连接信息只写入你本人的私密云文档，不会出现在群聊中；文档链接在「飞书个人授权」页签的「私密云文档」中维护。</small>
                 <div class="form-grid-2">
                   <div class="form-group">
                     <label for="cfgServerHost">开发机 IP / 域名</label>
@@ -471,6 +464,19 @@
                 <svg class="banner-icon" width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round"><path d="M10.29 3.86 1.82 18a2 2 0 0 0 1.71 3h16.94a2 2 0 0 0 1.71-3L13.71 3.86a2 2 0 0 0-3.42 0z"/><line x1="12" y1="9" x2="12" y2="13"/><line x1="12" y1="17" x2="12.01" y2="17"/></svg>
                 <div class="auth-alert-text" id="authAlertText">未授权：无法以个人身份发送消息</div>
               </div>
+
+              <!-- 私密云文档 -->
+              <section class="form-section">
+                <h4 class="form-section-title">私密云文档</h4>
+                <div class="dev-doc-card" id="settingsDevDocCard">
+                  <div class="dev-doc-main">
+                    <span class="dev-doc-label">有效文档</span>
+                    <span class="dev-doc-status" id="settingsDevDocStatus">正在查询…</span>
+                  </div>
+                  <button type="button" class="btn btn-sm btn-secondary" data-action="rotate-dev-doc" title="按最新开发机与 Git 配置立即生成新文档，成功后即为有效版本，旧文档作废">重新生成</button>
+                </div>
+                <small class="form-hint dev-doc-hint">开发机与 Git 连接信息只写入你本人的私密云文档（仅本人可见）。无需重新生成时，已保存的文档即为有效版本；修改配置后点「重新生成」，生成成功才会替换为新文档并作废旧文档。点击链接可在浏览器中打开。</small>
+              </section>
 
               <!-- 授权状态 -->
               <div class="auth-profile-card" id="authProfileCard">

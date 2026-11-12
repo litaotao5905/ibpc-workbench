@@ -5538,7 +5538,7 @@ function renderDevDocStatus() {
       : '';
     html = `<span class="dev-doc-ok">${label}</span>${link}`;
   } else {
-    html = '<span class="text-weak">尚未生成，下次附带连接信息发起话题时自动生成</span>';
+    html = '<span class="text-weak">尚未生成，可点「重新生成」，或下次附带连接信息发起话题时自动生成</span>';
   }
   [el.dispDevDocStatus, el.settingsDevDocStatus].forEach(node => {
     if (node) node.innerHTML = html;
@@ -5546,7 +5546,7 @@ function renderDevDocStatus() {
 }
 
 async function rotateDevDoc(btn) {
-  if (!confirm('确定要重新生成私密云文档吗？\n\n当前文档将作废，下次附带连接信息发起话题时，按最新保存的开发机与 Git 配置重新生成。文档仅本人可见，群聊中不会出现任何连接信息。')) {
+  if (!confirm('确定要重新生成私密云文档吗？\n\n将按最新保存的开发机与 Git 配置立即生成新文档；生成成功后新文档成为有效版本，旧文档作废。文档仅本人可见，群聊中不会出现任何连接信息。')) {
     return;
   }
   const buttons = document.querySelectorAll('[data-action="rotate-dev-doc"]');
@@ -5560,7 +5560,8 @@ async function rotateDevDoc(btn) {
       renderDevDocStatus();
       showToast(state.devDoc?.exists
         ? '私密云文档已重新生成（仅本人可见）'
-        : '已作废当前私密云文档，下次附带连接信息发起话题时将按最新配置重新生成', 'success', 5000);
+        : '私密云文档已重新生成', 'success', 5000);
+      if (json.warning) showToast(json.warning, 'warning', 12000);
     } else if (!handleNeedAuth(status, json, '重新生成私密云文档')) {
       showToast('重新生成失败：' + (json.msg || '未知错误'), 'error');
     }

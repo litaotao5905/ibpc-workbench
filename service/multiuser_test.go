@@ -193,14 +193,14 @@ func TestDevDoc_PerUserInfoAndRotate(t *testing.T) {
 	var deleted []string
 	svc.deleteDevDoc = func(token string) error {
 		deleted = append(deleted, token)
-		if token == "doxcn_10.0.0.1" {
+		if token == "doxcn_old_admin" {
 			return errors.New("permission denied")
 		}
 		return nil
 	}
 	// 乙「重新生成」：什么都不删，不影响别人
-	if w, err := svc.RotateDevDoc(testMemberB.OpenID); err != nil || w != "" || len(deleted) != 0 {
-		t.Fatalf("乙没有文档，应无事发生: %q %v %v", w, err, deleted)
+	if _, err := svc.RotateDevDoc(testMemberB.OpenID); !errors.Is(err, ErrDevProfileEmpty) || len(deleted) != 0 {
+		t.Fatalf("乙没有画像，应提示先保存配置且无事发生: %v %v", err, deleted)
 	}
 	if _, _, ok := svc.GetDevDocInfo(testMemberA.OpenID); !ok {
 		t.Fatal("乙的操作不应影响甲")
@@ -210,8 +210,8 @@ func TestDevDoc_PerUserInfoAndRotate(t *testing.T) {
 	if w, err := svc.RotateDevDoc(testMemberA.OpenID); err != nil || w != "" || len(deleted) != 0 {
 		t.Fatalf("mock 文档不应调用删除: %q %v %v", w, err, deleted)
 	}
-	if _, _, ok := svc.GetDevDocInfo(testMemberA.OpenID); ok {
-		t.Fatal("甲重新生成后应没有记录")
+	if u, _, ok := svc.GetDevDocInfo(testMemberA.OpenID); !ok || u == "" {
+		t.Fatal("甲重新生成后应保存新文档记录")
 	}
 	if _, _, ok := svc.GetDevDocInfo(testAdmin.OpenID); !ok {
 		t.Fatal("甲重新生成不应影响管理员的记录")
@@ -224,18 +224,18 @@ func TestDevDoc_PerUserInfoAndRotate(t *testing.T) {
 	if w, err := svc.RotateDevDoc(testMemberA.OpenID); err != nil || w != "" || len(deleted) != 1 || deleted[0] != "doxcn_real_a" {
 		t.Fatalf("应删除旧文档: %q %v %v", w, err, deleted)
 	}
-	if err := store.SaveDevDoc(testAdmin.OpenID, &model.DevDocRecord{Token: "doxcn_10.0.0.1", URL: "https://x/docx/doxcn_10.0.0.1"}); err != nil {
+	if err := store.SaveDevDoc(testAdmin.OpenID, &model.DevDocRecord{Token: "doxcn_old_admin", URL: "https://x/docx/doxcn_old_admin"}); err != nil {
 		t.Fatal(err)
 	}
 	w, err := svc.RotateDevDoc(testAdmin.OpenID)
 	if err != nil {
 		t.Fatalf("删除失败不算错误: %v", err)
 	}
-	if !strings.Contains(w, "https://x/docx/doxcn_10.0.0.1") {
+	if !strings.Contains(w, "https://x/docx/doxcn_old_admin") {
 		t.Errorf("删除失败应提示手动删除并带上文档地址: %q", w)
 	}
-	if _, _, ok := svc.GetDevDocInfo(testAdmin.OpenID); ok {
-		t.Error("删除失败时记录也应清掉")
+	if u, _, ok := svc.GetDevDocInfo(testAdmin.OpenID); !ok || strings.Contains(u, "doxcn_old_admin") {
+		t.Errorf("删除旧文档失败时新文档仍应成为有效版本: %q %v", u, ok)
 	}
 	if _, err := svc.RotateDevDoc(""); !errors.Is(err, ErrNoActor) {
 		t.Errorf("没有登录用户应返回 ErrNoActor，实际 %v", err)

@@ -224,19 +224,19 @@ func TestDispatchTask_ReusesDevDocUntilProfileChanges(t *testing.T) {
 		t.Errorf("attach_dev_profile=false 不应带文档或新建文档")
 	}
 
-	// 「重新生成」后下次发起新建
+	// 「重新生成」立即新建并成为有效版本，之后发起复用新文档
 	if _, err := svc.RotateDevDoc(testAdmin.OpenID); err != nil {
 		t.Fatalf("RotateDevDoc 失败: %v", err)
 	}
-	if _, _, ok := svc.GetDevDocInfo(testAdmin.OpenID); ok {
-		t.Errorf("RotateDevDoc 后不应再有文档记录")
+	if u, _, ok := svc.GetDevDocInfo(testAdmin.OpenID); !ok || u == c1.DocURL {
+		t.Errorf("RotateDevDoc 后应保存新文档记录: %q %v", u, ok)
 	}
 	c4, _, err := svc.DispatchTask(testAdmin, model.DispatchTaskReq{TaskID: "task_001", ConversationTitle: "重建后", AttachDevProfile: true})
 	if err != nil {
 		t.Fatalf("发起会话失败: %v", err)
 	}
 	if created != 2 || c4.DocURL == c1.DocURL {
-		t.Errorf("RotateDevDoc 后应新建文档，created=%d", created)
+		t.Errorf("RotateDevDoc 后应新建一次文档并复用，created=%d", created)
 	}
 
 	// 凭据变化 → 新建
@@ -255,9 +255,14 @@ func TestDispatchTask_ReusesDevDocUntilProfileChanges(t *testing.T) {
 	svc.createDevDoc = func(task *model.Task, dev *model.DeveloperProfile) (*feishu.SecureDocResult, error) {
 		return nil, feishu.ErrUserAuthRequired
 	}
-	if _, err := svc.RotateDevDoc(testAdmin.OpenID); err != nil {
-		t.Fatalf("RotateDevDoc 失败: %v", err)
+	keepURL, _, _ := svc.GetDevDocInfo(testAdmin.OpenID)
+	if _, err := svc.RotateDevDoc(testAdmin.OpenID); !errors.Is(err, feishu.ErrUserAuthRequired) {
+		t.Fatalf("重新生成失败应返回原始错误，实际 %v", err)
 	}
+	if u, _, ok := svc.GetDevDocInfo(testAdmin.OpenID); !ok || u != keepURL {
+		t.Errorf("重新生成失败应保留原有效文档: %q vs %q", u, keepURL)
+	}
+	svc.store.ClearDevDoc(testAdmin.OpenID)
 	if _, _, err := svc.DispatchTask(testAdmin, model.DispatchTaskReq{TaskID: "task_001", AttachDevProfile: true}); !errors.Is(err, feishu.ErrUserAuthRequired) {
 		t.Errorf("凭据文档创建失败应中止并保留原始错误，实际 %v", err)
 	}

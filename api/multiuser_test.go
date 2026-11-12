@@ -169,8 +169,8 @@ func TestDevDoc_PerUserVisibilityRotateAndMissingProfile(t *testing.T) {
 		t.Errorf("成员看不到管理员的文档: %s", g.Body.String())
 	}
 	// 成员「重新生成」不影响管理员的记录
-	if r := do(mux, http.MethodPost, "/api/dev-doc/rotate", "{}", m1); r.Code != http.StatusOK {
-		t.Fatalf("rotate 失败 %d %s", r.Code, r.Body.String())
+	if r := do(mux, http.MethodPost, "/api/dev-doc/rotate", "{}", m1); r.Code != http.StatusBadRequest {
+		t.Fatalf("成员没有画像，重新生成应返回 400: %d %s", r.Code, r.Body.String())
 	}
 	if g := do(mux, http.MethodGet, "/api/dev-doc", "", admin); getPath(t, g, "data", "exists") != true {
 		t.Errorf("成员的操作不应清掉管理员的文档记录: %s", g.Body.String())
@@ -189,8 +189,8 @@ func TestDevDoc_PerUserVisibilityRotateAndMissingProfile(t *testing.T) {
 	if r := do(mux, http.MethodPost, "/api/dev-doc/rotate", "{}", admin); r.Code != http.StatusOK {
 		t.Fatalf("rotate 失败 %d %s", r.Code, r.Body.String())
 	}
-	if g := do(mux, http.MethodGet, "/api/dev-doc", "", admin); getPath(t, g, "data", "exists") != false {
-		t.Errorf("管理员重新生成后应没有记录: %s", g.Body.String())
+	if g := do(mux, http.MethodGet, "/api/dev-doc", "", admin); getPath(t, g, "data", "exists") != true || str(getPath(t, g, "data", "url")) == adminDoc {
+		t.Errorf("管理员重新生成后应保存新文档作为有效版本: %s", g.Body.String())
 	}
 }
 

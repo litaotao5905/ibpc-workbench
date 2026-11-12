@@ -806,27 +806,50 @@ func (s *WorkbenchService) GetDevDocDisplay(openID string) (url string, createdA
 	return "", time.Time{}, false, false
 }
 
-// RotateDevDoc 作废登录人自己的私密云文档：清掉记录（下次附带凭据发起时重新生成），并尽力删除飞书上的旧文档
-// （旧文档里还留着旧凭据）。旧文档没能删掉时返回 warning（不算失败），由页面提示用户手动删除。只影响本人。
+// RotateDevDoc 按最新开发机/Git 配置立即重新生成登录人自己的私密云文档：新文档创建并保存成功后才成为有效版本，
+// 随后尽力删除飞书上的旧文档（里面还留着旧凭据）；创建失败则保持旧记录不变并返回错误。
+// 旧文档没能删掉时返回 warning（不算失败），由页面提示用户手动删除。只影响本人。
 func (s *WorkbenchService) RotateDevDoc(openID string) (warning string, err error) {
 	if strings.TrimSpace(openID) == "" {
 		return "", ErrNoActor
 	}
 	s.devDocMu.Lock()
 	defer s.devDocMu.Unlock()
-	rec := s.store.GetDevDoc(openID)
-	if err := s.store.ClearDevDoc(openID); err != nil {
+
+	dev := s.GetDevProfile(openID)
+	if dev.IsEmpty() {
+		return "", ErrDevProfileEmpty
+	}
+	old := s.store.GetDevDoc(openID)
+	snap := s.cfg.Snapshot()
+	doc, err := s.createDevDoc(nil, &dev)
+	if err != nil {
 		return "", err
 	}
-	if err := s.store.MarkDevDocRevoked(openID); err != nil {
+	if doc == nil || doc.DocToken == "" {
+		return "", errors.New("凭据文档创建结果为空")
+	}
+	hash := doc.ContentHash
+	if hash == "" {
+		hash = feishu.DevProfileHash(&dev)
+	}
+	rec := &model.DevDocRecord{
+		Token:       doc.DocToken,
+		URL:         doc.DocURL,
+		Hash:        hash,
+		OwnerOpenID: openID,
+		Mock:        devDocMockMode(&snap),
+		CreatedAt:   time.Now(),
+	}
+	if err := s.store.SaveDevDoc(openID, rec); err != nil {
 		return "", err
 	}
-	if rec == nil || rec.Token == "" || rec.Mock || s.deleteDevDoc == nil {
+	if old == nil || old.Token == "" || old.Token == rec.Token || old.Mock || s.deleteDevDoc == nil {
 		return "", nil
 	}
-	if delErr := s.deleteDevDoc(rec.Token); delErr != nil {
-		log.Printf("⚠️ 删除旧私密文档失败（需要手动删除）: %s: %v", rec.URL, delErr)
-		return "旧文档没能自动删除，里面还留着旧的连接信息，请到飞书云空间手动删除：" + rec.URL, nil
+	if delErr := s.deleteDevDoc(old.Token); delErr != nil {
+		log.Printf("⚠️ 删除旧私密文档失败（需要手动删除）: %s: %v", old.URL, delErr)
+		return "旧文档没能自动删除，里面还留着旧的连接信息，请到飞书云空间手动删除：" + old.URL, nil
 	}
 	return "", nil
 }
