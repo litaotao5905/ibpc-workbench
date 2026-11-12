@@ -356,6 +356,27 @@ func (s *WorkbenchService) SyncFromBitableAfter(onlyMine, forceRefresh bool, req
 	return count, false, err
 }
 
+// ListColumns 开发清单列表显示的字段（全员共用）；第二个返回值为是否配置过
+func (s *WorkbenchService) ListColumns() ([]string, bool) { return s.store.GetListColumns() }
+
+// SaveListColumns 保存开发清单列表显示的字段：去空白、去重，保持顺序
+func (s *WorkbenchService) SaveListColumns(cols []string) ([]string, error) {
+	seen := map[string]bool{}
+	out := make([]string, 0, len(cols))
+	for _, c := range cols {
+		c = strings.TrimSpace(c)
+		if c == "" || seen[c] {
+			continue
+		}
+		seen[c] = true
+		out = append(out, c)
+	}
+	if err := s.store.SaveListColumns(out); err != nil {
+		return nil, err
+	}
+	return out, nil
+}
+
 // GetBitableFields 获取多维表格的动态列结构元数据。
 // 在线时只读内存或本地库里的缓存，不在页面请求里打飞书；飞书字段由同步（启动、后台、手动刷新）写入。
 func (s *WorkbenchService) GetBitableFields() []model.BitableField {

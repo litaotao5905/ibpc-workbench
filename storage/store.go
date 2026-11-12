@@ -40,6 +40,10 @@ type StoreData struct {
 	DevProfiles map[string]*model.DeveloperProfile `json:"dev_profiles,omitempty"`
 	// DevDocs 个人凭据私密云文档记录（凭据未变化时复用），key 为 open_id
 	DevDocs map[string]*model.DevDocRecord `json:"dev_docs,omitempty"`
+	// ListColumns 开发清单列表显示哪些多维表格字段、什么顺序（全员共用一份，管理员维护）。
+	// ListColumnsSet=false 表示从未配置过，页面按默认列显示。
+	ListColumns    []string `json:"list_columns,omitempty"`
+	ListColumnsSet bool     `json:"list_columns_set,omitempty"`
 	// DevDoc 旧版全局单条记录：只在加载时读出并作废（见 discardLegacyDevDocLocked），不再写入
 	DevDoc *model.DevDocRecord `json:"dev_doc,omitempty"`
 }
@@ -445,6 +449,22 @@ func (s *Store) seedInitialData() {
 			CreatedAt:      now.Add(-115 * time.Minute),
 		},
 	}
+}
+
+// GetListColumns 返回开发清单列表的显示列（字段名，按显示顺序）；第二个返回值为是否配置过
+func (s *Store) GetListColumns() ([]string, bool) {
+	s.mu.RLock()
+	defer s.mu.RUnlock()
+	return slices.Clone(s.data.ListColumns), s.data.ListColumnsSet
+}
+
+// SaveListColumns 保存开发清单列表的显示列
+func (s *Store) SaveListColumns(cols []string) error {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	s.data.ListColumns = slices.Clone(cols)
+	s.data.ListColumnsSet = true
+	return s.save()
 }
 
 func (s *Store) SaveBitableFields(fields []model.BitableField) error {

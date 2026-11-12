@@ -6,6 +6,8 @@ const state = {
   currentView: 'tasks', // 'tasks' | 'conversations' | 'settings'
   config: null,
   bitableFields: [],
+  listColumns: null, // {columns:[字段名], configured:bool}，开发清单列配置（全员共用）
+  colDraft: [],      // 列显示编辑中的草稿 [{name, on}]
   tasks: [],
   selectedTaskId: null,
   selectedTask: null,
@@ -953,6 +955,7 @@ async function init() {
     loadFeishuAuthStatus(),
     fetchUserAvatars(),
     loadBitableFields(),
+    loadListColumns(),
     loadStatusOptions(),
   ]);
   await tasksPromise;
@@ -1131,12 +1134,14 @@ function bindEvents() {
       const targetPane = document.getElementById('settingsPane' + tab.dataset.tab.charAt(0).toUpperCase() + tab.dataset.tab.slice(1));
       if (targetPane) targetPane.classList.add('active');
       if (tab.dataset.tab === 'members') loadMembers();
+      if (tab.dataset.tab === 'columns') { state.colDraft = []; renderColumnsEditor(); }
     });
   });
 
   // 保存所有配置
   el.btnSaveAllSettings.addEventListener('click', saveAllSettings);
   if (el.btnDetectTables) el.btnDetectTables.addEventListener('click', detectAvailableTables);
+  bindColumnsEditor();
 
   // 飞书个人身份授权相关事件绑定
   if (el.btnStartOAuth) el.btnStartOAuth.addEventListener('click', () => startFeishuOAuth(el.btnStartOAuth));
@@ -1258,7 +1263,7 @@ function writeTaskCache() {
 function showTaskSyncingPlaceholder() {
   el.tableCountText.textContent = '正在从飞书同步开发清单…';
   if (el.lastSyncTimeText) el.lastSyncTimeText.textContent = '正在后台同步飞书…';
-  el.tasksTableBody.innerHTML = `<tr class="table-empty-row"><td colspan="8"><div class="empty-state">${SPINNER}<div class="empty-title">正在同步飞书多维表格</div><div class="empty-desc">本地还没有开发清单缓存，同步完成后会自动显示</div></div></td></tr>`;
+  el.tasksTableBody.innerHTML = `<tr class="table-empty-row"><td colspan="${cols.length + 2}"><div class="empty-state">${SPINNER}<div class="empty-title">正在同步飞书多维表格</div><div class="empty-desc">本地还没有开发清单缓存，同步完成后会自动显示</div></div></td></tr>`;
 }
 
 // 后台同步还没结束时，隔一会儿再读一次本地缓存（接口本身不再等飞书）。
@@ -1272,7 +1277,7 @@ function scheduleTaskResync() {
 }
 
 function refreshTaskDecorations() {
-  Promise.allSettled([loadStatusOptions(), loadBitableFields()]).then(() => {
+  Promise.allSettled([loadStatusOptions(), loadBitableFields(), loadListColumns()]).then(() => {
     if (state.currentView === 'tasks' && !taskTableEditing()) renderTasksTable();
   });
 }
@@ -1646,6 +1651,204 @@ async function saveTaskOrder(ids) {
   loadTasks();
 }
 
+// ---------- 开发清单列配置（多维表格字段 → 列表列；全员共用一份，管理员在「设置 → 列显示」维护） ----------
+function fieldMappingCfg() { return state.config?.bitable?.field_mapping || {}; }
+
+function fieldKind(f) {
+  const t = Number(f?.type) || 0;
+  const u = f?.ui_type || '';
+  if (t === 3 || u === 'SingleSelect') return 'select';
+  if (t === 4 || u === 'MultiSelect') return 'multi';
+  if (t === 11 || u === 'User') return 'user';
+  if (t === 7 || u === 'Checkbox') return 'check';
+  if (t === 5 || u === 'DateTime') return 'date';
+  if (t === 2 || u === 'Number') return 'number';
+  return 'text';
+}
+
+// 可选的列：多维表格的全部字段，除去固定的「编号」（对应编号映射字段）
+function listColumnCandidates() {
+  const codeField = fieldMappingCfg().code || '序号';
+  return (state.bitableFields || []).filter(f => f && f.field_name && f.field_name !== codeField);
+}
+
+// 没配置过时的默认列：描述、开始、结束、状态、责任人（多维表格里有才显示）
+function defaultListColumnNames() {
+  const fm = fieldMappingCfg();
+  const names = new Set(listColumnCandidates().map(f => f.field_name));
+  const want = [fm.title, '开发开始时间', '开发完成时间', fm.status, fm.assignee];
+  return want.filter(n => n && names.has(n));
+}
+
+function activeListColumns() {
+  const cands = listColumnCandidates();
+  const byName = new Map(cands.map(f => [f.field_name, f]));
+  const saved = state.listColumns;
+  const names = (saved && saved.configured) ? (saved.columns || []) : defaultListColumnNames();
+  const out = [];
+  names.forEach(n => {
+    const f = byName.get(n);
+    if (f) out.push(f); // 多维表格里已没有的字段自动跳过
+  });
+  return out;
+}
+
+function thClassForColumn(f) {
+  const fm = fieldMappingCfg();
+  if (f.field_name === fm.title) return 'th-desc';
+  if (f.field_name === statusFieldName()) return 'th-status';
+  if (f.field_name === fm.assignee || fieldKind(f) === 'user') return 'th-assignee';
+  return 'th-dyn';
+}
+
+async function loadListColumns() {
+  try {
+    const { json } = await apiFetch('/api/list-columns');
+    if (json.code === 0 && json.data) state.listColumns = json.data;
+  } catch (err) {
+    console.error('加载列配置异常:', err);
+  }
+}
+
+function assigneePillsHTML(task, rawNames) {
+  const assignees = String(rawNames || '').split(',').map(s => s.trim()).filter(s => s && s !== '-');
+  if (!assignees.length) return '<span class="unassigned-text">未分配</span>';
+  return assignees.map(name => {
+    let avatarUrl = '';
+    if (Array.isArray(task.assignee_users)) {
+      const match = task.assignee_users.find(u => u.name === name || name.includes(u.name));
+      if (match && match.avatar_url) avatarUrl = match.avatar_url;
+    }
+    if (!avatarUrl) avatarUrl = getUserAvatar(name);
+    return `
+      <span class="assignee-pill" title="${escapeHTML(name)}">
+        ${avatarImgHTML(avatarUrl, name, 'assignee-avatar-img', 'assignee-avatar')}
+        <span class="assignee-name">${escapeHTML(name)}</span>
+      </span>
+    `;
+  }).join('');
+}
+
+function listCellHTML(task, f) {
+  const fm = fieldMappingCfg();
+  const name = f.field_name;
+  const label = `data-label="${escapeHTML(name)}"`;
+  if (name === fm.title) {
+    const title = task.title || '未命名开发项';
+    const moduleTag = task.module && task.module !== '默认模块'
+      ? `<span class="badge-phase" title="${escapeHTML(task.module)}">${escapeHTML(task.module)}</span>` : '';
+    // 主标题一行；备注/说明进 tooltip
+    const tipParts = [title];
+    if (task.description && task.description !== title) tipParts.push(task.description);
+    return `<td class="td-desc cell-title-wrap" ${label}>
+      <div class="cell-title" data-open-task="${escapeHTML(task.id)}" title="${escapeHTML(tipParts.join('\n'))}">
+        <span class="title-text">${escapeHTML(title)}</span>${moduleTag}
+      </div></td>`;
+  }
+  if (name === statusFieldName()) {
+    return `<td class="td-status" ${label}>${statusPillSelectHTML(task)}</td>`;
+  }
+  if (name === fm.assignee) {
+    const raw = task.assignee || formatFieldValue(task.fields?.[name]);
+    return `<td class="td-assignee" ${label}><div class="assignee-group">${assigneePillsHTML(task, raw)}</div></td>`;
+  }
+  const v = task.fields?.[name];
+  const kind = fieldKind(f);
+  const text = formatFieldValue(v);
+  let inner;
+  if (kind === 'user') {
+    inner = `<div class="assignee-group">${assigneePillsHTML(task, text)}</div>`;
+  } else if ((kind === 'select' || kind === 'multi') && text !== '-') {
+    inner = text.split(',').map(s => s.trim()).filter(Boolean)
+      .map(s => `<span class="badge-phase" title="${escapeHTML(s)}">${escapeHTML(s)}</span>`).join(' ');
+  } else if (kind === 'check') {
+    inner = v === true ? '✓' : '-';
+  } else {
+    inner = `<span class="cell-text" title="${escapeHTML(text)}">${escapeHTML(text)}</span>`;
+  }
+  return `<td class="td-dyn${kind === 'date' ? ' date-cell' : ''}" ${label}>${inner}</td>`;
+}
+
+
+// ---------- 设置 → 列显示（管理员） ----------
+function buildColumnsDraft(names) {
+  const cands = listColumnCandidates();
+  const byName = new Map(cands.map(f => [f.field_name, f]));
+  const draft = [];
+  const used = new Set();
+  names.forEach(n => { if (byName.has(n) && !used.has(n)) { draft.push({ name: n, on: true }); used.add(n); } });
+  cands.forEach(f => { if (!used.has(f.field_name)) draft.push({ name: f.field_name, on: false }); });
+  return draft;
+}
+
+const FIELD_KIND_LABEL = { select: '单选', multi: '多选', user: '人员', check: '勾选', date: '日期', number: '数字', text: '文本/其他' };
+
+function renderColumnsEditor() {
+  const box = document.getElementById('colCfgList');
+  if (!box) return;
+  const saved = state.listColumns;
+  if (!state.colDraft.length) {
+    state.colDraft = buildColumnsDraft((saved && saved.configured) ? saved.columns : defaultListColumnNames());
+  }
+  const byName = new Map(listColumnCandidates().map(f => [f.field_name, f]));
+  box.innerHTML = `
+    <div class="col-cfg-row is-fixed"><span class="col-cfg-name">编号</span><span class="col-cfg-kind">固定 · 第一列</span></div>
+    ${state.colDraft.map((c, i) => `
+      <div class="col-cfg-row${c.on ? ' is-on' : ''}" data-idx="${i}">
+        <label class="col-cfg-check"><input type="checkbox" data-col-on="${i}"${c.on ? ' checked' : ''}><span class="col-cfg-name">${escapeHTML(c.name)}</span></label>
+        <span class="col-cfg-kind">${FIELD_KIND_LABEL[fieldKind(byName.get(c.name))] || ''}</span>
+        <span class="col-cfg-move">
+          <button type="button" class="btn btn-sm btn-secondary" data-col-up="${i}"${i === 0 ? ' disabled' : ''} title="上移">↑</button>
+          <button type="button" class="btn btn-sm btn-secondary" data-col-down="${i}"${i === state.colDraft.length - 1 ? ' disabled' : ''} title="下移">↓</button>
+        </span>
+      </div>`).join('')}
+    <div class="col-cfg-row is-fixed"><span class="col-cfg-name">操作</span><span class="col-cfg-kind">固定 · 最后一列</span></div>
+  `;
+}
+
+function bindColumnsEditor() {
+  const box = document.getElementById('colCfgList');
+  if (!box || box.dataset.bound) return;
+  box.dataset.bound = '1';
+  box.addEventListener('change', (e) => {
+    const cb = e.target.closest('[data-col-on]');
+    if (!cb) return;
+    const i = Number(cb.dataset.colOn);
+    if (state.colDraft[i]) state.colDraft[i].on = cb.checked;
+    renderColumnsEditor();
+  });
+  box.addEventListener('click', (e) => {
+    const up = e.target.closest('[data-col-up]');
+    const down = e.target.closest('[data-col-down]');
+    const i = Number((up || down)?.dataset.colUp ?? (up || down)?.dataset.colDown);
+    if (!up && !down) return;
+    const j = up ? i - 1 : i + 1;
+    if (j < 0 || j >= state.colDraft.length) return;
+    [state.colDraft[i], state.colDraft[j]] = [state.colDraft[j], state.colDraft[i]];
+    renderColumnsEditor();
+  });
+  document.getElementById('btnSaveColumns')?.addEventListener('click', async () => {
+    const columns = state.colDraft.filter(c => c.on).map(c => c.name);
+    try {
+      const { json } = await apiFetch('/api/list-columns', { method: 'PUT', body: JSON.stringify({ columns }) });
+      if (json.code === 0) {
+        state.listColumns = json.data;
+        showToast('列配置已保存，开发清单已按新列显示', 'success');
+        renderTasksTable();
+      } else {
+        showToast('保存失败: ' + (json.msg || '未知错误'), 'error');
+      }
+    } catch (err) {
+      showToast('保存失败: ' + err.message, 'error');
+    }
+  });
+  document.getElementById('btnResetColumns')?.addEventListener('click', () => {
+    state.colDraft = buildColumnsDraft(defaultListColumnNames());
+    renderColumnsEditor();
+    showToast('已恢复为默认列，点「保存列配置」后生效', 'info');
+  });
+}
+
 function renderTasksTable() {
   // 1. 筛选过滤 + 按父子关系展开
   const tree = buildTaskTree();
@@ -1661,20 +1864,15 @@ function renderTasksTable() {
     el.lastSyncTimeText.textContent = `上次同步: ${state.lastSyncTime.toLocaleTimeString()}`;
   }
 
-  // 2. 渲染固定的精简研发核心表头 (编号、描述、开始日期、结束日期、状态、进度、责任人、操作)
-  const headHTML = `
+  // 2. 表头：编号、操作固定；中间列由管理员在「设置 → 列显示」里配置（取自多维表格字段，全员共用）
+  const cols = activeListColumns();
+  el.tasksTableHead.innerHTML = `
     <tr>
       <th class="th-code">编号</th>
-      <th class="th-desc">描述</th>
-      <th class="th-date">开始日期</th>
-      <th class="th-date">结束日期</th>
-      <th class="th-status">状态</th>
-      <th class="th-progress">进度</th>
-      <th class="th-assignee">责任人</th>
+      ${cols.map(f => `<th class="${thClassForColumn(f)}" title="${escapeHTML(f.field_name)}">${escapeHTML(f.field_name)}</th>`).join('')}
       <th class="th-action">操作</th>
     </tr>
   `;
-  el.tasksTableHead.innerHTML = headHTML;
 
   // 3. 渲染数据行
   if (tree.matchedCount === 0) {
@@ -1688,54 +1886,7 @@ function renderTasksTable() {
   if (el.tasksTableBody) el.tasksTableBody.classList.toggle('is-reorderable', reorderable);
   const renderRow = (row) => {
     const task = row.task;
-    // 1. 编号
     const code = task.code || '-';
-
-    // 2. 描述
-    const title = task.title || '未命名开发项';
-    const moduleTag = task.module && task.module !== '默认模块'
-      ? `<span class="badge-phase" title="${escapeHTML(task.module)}">${escapeHTML(task.module)}</span>` 
-      : '';
-    // 列表「描述」列只展示主标题一行（对齐飞书多维表主字段）；备注/说明进 tooltip，避免灰字叠在标题/模块徽标下造成错位
-    const descTipParts = [title];
-    if (task.description && task.description !== title) descTipParts.push(task.description);
-    const descTip = escapeHTML(descTipParts.join('\n'));
-
-    // 3. 开始日期
-    const startDate = task.start_date || formatFieldValue(task.fields?.['开发开始时间'] || task.fields?.['开始时间'] || task.fields?.['开始日期'] || task.fields?.['FS开始时间']);
-
-    // 4. 结束日期
-    const endDate = task.deadline || formatFieldValue(task.fields?.['开发完成时间'] || task.fields?.['截止日期'] || task.fields?.['完成时间']);
-
-    // 5. 状态（多维表格真实选项文字；胶囊内覆盖一个透明下拉，点击即可切换）
-    const statusCellHTML = statusPillSelectHTML(task);
-
-    // 6. 进度
-    const progress = taskProgress(task);
-    const progressFillClass = progress >= 100 ? 'done' : '';
-
-    // 7. 责任人
-    const rawAssignee = task.assignee || formatFieldValue(task.fields?.['开发人员'] || task.fields?.['负责人']) || '未分配';
-    const assignees = rawAssignee.split(',').map(s => s.trim()).filter(Boolean);
-    const assigneeHTML = assignees.length > 0 
-      ? assignees.map(name => {
-          let avatarUrl = '';
-          if (Array.isArray(task.assignee_users)) {
-            const match = task.assignee_users.find(u => u.name === name || name.includes(u.name));
-            if (match && match.avatar_url) avatarUrl = match.avatar_url;
-          }
-          if (!avatarUrl) {
-            avatarUrl = getUserAvatar(name);
-          }
-          return `
-            <span class="assignee-pill" title="${escapeHTML(name)}">
-              ${avatarImgHTML(avatarUrl, name, 'assignee-avatar-img', 'assignee-avatar')}
-              <span class="assignee-name">${escapeHTML(name)}</span>
-            </span>
-          `;
-        }).join('')
-      : '<span class="unassigned-text">未分配</span>';
-
     return `
       <tr class="task-row${row.context ? ' is-context' : ''}" data-task-id="${escapeHTML(task.id)}" data-group-key="${escapeHTML(row.parentKey)}">
         <td class="td-code" data-label="编号">
@@ -1749,30 +1900,7 @@ function renderTasksTable() {
             </span>
           </div>
         </td>
-        <td class="td-desc cell-title-wrap" data-label="描述">
-          <div class="cell-title" data-open-task="${escapeHTML(task.id)}" title="${descTip}">
-            <span class="title-text">${escapeHTML(title)}</span>
-            ${moduleTag}
-          </div>
-        </td>
-        <td class="td-date date-cell" data-label="开始">${escapeHTML(startDate || '-')}</td>
-        <td class="td-date date-cell" data-label="结束">${escapeHTML(endDate || '-')}</td>
-        <td class="td-status" data-label="状态">
-          ${statusCellHTML}
-        </td>
-        <td class="td-progress" data-label="进度">
-          <div class="progress-cell">
-            <div class="progress-track">
-              <div class="progress-fill ${progressFillClass}" style="width: ${progress}%"></div>
-            </div>
-            <span class="progress-text">${progress}%</span>
-          </div>
-        </td>
-        <td class="td-assignee" data-label="责任人">
-          <div class="assignee-group">
-            ${assigneeHTML}
-          </div>
-        </td>
+        ${cols.map(f => listCellHTML(task, f)).join('')}
         <td class="td-action" data-label="操作">
           <button class="btn-table-action" data-open-task="${escapeHTML(task.id)}" title="进入【${escapeHTML(code)}】协同会话">
             ${ICONS.chat}

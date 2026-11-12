@@ -345,6 +345,7 @@
             <button class="settings-tab-btn active" data-tab="developer">开发机与 Git</button>
             <button class="settings-tab-btn" data-tab="feishuAuth">飞书个人授权</button>
             <button class="settings-tab-btn admin-only" data-tab="mapping">字段映射</button>
+            <button class="settings-tab-btn admin-only" data-tab="columns">列显示</button>
             <button class="settings-tab-btn admin-only" data-tab="members">成员管理</button>
           </div>
           <p class="m-admin-desktop-note admin-only">字段映射和成员管理请在桌面浏览器中操作。手机上仍可保存自己的开发机、Git，以及完成飞书个人授权。</p>
@@ -577,6 +578,16 @@
                   <label for="mapModule">所属模块列</label>
                   <input type="text" id="mapModule" placeholder="功能菜单" />
                 </div>
+              </div>
+            </div>
+
+            <!-- 列显示（仅管理员，全员共用一份） -->
+            <div class="pane admin-only" id="settingsPaneColumns">
+              <p class="section-intro">开发清单显示哪些列、什么顺序，取自多维表格的全部字段，全员共用一份。「编号」「操作」固定，其余列都可自行勾选与排序；换了多维表格后，这里会自动列出新表的字段。</p>
+              <div class="col-cfg-list" id="colCfgList"></div>
+              <div class="col-cfg-actions">
+                <button type="button" class="btn btn-primary" id="btnSaveColumns">保存列配置</button>
+                <button type="button" class="btn btn-secondary" id="btnResetColumns">恢复默认列</button>
               </div>
             </div>
 

@@ -2013,3 +2013,18 @@ body.is-admin .member-only { display: none !important; }
 .tree-caret:hover { background: #EEF0F4; color: var(--text-1); }
 .tree-caret-gap { display: inline-block; width: 20px; flex-shrink: 0; }
 .task-row.is-context td { opacity: .6; }
+
+/* ---- 开发清单动态列 ---- */
+.th-dyn { min-width: 110px; width: 120px; }
+.td-dyn .cell-text { display: block; max-width: 240px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.td-dyn .badge-phase { margin: 0 4px 2px 0; }
+/* ---- 设置 → 列显示 ---- */
+.col-cfg-list { display: flex; flex-direction: column; gap: 6px; max-width: 640px; margin-top: 12px; }
+.col-cfg-row { display: flex; align-items: center; gap: 12px; padding: 8px 12px; border: 1px solid var(--border); border-radius: 8px; background: var(--surface); }
+.col-cfg-row.is-on { border-color: var(--primary); }
+.col-cfg-row.is-fixed { background: var(--bg-hover); color: var(--text-2); }
+.col-cfg-check { display: flex; align-items: center; gap: 8px; flex: 1; cursor: pointer; }
+.col-cfg-name { flex: 1; font-weight: 500; }
+.col-cfg-kind { color: var(--text-2); font-size: 12px; min-width: 96px; }
+.col-cfg-move { display: flex; gap: 4px; }
+.col-cfg-actions { display: flex; gap: 8px; margin-top: 16px; }

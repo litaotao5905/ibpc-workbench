@@ -154,6 +154,7 @@ func (h *Handler) RegisterRoutes(mux *http.ServeMux) {
 		{"/api/tasks-sync", h.handleSyncBitable, false},
 		{"/api/tasks-reorder", h.handleReorderTasks, false},
 		{"/api/bitable/fields", h.handleBitableFields, false},
+		{"/api/list-columns", h.handleListColumns, false},
 		{"/api/bitable/tables", h.handleBitableTables, false},
 		{"/api/bitable/status-options", h.handleStatusOptions, false},
 		{"/api/tasks-dispatch", h.handleDispatchTask, false},
@@ -549,6 +550,40 @@ func (h *Handler) handleSyncBitable(w http.ResponseWriter, r *http.Request) {
 			"fields":       fields,
 		},
 	})
+}
+
+// handleListColumns 开发清单列表的显示列：登录用户可读，仅管理员可改（全员共用一份）
+func (h *Handler) handleListColumns(w http.ResponseWriter, r *http.Request) {
+	switch r.Method {
+	case http.MethodGet:
+		cols, set := h.svc.ListColumns()
+		h.json(w, http.StatusOK, map[string]interface{}{
+			"code": 0,
+			"data": map[string]interface{}{"columns": cols, "configured": set},
+		})
+	case http.MethodPut:
+		if _, ok := h.requireAdmin(w, r); !ok {
+			return
+		}
+		var req struct {
+			Columns []string `json:"columns"`
+		}
+		if err := json.NewDecoder(r.Body).Decode(&req); err != nil {
+			h.error(w, http.StatusBadRequest, "参数解析失败: "+err.Error())
+			return
+		}
+		cols, err := h.svc.SaveListColumns(req.Columns)
+		if err != nil {
+			h.error(w, http.StatusInternalServerError, "保存失败: "+err.Error())
+			return
+		}
+		h.json(w, http.StatusOK, map[string]interface{}{
+			"code": 0, "msg": "列配置已保存",
+			"data": map[string]interface{}{"columns": cols, "configured": true},
+		})
+	default:
+		h.error(w, http.StatusMethodNotAllowed, "Method not allowed")
+	}
 }
 
 func (h *Handler) handleBitableFields(w http.ResponseWriter, r *http.Request) {
