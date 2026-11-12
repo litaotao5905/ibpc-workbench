@@ -1010,6 +1010,7 @@ async function init() {
   installImageFallback();
   installDelegatedHandlers();
   installWorkspaceHandlers();
+  installWorkspaceDrag();
   bindEvents();
   if (el.messageStream) new MutationObserver(() => { if (el.messageStream.querySelector('a.flink-pending')) scheduleLinkTitles(); }).observe(el.messageStream, { childList: true, subtree: true });
   const authed = await loadSession();
@@ -3263,12 +3264,13 @@ function syncDraftTo(convId) {
   if (!state.drafts) state.drafts = {};
   if (owner) {
     const text = el.chatInput ? el.chatInput.value : '';
-    if (text || pendingFiles.length) state.drafts[owner] = { text, files: pendingFiles.slice() };
+    if (text || pendingFiles.length || pendingRefs.length) state.drafts[owner] = { text, files: pendingFiles.slice(), refs: pendingRefs.slice() };
     else delete state.drafts[owner];
   }
-  const d = (next && state.drafts[next]) || { text: '', files: [] };
+  const d = (next && state.drafts[next]) || { text: '', files: [], refs: [] };
   if (el.chatInput) el.chatInput.value = d.text;
   pendingFiles = d.files.slice();
+  pendingRefs = (d.refs || []).slice();
   renderAttachChips();
   state.draftConvId = next;
 }
@@ -4078,7 +4080,8 @@ function wsRowsHTML(ctx, nodes, depth, opts) {
     const act = opts.pick
       ? `<button type="button" class="ws-act" data-ws-pick="${escapeHTML(key)}">选择</button>`
       : (opts.removeId ? `<button type="button" class="ws-act ws-del" data-ws-del="${escapeHTML(opts.removeId)}" data-ws-del-scope="${escapeHTML(opts.scope)}" title="取消关联">×</button>` : '');
-    let html = `<div class="ws-row" style="padding-left:${6 + depth * 14}px" data-ws-node="${escapeHTML(key)}">${arrow}<span class="ws-ico">${wsIcon(n)}</span>${label}${act}</div>`;
+    const dragAttr = (!opts.pick && n.url && n.kind !== 'space') ? ' draggable="true"' : '';
+    let html = `<div class="ws-row"${dragAttr} style="padding-left:${6 + depth * 14}px" data-ws-node="${escapeHTML(key)}">${arrow}<span class="ws-ico">${wsIcon(n)}</span>${label}${act}</div>`;
     if (open && n.expandable) {
       const k = WS.kids[key];
       if (!k || k.loading && !k.items.length) html += `<div class="ws-hint" style="padding-left:${24 + depth * 14}px">加载中…</div>`;
@@ -4181,6 +4184,81 @@ async function wsPick(key) {
   } catch (e) { showToast('关联失败: ' + e.message, 'error'); }
 }
 
+
+// ---- 工作区拖拽：会话里的文件 → 工作区文件夹（复制一份）；工作区文件 → 输入框（引用链接）----
+const WS_DRAG_MIME = 'application/x-ibpc-drag';
+
+function installWorkspaceDrag() {
+  // 来源 1：会话消息里的飞书文档链接 / 会话里的图片、文件（经本站资源代理）
+  document.addEventListener('dragstart', (e) => {
+    const dt = e.dataTransfer;
+    if (!dt) return;
+    const row = e.target.closest && e.target.closest('.ws-row[data-ws-node]');
+    if (row && !row.closest('.ws-picker')) {
+      const n = WS.nodes[row.dataset.wsNode];
+      if (n && n.url && n.kind !== 'space') {
+        dt.setData(WS_DRAG_MIME, JSON.stringify({ from: 'ws', name: n.name, url: n.url }));
+        dt.effectAllowed = 'copy';
+      }
+      return;
+    }
+    const inStream = e.target.closest && e.target.closest('#messageStream');
+    if (!inStream) return;
+    const a = e.target.closest('a[href]');
+    const img = e.target.closest('img.md-img');
+    const href = a ? a.getAttribute('href') : (img ? img.getAttribute('src') : '');
+    if (!href) return;
+    let payload = null;
+    const m = href.match(/\/api\/conversations\/([^/]+)\/messages\/([^/]+)\/resources\/([^?]+)(?:\?(.*))?/);
+    if (m) {
+      const qs = new URLSearchParams(m[4] || '');
+      payload = { from: 'chat', kind: 'im', conv_id: decodeURIComponent(m[1]), msg_id: decodeURIComponent(m[2]), key: decodeURIComponent(m[3]), res_type: qs.get('type') || 'image', name: qs.get('name') || (a ? a.textContent.replace(/^[^\w一-龥]+/, '').trim() : '') };
+    } else if (a && isFeishuDocLink(href)) {
+      const t = a.textContent.replace(/^\s*(📄|📎|🔗)\s*/, '').trim();
+      payload = { from: 'chat', kind: 'link', url: href, name: (t === '飞书文档' || t === '飞书链接' || /^https?:/.test(t)) ? '' : t };
+    }
+    if (payload) { dt.setData(WS_DRAG_MIME, JSON.stringify(payload)); dt.effectAllowed = 'copy'; }
+  });
+
+  // 目标：工作区里的云盘文件夹
+  const folderRow = (e) => {
+    const row = e.target.closest && e.target.closest('.ws-row[data-ws-node]');
+    if (!row || row.closest('.ws-picker')) return null;
+    const n = WS.nodes[row.dataset.wsNode];
+    return n ? { row, n } : null;
+  };
+  document.addEventListener('dragover', (e) => {
+    if (!Array.from((e.dataTransfer && e.dataTransfer.types) || []).includes(WS_DRAG_MIME)) return;
+    const t = folderRow(e);
+    document.querySelectorAll('.ws-row.ws-drop').forEach(r => { if (!t || r !== t.row) r.classList.remove('ws-drop'); });
+    if (t && t.n.source === 'drive' && t.n.kind === 'folder') { e.preventDefault(); e.dataTransfer.dropEffect = 'copy'; t.row.classList.add('ws-drop'); }
+  });
+  document.addEventListener('drop', async (e) => {
+    document.querySelectorAll('.ws-row.ws-drop').forEach(r => r.classList.remove('ws-drop'));
+    const raw = e.dataTransfer && e.dataTransfer.getData(WS_DRAG_MIME);
+    if (!raw) return;
+    const t = folderRow(e);
+    if (!t) return;
+    e.preventDefault();
+    let it = null;
+    try { it = JSON.parse(raw); } catch (x) { return; }
+    if (!it || it.from !== 'chat') return;
+    if (t.n.source !== 'drive' || t.n.kind !== 'folder') { showToast('只能复制到云盘文件夹（知识库暂不支持作为目标）', 'info'); return; }
+    showToast('正在复制到「' + t.n.name + '」…', 'info');
+    try {
+      const { json } = await apiFetch('/api/workspace/copy', { method: 'POST', timeout: 180000, body: JSON.stringify({ ...it, folder_token: t.n.token }) });
+      if (json.code !== 0) { showToast('复制失败: ' + (json.msg || ''), 'error'); return; }
+      showToast('已复制「' + ((json.data && json.data.name) || '文件') + '」到「' + t.n.name + '」', 'success');
+      const key = t.row.dataset.wsNode;
+      delete WS.kids[key];
+      WS.open[key] = true;
+      wsLoadKids(key, t.n, false);
+    } catch (err) {
+      showToast('复制失败: ' + err.message, 'error');
+    }
+  });
+}
+
 function installWorkspaceHandlers() {
   document.addEventListener('click', async (e) => {
     const tab = e.target.closest('[data-dtab]');
@@ -4271,7 +4349,8 @@ function startTitleEdit() {
 async function sendMessage() {
   const content = el.chatInput.value.trim();
   const files = pendingFiles.slice();
-  if (!content && !files.length) return;
+  const refs = pendingRefs.slice();
+  if (!content && !files.length && !refs.length) return;
 
   if (!state.selectedConvId) {
     showToast('当前开发项暂无会话，请先点击「新建会话」', 'info');
@@ -4281,6 +4360,7 @@ async function sendMessage() {
   el.chatInput.value = '';
   el.chatInput.focus();
   pendingFiles = [];
+  pendingRefs = [];
   renderAttachChips();
   if (state.drafts) delete state.drafts[state.selectedConvId];
 
@@ -4293,8 +4373,8 @@ async function sendMessage() {
   }, extra);
   // 加入发送排队队列：先文字，再逐个附件
   // 文字 + 附件合并成一条消息（没写文字就不带文字，不替用户补话）
-  const shown = [content, ...files.map(f => '📎 ' + f.name)].filter(Boolean).join('\n');
-  state.sendQueue.push(mk(files.length ? { content: shown, text: content, files } : { content, text: content }));
+  const shown = [content, ...refs.map(r => '🔗 ' + r.name), ...files.map(f => '📎 ' + f.name)].filter(Boolean).join('\n');
+  state.sendQueue.push(mk(files.length || refs.length ? { content: shown, text: content, files, refs } : { content, text: content }));
   renderMessages();
   el.messageStream.scrollTop = el.messageStream.scrollHeight;
 
@@ -4344,6 +4424,7 @@ setInterval(() => { if (state.waitReply) { checkWaitReply(state.waitReply.convId
 const ATTACH_MAX_IMAGE = 10 * 1024 * 1024;
 const ATTACH_MAX_FILE = 20 * 1024 * 1024;
 let pendingFiles = [];
+let pendingRefs = []; // 从工作区拖进输入框的飞书文件（只带链接，随消息发出）
 
 function isImageFile(f) {
   return /\.(jpe?g|png|gif|bmp|webp|tiff|ico|heic)$/i.test(f.name) || (f.type || '').startsWith('image/');
@@ -4363,8 +4444,9 @@ function addPendingFiles(list) {
 function renderAttachChips() {
   const box = document.getElementById('attachChips');
   if (!box) return;
-  box.hidden = pendingFiles.length === 0;
-  box.innerHTML = pendingFiles.map((f, i) => {
+  box.hidden = pendingFiles.length === 0 && pendingRefs.length === 0;
+  const refChips = pendingRefs.map((r, i) => `<span class="attach-chip attach-ref" title="${escapeHTML(r.url)}">🔗<span class="nm">${escapeHTML(r.name)}</span><button type="button" class="x" data-ref-rm="${i}" title="移除">×</button></span>`).join('');
+  box.innerHTML = refChips + pendingFiles.map((f, i) => {
     const thumb = isImageFile(f) ? `<img src="${URL.createObjectURL(f)}" alt="">` : '📎';
     return `<span class="attach-chip">${thumb}<span class="nm" title="${escapeHTML(f.name)}">${escapeHTML(f.name)}</span><button type="button" class="x" data-attach-rm="${i}" title="移除">×</button></span>`;
   }).join('');
@@ -4379,6 +4461,8 @@ function initAttachments() {
   btn.addEventListener('click', () => { if (!el.chatInput.disabled) input.click(); });
   input.addEventListener('change', () => { addPendingFiles(input.files); input.value = ''; });
   chips.addEventListener('click', (e) => {
+    const rr = e.target.closest('[data-ref-rm]');
+    if (rr) { pendingRefs.splice(Number(rr.dataset.refRm), 1); renderAttachChips(); return; }
     const rm = e.target.closest('[data-attach-rm]');
     if (!rm) return;
     pendingFiles.splice(Number(rm.dataset.attachRm), 1);
@@ -4391,13 +4475,25 @@ function initAttachments() {
     addPendingFiles(files.map((f, i) => (f.name && f.name !== 'image.png') ? f : new File([f], `截图-${Date.now()}-${i + 1}.${(f.type.split('/')[1] || 'png')}`, { type: f.type })));
   });
   ['dragenter', 'dragover'].forEach(ev => form.addEventListener(ev, (e) => {
-    if (e.dataTransfer && Array.from(e.dataTransfer.types || []).includes('Files')) { e.preventDefault(); form.classList.add('drag-over'); }
+    const types = Array.from((e.dataTransfer && e.dataTransfer.types) || []);
+    if (types.includes('Files') || types.includes(WS_DRAG_MIME)) { e.preventDefault(); form.classList.add('drag-over'); }
   }));
   ['dragleave', 'drop'].forEach(ev => form.addEventListener(ev, (e) => {
     if (ev === 'dragleave' && form.contains(e.relatedTarget)) return;
     form.classList.remove('drag-over');
   }));
   form.addEventListener('drop', (e) => {
+    const raw = e.dataTransfer && e.dataTransfer.getData(WS_DRAG_MIME);
+    if (raw) {
+      e.preventDefault();
+      let it = null;
+      try { it = JSON.parse(raw); } catch (x) { /* ignore */ }
+      if (it && it.from === 'ws' && it.url && !el.chatInput.disabled) {
+        if (!pendingRefs.some(r => r.url === it.url)) pendingRefs.push({ name: it.name || '飞书文件', url: it.url });
+        renderAttachChips();
+      }
+      return;
+    }
     if (!e.dataTransfer || !e.dataTransfer.files.length) return;
     e.preventDefault();
     if (!el.chatInput.disabled) addPendingFiles(e.dataTransfer.files);
@@ -4406,18 +4502,20 @@ function initAttachments() {
 
 // 发送失败：内容回填输入框（输入框为空且仍在该会话时）
 function restoreFailedContent(item) {
-  const txt = item.files ? (item.text || '') : item.content;
+  const txt = (item.files || item.refs) ? (item.text || '') : item.content;
   const files = Array.isArray(item.files) ? item.files : [];
+  const refs = Array.isArray(item.refs) ? item.refs : [];
   if (state.selectedConvId !== item.convId) {
     // 人已经切到别的会话：退回到原会话的草稿，不打扰当前输入
     if (!state.drafts) state.drafts = {};
-    const d = state.drafts[item.convId] || { text: '', files: [] };
+    const d = state.drafts[item.convId] || { text: '', files: [], refs: [] };
     if (txt && !d.text.trim()) d.text = txt;
     d.files = d.files.concat(files);
-    if (d.text || d.files.length) state.drafts[item.convId] = d;
+    d.refs = (d.refs || []).concat(refs);
+    if (d.text || d.files.length || d.refs.length) state.drafts[item.convId] = d;
     return;
   }
-  if (files.length) { pendingFiles.push(...files); renderAttachChips(); }
+  if (files.length || refs.length) { pendingFiles.push(...files); pendingRefs.push(...refs); renderAttachChips(); }
   if (txt && el.chatInput && !el.chatInput.value.trim()) el.chatInput.value = txt;
 }
 
@@ -4448,10 +4546,11 @@ async function processSendQueue() {
     try {
       let reqUrl = `/api/conversations/${encodeURIComponent(current.convId)}/messages`;
       let reqOpts = { method: 'POST', timeout: 60000, body: JSON.stringify({ content: current.content }) };
-      if (current.files && current.files.length) {
+      if ((current.files && current.files.length) || (current.refs && current.refs.length)) {
         const fd = new FormData();
         fd.append('content', current.text || '');
-        current.files.forEach(f => fd.append('file', f, f.name));
+        (current.files || []).forEach(f => fd.append('file', f, f.name));
+        if (current.refs && current.refs.length) fd.append('links', JSON.stringify(current.refs));
         reqUrl = `/api/conversations/${encodeURIComponent(current.convId)}/send`;
         reqOpts = { method: 'POST', timeout: 180000, body: fd };
       }

@@ -1584,9 +1584,22 @@ type UploadFile struct {
 // SendMixed 文字 + 附件合并成一条飞书 post 消息发到会话话题：
 // 图片传 IM 图片接口内嵌在消息里；其它文件上传到发送人自己云盘的「呆呆鸟附件缓存」文件夹，把链接放进消息。
 // 没有文字就不带文字（不替用户补任何话）。无附件时等同普通文字消息。
-func (s *WorkbenchService) SendMixed(actor Actor, convID, text string, files []UploadFile) (*model.Message, *model.Message, error) {
+// RefLink 随消息发出的链接引用（从工作区拖进输入框的文件）
+type RefLink struct {
+	Name string `json:"name"`
+	URL  string `json:"url"`
+}
+
+func (s *WorkbenchService) SendMixed(actor Actor, convID, text string, files []UploadFile, refs []RefLink) (*model.Message, *model.Message, error) {
 	text = strings.TrimSpace(text)
-	if len(files) == 0 {
+	var okRefs []RefLink
+	for _, r := range refs {
+		if strings.HasPrefix(r.URL, "https://") && strings.TrimSpace(r.Name) != "" {
+			okRefs = append(okRefs, RefLink{Name: strings.TrimSpace(r.Name), URL: r.URL})
+		}
+	}
+	refs = okRefs
+	if len(files) == 0 && len(refs) == 0 {
 		if text == "" {
 			return nil, nil, fmt.Errorf("发送内容不能为空")
 		}
@@ -1624,6 +1637,12 @@ func (s *WorkbenchService) SendMixed(actor Actor, convID, text string, files []U
 	if isLocalOrMock {
 		var sb strings.Builder
 		sb.WriteString(text)
+		for _, r := range refs {
+			if sb.Len() > 0 {
+				sb.WriteString("\n")
+			}
+			sb.WriteString("🔗 [" + r.Name + "](" + r.URL + ")")
+		}
 		for _, f := range files {
 			if sb.Len() > 0 {
 				sb.WriteString("\n")
@@ -1657,6 +1676,9 @@ func (s *WorkbenchService) SendMixed(actor Actor, convID, text string, files []U
 		links = append(links, link{f.Name, u})
 		items = append(items, feishu.PostItem{LinkText: f.Name, LinkURL: u})
 	}
+	for _, r := range refs {
+		items = append(items, feishu.PostItem{LinkText: r.Name, LinkURL: r.URL})
+	}
 	msgID, err := s.imService.SendThreadPost(conv.RootMessageID, items)
 	if err != nil {
 		if errors.Is(err, feishu.ErrUserAuthRequired) || errors.Is(err, feishu.ErrUserAuthExpired) {
@@ -1676,6 +1698,9 @@ func (s *WorkbenchService) SendMixed(actor Actor, convID, text string, files []U
 	}
 	for _, l := range links {
 		parts = append(parts, "📎 ["+l.name+"]("+l.url+")")
+	}
+	for _, r := range refs {
+		parts = append(parts, "🔗 ["+r.Name+"]("+r.URL+")")
 	}
 	now := time.Now()
 	userMsg := &model.Message{
@@ -1861,6 +1886,71 @@ func mockBrowse(source, space, parent string) []feishu.WSNode {
 		return []feishu.WSNode{{Name: "项目计划", Source: "wiki", Kind: "node", Token: "mocknode00002", SpaceID: space, ObjType: "docx", URL: "https://example.feishu.cn/wiki/mocknode00002"}}
 	}
 	return nil
+}
+
+// CopyToWorkspaceReq 把会话里的文件复制一份到云盘文件夹
+type CopyToWorkspaceReq struct {
+	Kind     string `json:"kind"`     // link：飞书链接；im：消息里的图片/文件
+	URL      string `json:"url"`      // kind=link
+	Name     string `json:"name"`     // 新文件名（可空，link 时回退为文档标题）
+	ConvID   string `json:"conv_id"`  // kind=im
+	MsgID    string `json:"msg_id"`   // kind=im
+	Key      string `json:"key"`      // kind=im
+	ResType  string `json:"res_type"` // kind=im：image | file
+	FolderID string `json:"folder_token"`
+}
+
+// CopyToWorkspace 返回新文件名与链接。云文档/云盘文件走飞书复制接口；消息里的图片/文件先下载再上传。
+func (s *WorkbenchService) CopyToWorkspace(actor Actor, req CopyToWorkspaceReq) (string, string, error) {
+	if err := s.requireActor(actor); err != nil {
+		return "", "", err
+	}
+	if !feishu.ValidLinkToken(req.FolderID) {
+		return "", "", fmt.Errorf("目标文件夹无效")
+	}
+	if s.cfg.Snapshot().Server.Mock || s.imService == nil {
+		return "", "", fmt.Errorf("离线模式不能复制到飞书")
+	}
+	name := strings.TrimSpace(req.Name)
+	switch req.Kind {
+	case "link":
+		l, ok := feishu.ParseFeishuLink(req.URL)
+		if !ok {
+			return "", "", fmt.Errorf("不是飞书文档链接")
+		}
+		switch l.Kind {
+		case "wiki":
+			return "", "", fmt.Errorf("知识库文档暂不支持复制，请先把它的原文档链接拖过来")
+		case "folder":
+			return "", "", fmt.Errorf("文件夹不支持复制")
+		}
+		if name == "" {
+			name = s.imService.ResolveLinkTitles(actor.OpenID, []string{req.URL})[req.URL]
+		}
+		if name == "" {
+			return "", "", fmt.Errorf("取不到文档名称，请重试")
+		}
+		_, u, err := s.imService.CopyDriveFile(l.Token, l.Kind, req.FolderID, name)
+		return name, u, err
+	case "im":
+		if name == "" {
+			name = req.Key
+		}
+		res, err := s.GetMessageResource(req.ConvID, req.MsgID, req.Key, req.ResType)
+		if err != nil {
+			return "", "", fmt.Errorf("读取会话里的文件失败: %w", err)
+		}
+		if req.ResType == feishu.ResTypeImage && filepath.Ext(name) == "" {
+			name += ".png"
+		}
+		tok, err := s.imService.UploadDriveFile(req.FolderID, name, res.Data)
+		if err != nil {
+			return "", "", err
+		}
+		u, _ := s.imService.DriveFileURL(tok)
+		return name, u, nil
+	}
+	return "", "", fmt.Errorf("类型无效")
 }
 
 // SetConversationTitle 设置会话自定义标题（≤20 字；空=恢复默认）

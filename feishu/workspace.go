@@ -178,3 +178,25 @@ func (s *IMService) BrowseWikiNodes(spaceID, parent, pageToken string) ([]WSNode
 	}
 	return out, next, nil
 }
+
+// CopyDriveFile 把云文档 / 文件复制一份到云盘文件夹，返回新文件 token 与链接
+func (s *IMService) CopyDriveFile(token, docType, folderToken, name string) (string, string, error) {
+	b, err := s.client.DoUserRequest("POST", "/open-apis/drive/v1/files/"+url.PathEscape(token)+"/copy", map[string]string{"name": name, "type": docType, "folder_token": folderToken})
+	if err != nil {
+		return "", "", fmt.Errorf("复制文件失败: %w", err)
+	}
+	raw, err := parseEnvelope(b, "复制文件")
+	if err != nil {
+		return "", "", err
+	}
+	var d struct {
+		File struct {
+			Token string `json:"token"`
+			URL   string `json:"url"`
+		} `json:"file"`
+	}
+	if json.Unmarshal(raw, &d) != nil || d.File.Token == "" {
+		return "", "", fmt.Errorf("复制文件失败：响应缺少新文件 token")
+	}
+	return d.File.Token, d.File.URL, nil
+}

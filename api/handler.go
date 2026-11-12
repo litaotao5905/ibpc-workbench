@@ -166,6 +166,7 @@ func (h *Handler) RegisterRoutes(mux *http.ServeMux) {
 		{"/api/workspace/browse", h.handleWorkspaceBrowse, false},
 		{"/api/workspace/links", h.handleWorkspaceLinks, false},
 		{"/api/workspace/links/remove", h.handleWorkspaceLinkRemove, false},
+		{"/api/workspace/copy", h.handleWorkspaceCopy, false},
 		{"/api/conversations/", h.handleConversations, false},
 
 		// 飞书个人身份授权（绑定令牌需已登录；回调本身公开，用 state 区分登录与绑定）
@@ -1398,7 +1399,14 @@ func (h *Handler) handleConversationSend(w http.ResponseWriter, r *http.Request,
 			files = append(files, service.UploadFile{Name: hdr.Filename, Data: data})
 		}
 	}
-	userMsg, botMsg, err := h.svc.SendMixed(service.ActorFromUser(userFrom(r)), convID, r.FormValue("content"), files)
+	var refs []service.RefLink
+	if raw := r.FormValue("links"); raw != "" {
+		if err := json.Unmarshal([]byte(raw), &refs); err != nil {
+			h.error(w, http.StatusBadRequest, "链接参数解析失败")
+			return
+		}
+	}
+	userMsg, botMsg, err := h.svc.SendMixed(service.ActorFromUser(userFrom(r)), convID, r.FormValue("content"), files, refs)
 	if err != nil {
 		if errors.Is(err, feishu.ErrUploadTooLarge) {
 			h.error(w, http.StatusRequestEntityTooLarge, err.Error())
@@ -1545,4 +1553,31 @@ func (h *Handler) handleWorkspaceLinkRemove(w http.ResponseWriter, r *http.Reque
 		return
 	}
 	h.json(w, http.StatusOK, map[string]interface{}{"code": 0})
+}
+
+// handleWorkspaceCopy POST /api/workspace/copy：把会话里的文件复制一份到工作区的云盘文件夹
+func (h *Handler) handleWorkspaceCopy(w http.ResponseWriter, r *http.Request) {
+	if r.Method != http.MethodPost {
+		h.error(w, http.StatusMethodNotAllowed, "Method not allowed")
+		return
+	}
+	var req service.CopyToWorkspaceReq
+	if err := json.NewDecoder(r.Body).Decode(&req); err != nil {
+		h.error(w, http.StatusBadRequest, "参数解析失败: "+err.Error())
+		return
+	}
+	name, u, err := h.svc.CopyToWorkspace(service.ActorFromUser(userFrom(r)), req)
+	if err != nil {
+		if errors.Is(err, feishu.ErrDrivePermission) {
+			h.json(w, http.StatusOK, map[string]interface{}{"code": 1, "msg": err.Error(), "need_scope": true})
+			return
+		}
+		if errors.Is(err, feishu.ErrUploadTooLarge) {
+			h.error(w, http.StatusRequestEntityTooLarge, err.Error())
+			return
+		}
+		h.serviceError(w, http.StatusInternalServerError, "复制失败: ", err)
+		return
+	}
+	h.json(w, http.StatusOK, map[string]interface{}{"code": 0, "data": map[string]string{"name": name, "url": u}})
 }
