@@ -5,6 +5,7 @@ import (
 	"fmt"
 	"log"
 	"net/url"
+	"path/filepath"
 	"strconv"
 	"strings"
 	"sync"
@@ -327,6 +328,124 @@ func (s *IMService) SendThreadReply(rootMessageID, text string) (string, error) 
 	}
 
 	return resp.Data.MessageID, nil
+}
+
+// 飞书上传限制：图片 ≤10MB，文件 ≤30MB（不能为空）
+const (
+	MaxUploadImageBytes = 10 << 20
+	MaxUploadFileBytes  = 30 << 20
+)
+
+// ErrUploadTooLarge 附件超过飞书大小限制
+var ErrUploadTooLarge = fmt.Errorf("附件超过飞书大小限制")
+
+// IsImageUpload 按文件名扩展名判断是否按图片发送（飞书图片接口支持的格式）
+func IsImageUpload(filename string) bool {
+	switch strings.ToLower(filepath.Ext(filename)) {
+	case ".jpg", ".jpeg", ".png", ".gif", ".bmp", ".webp", ".tiff", ".ico", ".heic":
+		return true
+	}
+	return false
+}
+
+func feishuFileType(filename string) string {
+	switch strings.ToLower(strings.TrimPrefix(filepath.Ext(filename), ".")) {
+	case "pdf":
+		return "pdf"
+	case "doc", "docx":
+		return "doc"
+	case "xls", "xlsx", "csv":
+		return "xls"
+	case "ppt", "pptx":
+		return "ppt"
+	case "mp4":
+		return "mp4"
+	case "opus":
+		return "opus"
+	}
+	return "stream"
+}
+
+// AttachmentMarkdown 本地回显用的附件占位 Markdown（绑定到实际发出的飞书消息 ID，与同步回来的格式一致）
+func AttachmentMarkdown(isImage bool, msgID, key, name string) string {
+	var md string
+	if isImage {
+		md = imageMarkdown(key)
+	} else {
+		md = fileMarkdown(key, name, "文件")
+	}
+	return bindResourceMsgID(md, msgID)
+}
+
+// SendThreadAttachment 以本人身份上传图片/文件并作为话题回复发出，返回回复消息 ID 与资源 key
+func (s *IMService) SendThreadAttachment(rootMessageID, filename string, data []byte) (msgID, key string, isImage bool, err error) {
+	if rootMessageID == "" {
+		return "", "", false, fmt.Errorf("root_message_id 不能为空")
+	}
+	if len(data) == 0 {
+		return "", "", false, fmt.Errorf("文件内容为空")
+	}
+	filename = filepath.Base(filename)
+	isImage = IsImageUpload(filename)
+	var msgType, contentJSON string
+	if isImage {
+		if len(data) > MaxUploadImageBytes {
+			return "", "", true, fmt.Errorf("%w：图片不能超过 10MB", ErrUploadTooLarge)
+		}
+		b, e := s.client.DoUserMultipart("/open-apis/im/v1/images", map[string]string{"image_type": "message"}, "image", filename, data)
+		if e != nil {
+			return "", "", true, fmt.Errorf("上传图片失败: %w", e)
+		}
+		var r struct {
+			Code int    `json:"code"`
+			Msg  string `json:"msg"`
+			Data struct {
+				ImageKey string `json:"image_key"`
+			} `json:"data"`
+		}
+		if json.Unmarshal(b, &r) != nil || r.Code != 0 || r.Data.ImageKey == "" {
+			return "", "", true, fmt.Errorf("上传图片失败 [code=%d]: %s", r.Code, r.Msg)
+		}
+		key, msgType = r.Data.ImageKey, "image"
+		cb, _ := json.Marshal(map[string]string{"image_key": key})
+		contentJSON = string(cb)
+	} else {
+		if len(data) > MaxUploadFileBytes {
+			return "", "", false, fmt.Errorf("%w：文件不能超过 30MB", ErrUploadTooLarge)
+		}
+		b, e := s.client.DoUserMultipart("/open-apis/im/v1/files", map[string]string{"file_type": feishuFileType(filename), "file_name": filename}, "file", filename, data)
+		if e != nil {
+			return "", "", false, fmt.Errorf("上传文件失败: %w", e)
+		}
+		var r struct {
+			Code int    `json:"code"`
+			Msg  string `json:"msg"`
+			Data struct {
+				FileKey string `json:"file_key"`
+			} `json:"data"`
+		}
+		if json.Unmarshal(b, &r) != nil || r.Code != 0 || r.Data.FileKey == "" {
+			return "", "", false, fmt.Errorf("上传文件失败 [code=%d]: %s", r.Code, r.Msg)
+		}
+		key, msgType = r.Data.FileKey, "file"
+		cb, _ := json.Marshal(map[string]string{"file_key": key})
+		contentJSON = string(cb)
+	}
+
+	body := map[string]interface{}{"msg_type": msgType, "content": contentJSON, "reply_in_thread": true}
+	path := fmt.Sprintf("/open-apis/im/v1/messages/%s/reply", url.PathEscape(rootMessageID))
+	respBytes, e := s.client.DoUserRequest("POST", path, body)
+	if e != nil {
+		return "", "", isImage, fmt.Errorf("在话题中回复附件失败: %w", e)
+	}
+	var resp sendMsgResp
+	if err := json.Unmarshal(respBytes, &resp); err != nil {
+		return "", "", isImage, fmt.Errorf("解析回复响应失败: %w", err)
+	}
+	if resp.Code != 0 {
+		return "", "", isImage, fmt.Errorf("回复飞书话题失败 [code=%d]: %s", resp.Code, resp.Msg)
+	}
+	return resp.Data.MessageID, key, isImage, nil
 }
 
 // FetchGroupTopics 从飞书群拉取最新的话题帖子列表

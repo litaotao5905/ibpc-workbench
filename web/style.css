@@ -2086,3 +2086,16 @@ body.is-admin .member-only { display: none !important; }
 .edit-drawer-body input:focus, .edit-drawer-body select:focus, .edit-drawer-body textarea:focus { outline: none; border-color: var(--primary); }
 .edit-drawer-body textarea { resize: vertical; }
 .edit-drawer-foot { display: flex; justify-content: flex-end; gap: 10px; padding: 12px 20px; border-top: 1px solid var(--border); }
+
+/* 聊天附件 */
+.btn-attach { display:inline-flex; align-items:center; justify-content:center; width:28px; height:28px; border:none; background:transparent; color:var(--text-3,#6B7280); border-radius:6px; cursor:pointer; flex-shrink:0; margin-right:6px; }
+.btn-attach:hover { background:var(--bg-hover); color:var(--primary); }
+.input-bottom-row .send-identity-hint { margin-right:auto; }
+.attach-chips { display:flex; flex-wrap:wrap; gap:6px; padding:8px 12px 0; }
+.attach-chips[hidden] { display:none; }
+.attach-chip { display:inline-flex; align-items:center; gap:6px; max-width:240px; padding:3px 6px 3px 8px; background:var(--bg-hover); border:1px solid var(--border,#E5E6EB); border-radius:6px; font-size:12px; }
+.attach-chip img { width:24px; height:24px; object-fit:cover; border-radius:3px; }
+.attach-chip .nm { overflow:hidden; text-overflow:ellipsis; white-space:nowrap; }
+.attach-chip .x { border:none; background:transparent; cursor:pointer; color:#86909C; font-size:14px; line-height:1; padding:0 2px; }
+.attach-chip .x:hover { color:var(--danger); }
+.input-form.drag-over { border-color:var(--primary); box-shadow:0 0 0 2px var(--primary-ring); background:var(--bg-hover); }

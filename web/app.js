@@ -72,7 +72,7 @@ async function apiFetch(url, opts = {}) {
   const { timeout = 15000, headers = {}, ...rest } = opts;
   const method = (rest.method || 'GET').toUpperCase();
   const finalHeaders = { Accept: 'application/json', ...headers };
-  if (method !== 'GET' && method !== 'HEAD' && !finalHeaders['Content-Type']) {
+  if (method !== 'GET' && method !== 'HEAD' && !finalHeaders['Content-Type'] && !(typeof FormData !== 'undefined' && rest.body instanceof FormData)) {
     finalHeaders['Content-Type'] = 'application/json';
   }
   if (method !== 'GET' && method !== 'HEAD' && rest.body === undefined) {
@@ -1102,6 +1102,7 @@ function bindEvents() {
 
   // 聊天对话操作
   el.btnSendMessage.addEventListener('click', sendMessage);
+  initAttachments();
   el.chatInput.addEventListener('keydown', (e) => {
     if (e.key === 'Enter' && !e.shiftKey) {
       e.preventDefault();
@@ -3863,7 +3864,8 @@ function renderEmptyConversation() {
 // 发送消息与排队机制
 async function sendMessage() {
   const content = el.chatInput.value.trim();
-  if (!content) return;
+  const files = pendingFiles.slice();
+  if (!content && !files.length) return;
 
   if (!state.selectedConvId) {
     showToast('当前开发项暂无会话，请先点击「新建会话」', 'info');
@@ -3872,18 +3874,19 @@ async function sendMessage() {
 
   el.chatInput.value = '';
   el.chatInput.focus();
+  pendingFiles = [];
+  renderAttachChips();
 
-  // 加入发送排队队列
-  const queueItem = {
+  const mk = (extra) => Object.assign({
     id: 'queue_' + Date.now() + '_' + Math.random().toString(36).substr(2, 4),
     convId: state.selectedConvId,
-    content: content,
     senderName: getMyName() || '我',
     createdAt: new Date().toISOString(),
     status: 'queued'
-  };
-
-  state.sendQueue.push(queueItem);
+  }, extra);
+  // 加入发送排队队列：先文字，再逐个附件
+  if (content) state.sendQueue.push(mk({ content }));
+  files.forEach(f => state.sendQueue.push(mk({ content: '📎 ' + f.name, file: f })));
   renderMessages();
   el.messageStream.scrollTop = el.messageStream.scrollHeight;
 
@@ -3891,8 +3894,76 @@ async function sendMessage() {
   processSendQueue();
 }
 
+// ---- 聊天附件（方案一：上传到飞书并以话题回复发出）----
+const ATTACH_MAX_IMAGE = 10 * 1024 * 1024;
+const ATTACH_MAX_FILE = 30 * 1024 * 1024;
+let pendingFiles = [];
+
+function isImageFile(f) {
+  return /\.(jpe?g|png|gif|bmp|webp|tiff|ico|heic)$/i.test(f.name) || (f.type || '').startsWith('image/');
+}
+
+function addPendingFiles(list) {
+  Array.from(list || []).forEach((f) => {
+    if (!f || !f.size) { showToast(`「${f ? f.name : '文件'}」为空文件，已忽略`, 'info'); return; }
+    const img = isImageFile(f);
+    const limit = img ? ATTACH_MAX_IMAGE : ATTACH_MAX_FILE;
+    if (f.size > limit) { showToast(`「${f.name}」超过飞书限制（${img ? '图片 10MB' : '文件 30MB'}）`, 'error'); return; }
+    pendingFiles.push(f);
+  });
+  renderAttachChips();
+}
+
+function renderAttachChips() {
+  const box = document.getElementById('attachChips');
+  if (!box) return;
+  box.hidden = pendingFiles.length === 0;
+  box.innerHTML = pendingFiles.map((f, i) => {
+    const thumb = isImageFile(f) ? `<img src="${URL.createObjectURL(f)}" alt="">` : '📎';
+    return `<span class="attach-chip">${thumb}<span class="nm" title="${escapeHTML(f.name)}">${escapeHTML(f.name)}</span><button type="button" class="x" data-attach-rm="${i}" title="移除">×</button></span>`;
+  }).join('');
+}
+
+function initAttachments() {
+  const btn = document.getElementById('btnAttach');
+  const input = document.getElementById('attachInput');
+  const chips = document.getElementById('attachChips');
+  const form = el.chatInput && el.chatInput.closest('.input-form');
+  if (!btn || !input || !form) return;
+  btn.addEventListener('click', () => { if (!el.chatInput.disabled) input.click(); });
+  input.addEventListener('change', () => { addPendingFiles(input.files); input.value = ''; });
+  chips.addEventListener('click', (e) => {
+    const rm = e.target.closest('[data-attach-rm]');
+    if (!rm) return;
+    pendingFiles.splice(Number(rm.dataset.attachRm), 1);
+    renderAttachChips();
+  });
+  el.chatInput.addEventListener('paste', (e) => {
+    const files = Array.from((e.clipboardData && e.clipboardData.files) || []);
+    if (!files.length) return;
+    e.preventDefault();
+    addPendingFiles(files.map((f, i) => (f.name && f.name !== 'image.png') ? f : new File([f], `截图-${Date.now()}-${i + 1}.${(f.type.split('/')[1] || 'png')}`, { type: f.type })));
+  });
+  ['dragenter', 'dragover'].forEach(ev => form.addEventListener(ev, (e) => {
+    if (e.dataTransfer && Array.from(e.dataTransfer.types || []).includes('Files')) { e.preventDefault(); form.classList.add('drag-over'); }
+  }));
+  ['dragleave', 'drop'].forEach(ev => form.addEventListener(ev, (e) => {
+    if (ev === 'dragleave' && form.contains(e.relatedTarget)) return;
+    form.classList.remove('drag-over');
+  }));
+  form.addEventListener('drop', (e) => {
+    if (!e.dataTransfer || !e.dataTransfer.files.length) return;
+    e.preventDefault();
+    if (!el.chatInput.disabled) addPendingFiles(e.dataTransfer.files);
+  });
+}
+
 // 发送失败：内容回填输入框（输入框为空且仍在该会话时）
 function restoreFailedContent(item) {
+  if (item.file) {
+    if (state.selectedConvId === item.convId) { pendingFiles.push(item.file); renderAttachChips(); }
+    return;
+  }
   if (state.selectedConvId === item.convId && el.chatInput && !el.chatInput.value.trim()) {
     el.chatInput.value = item.content;
   }
@@ -3923,11 +3994,15 @@ async function processSendQueue() {
     }
 
     try {
-      const { status, json } = await apiFetch(`/api/conversations/${encodeURIComponent(current.convId)}/messages`, {
-        method: 'POST',
-        timeout: 60000,
-        body: JSON.stringify({ content: current.content })
-      });
+      let reqUrl = `/api/conversations/${encodeURIComponent(current.convId)}/messages`;
+      let reqOpts = { method: 'POST', timeout: 60000, body: JSON.stringify({ content: current.content }) };
+      if (current.file) {
+        const fd = new FormData();
+        fd.append('file', current.file, current.file.name);
+        reqUrl = `/api/conversations/${encodeURIComponent(current.convId)}/attachments`;
+        reqOpts = { method: 'POST', timeout: 180000, body: fd };
+      }
+      const { status, json } = await apiFetch(reqUrl, reqOpts);
       state.sendQueue.shift(); // 无论成败均出队
       if (json.code === 0) {
         if (state.selectedConvId === current.convId) {

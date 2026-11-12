@@ -277,8 +277,13 @@
 
               <div class="chat-input-panel">
                 <div class="input-form">
+                  <div class="attach-chips" id="attachChips" hidden></div>
                   <textarea id="chatInput" rows="1" placeholder="输入研发协同讨论或指令（Enter 发送，Shift+Enter 换行）"></textarea>
                   <div class="input-bottom-row">
+                    <button type="button" id="btnAttach" class="btn-attach" title="添加附件（也可拖拽或粘贴截图；图片≤10MB，文件≤30MB）">
+                      <svg class="i" width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round"><path d="M21.44 11.05l-9.19 9.19a6 6 0 0 1-8.49-8.49l9.19-9.19a4 4 0 0 1 5.66 5.66l-9.2 9.19a2 2 0 0 1-2.83-2.83l8.49-8.48"/></svg>
+                    </button>
+                    <input type="file" id="attachInput" multiple hidden>
                     <span class="send-identity-hint" id="sendIdentityHint">消息将以你本人身份发送到飞书群话题</span>
                     <button id="btnSendMessage" class="btn btn-primary btn-send">
                       <span>发送</span>

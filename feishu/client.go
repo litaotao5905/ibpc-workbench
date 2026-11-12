@@ -6,6 +6,7 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"mime/multipart"
 	"net/http"
 	"strings"
 	"sync"
@@ -651,4 +652,85 @@ func (c *Client) doRawWithToken(method, path, token string, maxBytes int64) ([]b
 		}
 	}
 	return data, ctype, nil
+}
+
+// DoUserMultipart 以开发者本人身份（user_access_token）发 multipart/form-data 上传请求（图片/文件上传），
+// 令牌失效时与 DoUserRequest 一样刷新后重试一次；未授权返回 ErrUserAuthRequired，绝不使用应用身份。
+func (c *Client) DoUserMultipart(path string, fields map[string]string, fileField, filename string, data []byte) ([]byte, error) {
+	token, isUser, err := c.userToken()
+	if err != nil {
+		return nil, err
+	}
+	if !isUser {
+		return nil, ErrUserAuthRequired
+	}
+	respData, err := c.multipartWithToken(path, fields, fileField, filename, data, token)
+	tokenInvalid := (err != nil && isTokenInvalidErr(err)) || (err == nil && bodyTokenInvalid(respData))
+	if !tokenInvalid {
+		return respData, err
+	}
+	refreshed, rErr := c.refreshUserAuth(token)
+	if rErr != nil {
+		return nil, rErr
+	}
+	respData, err = c.multipartWithToken(path, fields, fileField, filename, data, refreshed.AccessToken)
+	if (err != nil && isTokenInvalidErr(err)) || (err == nil && bodyTokenInvalid(respData)) {
+		c.userAuthMu.RLock()
+		cur := c.userAuth
+		c.userAuthMu.RUnlock()
+		rejectErr := errors.New("刷新后的令牌仍被飞书拒绝")
+		c.recordRefreshFailure(cur, rejectErr)
+		return nil, fmt.Errorf("%w: %w", ErrUserAuthExpired, rejectErr)
+	}
+	return respData, err
+}
+
+func (c *Client) multipartWithToken(path string, fields map[string]string, fileField, filename string, data []byte, token string) ([]byte, error) {
+	var buf bytes.Buffer
+	mw := multipart.NewWriter(&buf)
+	for k, v := range fields {
+		if err := mw.WriteField(k, v); err != nil {
+			return nil, err
+		}
+	}
+	fw, err := mw.CreateFormFile(fileField, filename)
+	if err != nil {
+		return nil, err
+	}
+	if _, err := fw.Write(data); err != nil {
+		return nil, err
+	}
+	if err := mw.Close(); err != nil {
+		return nil, err
+	}
+	req, err := http.NewRequest("POST", c.cfg.Feishu.BaseURL+path, &buf)
+	if err != nil {
+		return nil, err
+	}
+	req.Header.Set("Authorization", "Bearer "+token)
+	req.Header.Set("Content-Type", mw.FormDataContentType())
+	resp, err := c.httpClient.Do(req)
+	if err != nil {
+		return nil, &netError{err: err}
+	}
+	defer resp.Body.Close()
+	respData, err := io.ReadAll(resp.Body)
+	if err != nil {
+		return nil, &netError{err: err}
+	}
+	if resp.StatusCode >= 400 {
+		ae := &apiError{HTTPStatus: resp.StatusCode}
+		var r struct {
+			Code int    `json:"code"`
+			Msg  string `json:"msg"`
+		}
+		if json.Unmarshal(respData, &r) == nil {
+			ae.Code, ae.Msg = r.Code, r.Msg
+		}
+		if ae.Msg == "" {
+			ae.Msg = truncateForLog(string(respData), 300)
+		}
+		return respData, ae
+	}
+	return respData, nil
 }

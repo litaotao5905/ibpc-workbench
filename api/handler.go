@@ -8,6 +8,7 @@ import (
 	"errors"
 	"fmt"
 	"html"
+	"io"
 	"log"
 	"mime"
 	"net/http"
@@ -233,7 +234,13 @@ func originAllowed(origin, reqHost string) bool {
 // public 为 false 时还要求有效登录会话，并把飞书客户端切到该用户的个人令牌。
 func (h *Handler) guard(next http.HandlerFunc, public bool) http.HandlerFunc {
 	return func(w http.ResponseWriter, r *http.Request) {
-		if r.Body != nil {
+		// 附件上传：multipart、体积上限由处理函数按飞书限制自行控制，读写超时放宽到 3 分钟
+		isUpload := r.Method == http.MethodPost && strings.HasPrefix(r.URL.Path, "/api/conversations/") && strings.HasSuffix(r.URL.Path, "/attachments")
+		if isUpload {
+			rc := http.NewResponseController(w)
+			_ = rc.SetReadDeadline(time.Now().Add(syncWriteTimeout))
+			_ = rc.SetWriteDeadline(time.Now().Add(syncWriteTimeout))
+		} else if r.Body != nil {
 			r.Body = http.MaxBytesReader(w, r.Body, maxRequestBody)
 		}
 		if isWriteMethod(r.Method) {
@@ -242,7 +249,12 @@ func (h *Handler) guard(next http.HandlerFunc, public bool) http.HandlerFunc {
 				return
 			}
 			mt, _, err := mime.ParseMediaType(r.Header.Get("Content-Type"))
-			if err != nil || mt != "application/json" {
+			if isUpload {
+				if err != nil || mt != "multipart/form-data" {
+					h.error(w, http.StatusUnsupportedMediaType, "Content-Type 必须为 multipart/form-data")
+					return
+				}
+			} else if err != nil || mt != "application/json" {
 				h.error(w, http.StatusUnsupportedMediaType, "Content-Type 必须为 application/json")
 				return
 			}
@@ -895,6 +907,12 @@ func (h *Handler) handleConversations(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
+	// 附件上传：POST /api/conversations/{id}/attachments（multipart，字段 file）
+	if len(parts) == 2 && parts[1] == "attachments" {
+		h.handleConversationAttachment(w, r, convID)
+		return
+	}
+
 	// 仅支持 /api/conversations/{id}/messages，其余子路径一律 404
 	if len(parts) != 2 || parts[1] != "messages" {
 		h.error(w, http.StatusNotFound, "接口不存在")
@@ -1328,4 +1346,38 @@ func (h *Handler) handleCellSync(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	h.json(w, http.StatusOK, map[string]interface{}{"code": 0, "data": h.svc.CellSyncStates()})
+}
+
+// handleConversationAttachment 上传图片/文件并以本人身份作为话题回复发送（图片 ≤10MB，文件 ≤30MB，与飞书一致）
+func (h *Handler) handleConversationAttachment(w http.ResponseWriter, r *http.Request, convID string) {
+	if r.Method != http.MethodPost {
+		h.error(w, http.StatusMethodNotAllowed, "Method not allowed")
+		return
+	}
+	if h.svc.GetConversation(convID) == nil {
+		h.error(w, http.StatusNotFound, "会话不存在")
+		return
+	}
+	r.Body = http.MaxBytesReader(w, r.Body, feishu.MaxUploadFileBytes+(1<<20))
+	file, hdr, err := r.FormFile("file")
+	if err != nil {
+		h.error(w, http.StatusBadRequest, "读取上传文件失败（文件可能超过 30MB）: "+err.Error())
+		return
+	}
+	defer file.Close()
+	data, err := io.ReadAll(io.LimitReader(file, feishu.MaxUploadFileBytes+1))
+	if err != nil {
+		h.error(w, http.StatusBadRequest, "读取上传文件失败: "+err.Error())
+		return
+	}
+	msg, err := h.svc.SendAttachment(service.ActorFromUser(userFrom(r)), convID, hdr.Filename, data)
+	if err != nil {
+		if errors.Is(err, feishu.ErrUploadTooLarge) {
+			h.error(w, http.StatusRequestEntityTooLarge, err.Error())
+			return
+		}
+		h.serviceError(w, http.StatusInternalServerError, "发送附件失败: ", err)
+		return
+	}
+	h.json(w, http.StatusOK, map[string]interface{}{"code": 0, "data": map[string]interface{}{"user_msg": msg}})
 }
