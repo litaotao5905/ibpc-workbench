@@ -554,7 +554,7 @@ input[type="checkbox"] { width: 14px; height: 14px; margin: 0; accent-color: var
 .th-status { width: 136px; }
 .th-progress { width: 128px; }
 .th-assignee { width: 132px; }
-.th-action { width: 116px; }
+.th-action { width: 190px; }
 .th-action, .td-action { text-align: right; }
 
 .cell-code { cursor: pointer; display: inline-flex; }
@@ -2058,3 +2058,31 @@ body.is-admin .member-only { display: none !important; }
 .sync-ico.sync-failed:hover { background: rgba(245,63,63,.2); }
 .sync-spin { animation: sync-rot 1s linear infinite; }
 @keyframes sync-rot { to { transform: rotate(360deg); } }
+
+/* 侧栏底部：开发机 / 用户 / 退出登录，与菜单项同宽、文字不换行 */
+.app-sidebar .sidebar-footer { gap: 10px; padding: 12px 8px 14px; }
+.app-sidebar .dev-status-card { width: 80px; height: 34px; flex-direction: row; gap: 6px; padding: 0 6px; border-radius: 10px; justify-content: center; }
+.dev-mini-label { display: none; }
+.app-sidebar .dev-mini-label { display: inline; font-size: 12px; color: var(--text-2); white-space: nowrap; }
+.app-sidebar .user-profile { width: 80px; flex-direction: column; align-items: center; gap: 4px; padding: 2px 0; }
+.app-sidebar .user-profile .user-details { display: flex; width: 100%; align-items: center; }
+.app-sidebar .user-profile .user-details .name { width: 100%; font-size: 12px; text-align: center; line-height: 16px; }
+.app-sidebar .user-profile .user-details .role { display: none; }
+.app-sidebar .btn-logout { width: 80px; min-height: 32px; height: 32px; padding: 0; border-radius: 10px; font-size: 12px; line-height: 1; white-space: nowrap; word-break: normal; }
+
+/* 右侧编辑抽屉 */
+.btn-row-edit { margin-right: 6px; }
+.edit-drawer-mask { position: fixed; inset: 0; background: rgba(31,35,41,.35); z-index: 900; }
+.edit-drawer { position: fixed; top: 0; right: 0; bottom: 0; width: 460px; max-width: 100vw; background: var(--surface); box-shadow: -8px 0 28px rgba(31,35,41,.18); z-index: 910; display: flex; flex-direction: column; transform: translateX(100%); transition: transform .22s ease; }
+.edit-drawer.open { transform: translateX(0); }
+.edit-drawer-head { display: flex; align-items: center; justify-content: space-between; padding: 16px 20px; border-bottom: 1px solid var(--border); }
+.edit-drawer-head h3 { margin: 0; font-size: 16px; }
+.edit-drawer-tip { padding: 8px 20px; font-size: 12px; color: var(--primary); background: var(--primary-bg); }
+.edit-drawer-body { flex: 1; overflow-y: auto; padding: 16px 20px; display: flex; flex-direction: column; gap: 14px; }
+.edit-drawer-body .form-group { display: flex; flex-direction: column; gap: 6px; margin: 0; }
+.edit-drawer-body label { font-size: 13px; font-weight: 500; color: var(--text); }
+.edit-drawer-body .edit-kind { margin-left: 8px; font-weight: 400; font-size: 12px; color: var(--text-3); }
+.edit-drawer-body input, .edit-drawer-body select, .edit-drawer-body textarea { width: 100%; box-sizing: border-box; padding: 8px 10px; border: 1px solid var(--border); border-radius: 8px; font: inherit; background: var(--surface); color: var(--text); }
+.edit-drawer-body input:focus, .edit-drawer-body select:focus, .edit-drawer-body textarea:focus { outline: none; border-color: var(--primary); }
+.edit-drawer-body textarea { resize: vertical; }
+.edit-drawer-foot { display: flex; justify-content: flex-end; gap: 10px; padding: 12px 20px; border-top: 1px solid var(--border); }

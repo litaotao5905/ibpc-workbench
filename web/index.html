@@ -64,6 +64,7 @@
       <div class="sidebar-footer">
         <div class="dev-status-card" id="sidebarDevCard" data-tooltip="开发机与 Git" aria-label="开发机与 Git 配置" role="button" tabindex="0">
           <span class="status-indicator-dot"></span>
+          <span class="dev-mini-label">开发机</span>
           <div class="card-text">
             <span class="host-name" id="sbHostText">10.211.55.10</span>
             <span class="branch-name" id="sbBranchText">main</span>
@@ -614,6 +615,21 @@
     </div>
 
     <!-- 弹窗: 新建会话（飞书群话题） -->
+    <!-- 开发清单：右侧抽屉编辑 -->
+    <div id="editDrawerMask" class="edit-drawer-mask" style="display: none;"></div>
+    <aside id="editDrawer" class="edit-drawer" role="dialog" aria-modal="true" aria-labelledby="editDrawerTitle" aria-hidden="true">
+      <header class="edit-drawer-head">
+        <h3 id="editDrawerTitle">编辑开发项</h3>
+        <button type="button" class="modal-close" id="btnCloseEditDrawer" aria-label="关闭">&times;</button>
+      </header>
+      <div class="edit-drawer-tip">修改后会同步回写多维表格，同步状态见列表行尾图标。</div>
+      <div class="edit-drawer-body" id="editDrawerBody"></div>
+      <footer class="edit-drawer-foot">
+        <button type="button" class="btn btn-secondary" id="btnEditDrawerCancel">取消</button>
+        <button type="button" class="btn btn-primary" id="btnEditDrawerSave">保存</button>
+      </footer>
+    </aside>
+
     <div id="dispatchModal" class="modal-overlay" style="display: none;">
       <div class="modal-card" role="dialog" aria-modal="true" aria-labelledby="dispatchModalTitle">
         <div class="modal-header">

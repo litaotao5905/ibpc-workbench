@@ -1779,14 +1779,7 @@ function listCellBaseHTML(task, f) {
   return `<td class="td-dyn${kind === 'date' ? ' date-cell' : ''}" ${label}>${inner}</td>`;
 }
 
-// 列表单元格：可编辑列且当前用户有权修改时，加上编辑按钮（点击进入行内编辑）
-function listCellHTML(task, f) {
-  const html = listCellBaseHTML(task, f);
-  if (!canEditCell(task, f)) return html;
-  const attrs = `data-edit-task="${escapeHTML(task.id)}" data-edit-field="${escapeHTML(f.field_name)}"`;
-  return html.replace('<td class="', `<td ${attrs} class="cell-editable `)
-    .replace(/<\/td>\s*$/, `<button type="button" class="cell-edit-btn" data-cell-edit title="修改【${escapeHTML(f.field_name)}】（会同步回写多维表格）">${ICONS.edit || '✎'}</button></td>`);
-}
+function listCellHTML(task, f) { return listCellBaseHTML(task, f); }
 
 // ---------- 列表单元格编辑与同步状态 ----------
 function editableColumnSet() { return new Set(state.listColumns?.editable || []); }
@@ -1856,66 +1849,92 @@ function ensureCellSyncPoll() {
   }, 1500);
 }
 
-function startCellEdit(td) {
-  const taskId = td.dataset.editTask;
-  const field = td.dataset.editField;
-  const task = state.tasks.find(t => t.id === taskId);
-  const f = (state.bitableFields || []).find(x => x.field_name === field);
-  if (!task || !f || td.querySelector('.cell-edit-input')) return;
-  const kind = cellKindOf(f);
-  const cur = formatFieldValue(task.fields?.[field]);
-  const curVal = cur === '-' ? '' : cur;
-  let input;
-  if (kind === 'select') {
-    input = document.createElement('select');
-    const opts = [''].concat(f.options || []);
-    if (curVal && !opts.includes(curVal)) opts.push(curVal);
-    input.innerHTML = opts.map(o => `<option value="${escapeHTML(o)}"${o === curVal ? ' selected' : ''}>${o ? escapeHTML(o) : '（清空）'}</option>`).join('');
-  } else {
-    input = document.createElement('input');
-    input.type = kind === 'number' ? 'number' : kind === 'date' ? 'date' : 'text';
-    if (kind === 'number') input.step = 'any';
-    input.value = curVal;
-  }
-  input.className = 'cell-edit-input';
-  td.classList.add('is-editing');
-  td.innerHTML = '';
-  td.appendChild(input);
-  input.focus();
-  let done = false;
-  const finish = async (commit) => {
-    if (done) return;
-    done = true;
-    const val = input.value;
-    td.classList.remove('is-editing');
-    if (!commit || val === curVal) { renderTasksTable(); return; }
-    await commitCellEdit(taskId, field, val);
-  };
-  input.addEventListener('keydown', (e) => {
-    if (e.key === 'Enter') { e.preventDefault(); finish(true); }
-    else if (e.key === 'Escape') { e.preventDefault(); finish(false); }
-  });
-  input.addEventListener('blur', () => finish(true));
-  if (kind === 'select') input.addEventListener('change', () => finish(true));
+// 该开发项当前用户可编辑的字段（列配置里设为可编辑，且有权限）
+function rowEditableFields(task) {
+  return (state.bitableFields || []).filter(f => canEditCell(task, f));
 }
 
-async function commitCellEdit(taskId, field, value) {
+let editDrawerTaskId = '';
+let editDrawerInitial = {};
+
+function cellEditText(task, name) {
+  const v = formatFieldValue(task.fields?.[name]);
+  return v === '-' ? '' : v;
+}
+
+function openEditDrawer(taskId) {
+  const task = state.tasks.find(t => t.id === taskId);
+  if (!task) return;
+  const fields = rowEditableFields(task);
+  if (!fields.length) { showToast('没有可编辑的字段，请管理员在「设置 → 列显示」里勾选「可编辑」', 'info'); return; }
+  editDrawerTaskId = taskId;
+  editDrawerInitial = {};
+  document.getElementById('editDrawerTitle').textContent = `编辑 ${task.code || ''} 开发项`;
+  document.getElementById('editDrawerBody').innerHTML = fields.map((f, i) => {
+    const name = f.field_name;
+    const kind = cellKindOf(f);
+    const cur = cellEditText(task, name);
+    editDrawerInitial[name] = cur;
+    let input;
+    if (kind === 'select') {
+      const opts = [''].concat(f.options || []);
+      if (cur && !opts.includes(cur)) opts.push(cur);
+      input = `<select data-edit-name="${escapeHTML(name)}">${opts.map(o => `<option value="${escapeHTML(o)}"${o === cur ? ' selected' : ''}>${o ? escapeHTML(o) : '（清空）'}</option>`).join('')}</select>`;
+    } else if (kind === 'text') {
+      input = `<textarea data-edit-name="${escapeHTML(name)}" rows="${cur.length > 40 || cur.includes('\n') ? 4 : 2}">${escapeHTML(cur)}</textarea>`;
+    } else {
+      input = `<input data-edit-name="${escapeHTML(name)}" type="${kind === 'number' ? 'number' : 'date'}" ${kind === 'number' ? 'step="any"' : ''} value="${escapeHTML(cur)}">`;
+    }
+    return `<div class="form-group"><label>${escapeHTML(name)}<span class="edit-kind">${FIELD_KIND_LABEL[kind] || ''}</span></label>${input}</div>`;
+  }).join('');
+  document.getElementById('editDrawerMask').style.display = 'block';
+  const dr = document.getElementById('editDrawer');
+  dr.setAttribute('aria-hidden', 'false');
+  requestAnimationFrame(() => dr.classList.add('open'));
+  dr.querySelector('[data-edit-name]')?.focus();
+}
+
+function closeEditDrawer() {
+  const dr = document.getElementById('editDrawer');
+  if (!dr) return;
+  dr.classList.remove('open');
+  dr.setAttribute('aria-hidden', 'true');
+  document.getElementById('editDrawerMask').style.display = 'none';
+  editDrawerTaskId = '';
+}
+
+async function saveEditDrawer() {
+  const taskId = editDrawerTaskId;
+  if (!taskId) return;
+  const changes = [];
+  document.querySelectorAll('#editDrawerBody [data-edit-name]').forEach(inp => {
+    const name = inp.dataset.editName;
+    if (inp.value !== editDrawerInitial[name]) changes.push([name, inp.value]);
+  });
+  if (!changes.length) { closeEditDrawer(); return; }
+  const btn = document.getElementById('btnEditDrawerSave');
+  btn.disabled = true;
   try {
-    const { status, json } = await apiFetch(`/api/tasks/${encodeURIComponent(taskId)}/cell`, {
-      method: 'PUT', timeout: 15000, body: JSON.stringify({ field, value })
-    });
-    if (json.code === 0 && json.data) {
+    for (const [field, value] of changes) {
+      const { status, json } = await apiFetch(`/api/tasks/${encodeURIComponent(taskId)}/cell`, {
+        method: 'PUT', timeout: 15000, body: JSON.stringify({ field, value })
+      });
+      if (json.code !== 0 || !json.data) {
+        showToast(`【${field}】保存失败：${json.msg || status}`, 'error', 5000);
+        return; // 已成功的字段已生效；抽屉保持打开，修正后可再次保存
+      }
       const idx = state.tasks.findIndex(t => t.id === taskId);
       if (idx >= 0) state.tasks[idx] = { ...state.tasks[idx], ...json.data };
-      renderTasksTable();
-      await loadCellSync();
-    } else {
-      showToast(`修改失败：${json.msg || status}`, 'error', 5000);
-      renderTasksTable();
+      editDrawerInitial[field] = value;
     }
-  } catch (err) {
-    showToast('修改失败：' + err.message, 'error');
     renderTasksTable();
+    closeEditDrawer();
+    await loadCellSync();
+    showToast('已保存，正在同步到多维表格', 'success');
+  } catch (err) {
+    showToast('保存失败：' + err.message, 'error');
+  } finally {
+    btn.disabled = false;
   }
 }
 
@@ -1931,14 +1950,20 @@ async function retryCellSync(taskId) {
 
 function bindCellEditing() {
   const body = el.tasksTableBody;
-  if (!body || body.dataset.cellBound) return;
-  body.dataset.cellBound = '1';
-  body.addEventListener('click', (e) => {
-    const btn = e.target.closest('[data-cell-edit]');
-    if (btn) { e.stopPropagation(); startCellEdit(btn.closest('td')); return; }
-    const retry = e.target.closest('[data-sync-retry]');
-    if (retry) { e.stopPropagation(); retryCellSync(retry.dataset.syncTask); }
-  });
+  if (body && !body.dataset.cellBound) {
+    body.dataset.cellBound = '1';
+    body.addEventListener('click', (e) => {
+      const edit = e.target.closest('[data-row-edit]');
+      if (edit) { e.stopPropagation(); openEditDrawer(edit.dataset.rowEdit); return; }
+      const retry = e.target.closest('[data-sync-retry]');
+      if (retry) { e.stopPropagation(); retryCellSync(retry.dataset.syncTask); }
+    });
+  }
+  document.getElementById('btnCloseEditDrawer')?.addEventListener('click', closeEditDrawer);
+  document.getElementById('btnEditDrawerCancel')?.addEventListener('click', closeEditDrawer);
+  document.getElementById('editDrawerMask')?.addEventListener('click', closeEditDrawer);
+  document.getElementById('btnEditDrawerSave')?.addEventListener('click', saveEditDrawer);
+  document.addEventListener('keydown', (e) => { if (e.key === 'Escape' && editDrawerTaskId) closeEditDrawer(); });
 }
 
 // ---------- 设置 → 列显示（管理员） ----------
@@ -2103,6 +2128,7 @@ function renderTasksTable() {
         ${cols.map(f => listCellHTML(task, f)).join('')}
         ${hasSyncColumn() ? `<td class="td-sync" data-label="同步">${syncIconHTML(task.id)}</td>` : ''}
         <td class="td-action" data-label="操作">
+          ${rowEditableFields(task).length ? `<button class="btn-table-action btn-row-edit" data-row-edit="${escapeHTML(task.id)}" title="编辑【${escapeHTML(code)}】（修改会同步回写多维表格）"><svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M12 20h9"/><path d="M16.5 3.5a2.1 2.1 0 0 1 3 3L7 19l-4 1 1-4Z"/></svg><span>编辑</span></button>` : ''}
           <button class="btn-table-action" data-open-task="${escapeHTML(task.id)}" title="进入【${escapeHTML(code)}】协同会话">
             ${ICONS.chat}
             <span>会话</span>
