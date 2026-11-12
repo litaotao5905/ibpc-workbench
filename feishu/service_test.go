@@ -118,6 +118,7 @@ func newBitableTestService(srvURL string) *BitableService {
 	cfg := newTestConfig(srvURL)
 	cfg.Bitable.AppToken = "app1"
 	cfg.Bitable.TableID = "tblX"
+	cfg.Bitable.FieldMapping.Code, cfg.Bitable.FieldMapping.Sort = "序号", "排序" // 旧表口径；未配置 = 动态序号
 	b := NewBitableService(NewClient(cfg), cfg)
 	b.SetCachedMembers(map[string]model.UserProfileInfo{"占位": {Name: "占位"}})
 	return b

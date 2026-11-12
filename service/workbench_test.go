@@ -25,7 +25,7 @@ func newMockServiceWithCfg(t *testing.T) (*WorkbenchService, *storage.Store, *co
 	cfg := &config.AppConfig{
 		Server:  config.ServerConfig{Addr: "127.0.0.1:0", DataDir: dir, Mock: true},
 		Feishu:  config.FeishuConfig{AppID: "cli_mock", GroupChatID: "oc_mock", MyUserName: "李涛涛", BotName: "呆呆鸟"},
-		Bitable: config.BitableConfig{FieldMapping: config.FieldMapping{Status: "开发状态"}},
+		Bitable: config.BitableConfig{FieldMapping: config.FieldMapping{Status: "开发状态", Sort: "排序"}},
 	}
 	store, err := storage.NewStore(dir)
 	if err != nil {

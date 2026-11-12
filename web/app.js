@@ -264,6 +264,7 @@ const el = {
   cfgGroupChatId: document.getElementById('cfgGroupChatId'),
   cfgBotUserId: document.getElementById('cfgBotUserId'),
   mapCode: document.getElementById('mapCode'),
+  mapSort: document.getElementById('mapSort'),
   mapTitle: document.getElementById('mapTitle'),
   mapStatus: document.getElementById('mapStatus'),
   mapPriority: document.getElementById('mapPriority'),
@@ -574,7 +575,7 @@ function handleCopyClick(btn) {
     const m = state.messages[Number(btn.dataset.msgIdx)];
     if (m) text = m.sender_type === 'user' ? (m.content || '') : sanitizeMessageContent(m.content || '');
   } else if (kind === 'task-code') {
-    text = state.selectedTask?.code || '';
+    text = taskNo(state.selectedTask) || '';
   } else if (kind === 'task-desc') {
     const t = state.selectedTask;
     text = t ? (t.description || t.title || '') : '';
@@ -1298,11 +1299,17 @@ function updateSidebarProfile(cfg) {
 }
 
 // 动态拉取飞书多维表格字段列定义
+// 字段映射输入框的候选：当前多维表格的全部列名（表头变了随之更新）
+function refreshMapFieldList() {
+  const mdl = document.getElementById('mapFieldList');
+  if (mdl) mdl.innerHTML = (state.bitableFields || []).filter(f => f && f.field_name).map(f => `<option value="${escapeHTML(f.field_name)}"></option>`).join('');
+}
 async function loadBitableFields() {
   try {
     const { json } = await apiFetch('/api/bitable/fields');
     if (json.code === 0 && Array.isArray(json.data)) {
       state.bitableFields = json.data;
+      refreshMapFieldList();
     }
   } catch (err) {
     console.error('加载多维表格列结构异常:', err);
@@ -1469,15 +1476,6 @@ function taskMatchesFilters(t) {
       const assigneeId = (t.assignee_id || '').toLowerCase();
       
       let matched = (myName && assignee.includes(myName)) || (myId && assigneeId.includes(myId));
-      if (!matched && t.fields) {
-        for (const k of ['创建人', 'FS顾问', '测试顾问', '开发人员', '最后更新人']) {
-          const valStr = JSON.stringify(t.fields[k] || '').toLowerCase();
-          if ((myName && valStr.includes(myName)) || (myId && valStr.includes(myId))) {
-            matched = true;
-            break;
-          }
-        }
-      }
       if (!matched) {
         return false;
       }
@@ -1489,11 +1487,12 @@ function taskMatchesFilters(t) {
 
     if (state.searchQuery) {
       const q = state.searchQuery;
-      const matchCode = (t.code || '').toLowerCase().includes(q);
+      const matchCode = taskNo(t).toLowerCase().includes(q) || (t.code || '').toLowerCase().includes(q);
+      const matchAnyField = t.fields && Object.values(t.fields).some(v => formatFieldValue(v).toLowerCase().includes(q));
       const matchTitle = (t.title || '').toLowerCase().includes(q);
       const matchModule = (t.module || '').toLowerCase().includes(q);
       const matchAssignee = (t.assignee || '').toLowerCase().includes(q);
-      if (!matchCode && !matchTitle && !matchModule && !matchAssignee) {
+      if (!matchCode && !matchTitle && !matchModule && !matchAssignee && !matchAnyField) {
         return false;
       }
     }
@@ -1545,7 +1544,18 @@ function parentIndex() {
   state._parentIdx = { tasks: state.tasks, field, len: (state.tasks || []).length, parentOf, hasChildren, byId: new Map((state.tasks || []).map(t => [t.id, t])) };
   return state._parentIdx;
 }
+// 编号显示：动态序号模式（code_hidden）显示 #表内位置，否则显示开发编号
+function taskNo(t) {
+  if (!t) return '';
+  return t.code_hidden ? (t.seq_no ? '#' + t.seq_no : '') : (t.code || '');
+}
+// 写进话题标题/提示词的开发项称呼：动态序号会变，改用开发项名称
+function taskRef(t) {
+  if (!t) return '';
+  return t.code_hidden ? (t.title || '') : (t.code || '');
+}
 function taskSeqNum(t) {
+  if (t.code_hidden) return t.seq_no > 0 ? t.seq_no : Number.MAX_SAFE_INTEGER;
   const m = String(t.code || '').match(/(\d+)\s*$/);
   return m ? Number(m[1]) : Number.MAX_SAFE_INTEGER;
 }
@@ -1558,6 +1568,69 @@ function compareTaskSeq(a, b) {
   if (d !== 0) return d;
   return String(a.id).localeCompare(String(b.id));
 }
+// ---------- 表头点击排序（只在本人浏览器生效，不回写多维表格） ----------
+// 点列头循环：升序 → 降序 → 恢复默认顺序（多维表格自身顺序）；空值始终排在最后。
+const LIST_SORT_KEY = 'ibpc.devlist.sort';
+function listSortState() {
+  if (state.listSort === undefined) {
+    try { state.listSort = JSON.parse(localStorage.getItem(LIST_SORT_KEY) || 'null'); } catch (e) { state.listSort = null; }
+  }
+  const ls = state.listSort;
+  // 列已不存在（表结构变了）时自动失效
+  if (ls && ls.name !== '__seq' && !(state.bitableFields || []).some(f => f.field_name === ls.name)) return null;
+  return ls;
+}
+function cycleListSort(name) {
+  const cur = listSortState();
+  let next = { name, dir: 'asc' };
+  if (cur && cur.name === name) next = cur.dir === 'asc' ? { name, dir: 'desc' } : null;
+  state.listSort = next;
+  try { if (next) localStorage.setItem(LIST_SORT_KEY, JSON.stringify(next)); else localStorage.removeItem(LIST_SORT_KEY); } catch (e) { /* 忽略 */ }
+  renderTasksTable();
+}
+function sortValueOf(t, f) {
+  const v = t.fields ? t.fields[f.field_name] : undefined;
+  if (v === null || v === undefined || v === '') return null;
+  const text = formatFieldValue(v);
+  if (text === '-' || text === '') return null;
+  const kind = fieldKind(f);
+  if (kind === 'number') { const n = Number(v); return Number.isFinite(n) ? n : null; }
+  if (kind === 'date') { return typeof v === 'number' ? v : (Date.parse(text) || null); }
+  if (kind === 'check') return v === true ? 1 : 0;
+  if (kind === 'select' || kind === 'multi') {
+    const i = (f.options || []).indexOf(text.split(',')[0].trim());
+    if (i >= 0) return i; // 单选/多选按选项在多维表格里的先后顺序
+  }
+  const asNum = Number(String(text).replace(/%$/, ''));
+  if (text !== '' && Number.isFinite(asNum) && /^-?[\d.]+%?$/.test(text)) return asNum;
+  return text;
+}
+function taskComparator() {
+  const ls = listSortState();
+  if (!ls) return compareTaskSeq;
+  const f = ls.name === '__seq' ? null : (state.bitableFields || []).find(x => x.field_name === ls.name);
+  const sign = ls.dir === 'desc' ? -1 : 1;
+  return (a, b) => {
+    let va, vb;
+    if (!f) { va = taskSeqNum(a); vb = taskSeqNum(b); } else { va = sortValueOf(a, f); vb = sortValueOf(b, f); }
+    const ea = va === null, eb = vb === null;
+    if (ea !== eb) return ea ? 1 : -1; // 空值始终在最后，与升降序无关
+    if (!ea) {
+      let c;
+      if (typeof va === 'number' && typeof vb === 'number') c = va - vb;
+      else c = String(va).localeCompare(String(vb), 'zh-CN');
+      if (c !== 0) return c * sign;
+    }
+    return compareTaskSeq(a, b);
+  };
+}
+function sortThAttrs(name) {
+  const ls = listSortState();
+  const on = ls && ls.name === name;
+  const arrow = on ? (ls.dir === 'asc' ? ' ▲' : ' ▼') : '';
+  return { cls: 'th-sortable' + (on ? ' is-sorted' : ''), arrow, title: on ? (ls.dir === 'asc' ? '升序（再点一次降序）' : '降序（再点一次恢复默认顺序）') : '点击排序' };
+}
+
 function listFilterActive() {
   return !!state.searchQuery || state.filterStatus !== 'all';
 }
@@ -1581,7 +1654,7 @@ function saveTreeCollapsed() {
 // 返回 {rows:[{task,depth,parentKey,hasKids,open,context}], matchedCount, siblings:Map(父项 id|'' → 可见兄弟), parentIds}
 function buildTaskTree() {
   const idx = parentIndex();
-  const all = (state.tasks || []).slice().sort(compareTaskSeq);
+  const all = (state.tasks || []).slice().sort(taskComparator());
   const children = new Map();
   const roots = [];
   all.forEach(t => {
@@ -1656,6 +1729,7 @@ function clearDropMarks() {
 // 只在同一父项下的兄弟之间拖；服务端只在这些兄弟现有的排序值之间互换，搜索/筛选时拖动也不会打乱未显示的行
 function canReorderTasks() {
   if (state.sessionUser?.role !== 'admin') return false;
+  if (!fieldMappingCfg().sort) return false; // 没有排序字段：不能拖动，改用表头点击排序
   return !window.matchMedia('(max-width: 820px)').matches;
 }
 
@@ -1750,8 +1824,9 @@ function fieldKind(f) {
 }
 
 // 可选的列：多维表格的全部字段，除去固定的「编号」（对应编号映射字段）
+function mapCols(v) { return String(v || '').split(/[,，、;；]/).map(x => x.trim()).filter(Boolean); }
 function listColumnCandidates() {
-  const codeField = fieldMappingCfg().code || '序号';
+  const codeField = fieldMappingCfg().code || ''; // 未配置编号字段 = 动态序号，所有字段都可选
   return (state.bitableFields || []).filter(f => f && f.field_name && f.field_name !== codeField);
 }
 
@@ -1759,8 +1834,9 @@ function listColumnCandidates() {
 function defaultListColumnNames() {
   const fm = fieldMappingCfg();
   const names = new Set(listColumnCandidates().map(f => f.field_name));
-  const want = [fm.title, '开发开始时间', '开发完成时间', fm.status, fm.assignee];
-  return want.filter(n => n && names.has(n));
+  // 默认列完全由字段映射决定：标题、截止日期、状态、负责人（映射的列在表里有才显示）
+  const want = [...mapCols(fm.title).slice(0, 1), ...mapCols(fm.deadline), ...mapCols(fm.status).slice(0, 1), ...mapCols(fm.assignee)];
+  return want.filter((n, i) => n && names.has(n) && want.indexOf(n) === i);
 }
 
 function activeListColumns() {
@@ -1773,14 +1849,17 @@ function activeListColumns() {
     const f = byName.get(n);
     if (f) out.push(f); // 多维表格里已没有的字段自动跳过
   });
+  if (!out.length && saved && saved.configured) { // 换了表、已存的列一个都不在了：退回默认列，避免整张表没有列
+    return defaultListColumnNames().map(n => byName.get(n)).filter(Boolean);
+  }
   return out;
 }
 
 function thClassForColumn(f) {
   const fm = fieldMappingCfg();
-  if (f.field_name === fm.title) return 'th-desc';
+  if (mapCols(fm.title)[0] === f.field_name) return 'th-desc';
   if (f.field_name === statusFieldName()) return 'th-status';
-  if (f.field_name === fm.assignee || fieldKind(f) === 'user') return 'th-assignee';
+  if (mapCols(fm.assignee).includes(f.field_name) || fieldKind(f) === 'user') return 'th-assignee';
   return 'th-dyn';
 }
 
@@ -1816,7 +1895,7 @@ function listCellBaseHTML(task, f) {
   const fm = fieldMappingCfg();
   const name = f.field_name;
   const label = `data-label="${escapeHTML(name)}"`;
-  if (name === fm.title) {
+  if (mapCols(fm.title)[0] === name) {
     const title = task.title || '未命名开发项';
     const moduleTag = task.module && task.module !== '默认模块'
       ? `<span class="badge-phase" title="${escapeHTML(task.module)}">${escapeHTML(task.module)}</span>` : '';
@@ -1831,8 +1910,8 @@ function listCellBaseHTML(task, f) {
   if (name === statusFieldName()) {
     return `<td class="td-status" ${label}>${statusPillSelectHTML(task)}</td>`;
   }
-  if (name === fm.assignee) {
-    const raw = task.assignee || formatFieldValue(task.fields?.[name]);
+  if (mapCols(fm.assignee).includes(name)) {
+    const raw = formatFieldValue(task.fields?.[name]);
     return `<td class="td-assignee" ${label}><div class="assignee-group">${assigneePillsHTML(task, raw)}</div></td>`;
   }
   const v = task.fields?.[name];
@@ -1942,7 +2021,7 @@ function openEditDrawer(taskId) {
   if (!fields.length) { showToast('没有可编辑的字段，请管理员在「设置 → 列显示」里勾选「可编辑」', 'info'); return; }
   editDrawerTaskId = taskId;
   editDrawerInitial = {};
-  document.getElementById('editDrawerTitle').textContent = `编辑 ${task.code || ''} 开发项`;
+  document.getElementById('editDrawerTitle').textContent = `编辑 ${taskNo(task)} 开发项`;
   document.getElementById('editDrawerBody').innerHTML = fields.map((f, i) => {
     const name = f.field_name;
     const kind = cellKindOf(f);
@@ -2064,7 +2143,7 @@ function cellKindOf(f) {
 function isEditCapable(f) {
   if (!f || !cellKindOf(f)) return false;
   const fm = fieldMappingCfg();
-  return f.field_name !== statusFieldName() && f.field_name !== (fm.sort || '排序') && f.field_name !== (fm.code || '序号');
+  return f.field_name !== statusFieldName() && f.field_name !== fm.sort && f.field_name !== fm.code;
 }
 
 const FIELD_KIND_LABEL = { select: '单选', multi: '多选', user: '人员', check: '勾选', date: '日期', number: '数字', text: '文本/其他' };
@@ -2163,10 +2242,17 @@ function renderTasksTable() {
 
   // 2. 表头：编号、操作固定；中间列由管理员在「设置 → 列显示」里配置（取自多维表格字段，全员共用）
   const cols = activeListColumns();
+  if (!el.tasksTableHead.dataset.sortBound) {
+    el.tasksTableHead.dataset.sortBound = '1';
+    el.tasksTableHead.addEventListener('click', (e) => {
+      const th = e.target.closest('[data-sort-col]');
+      if (th) cycleListSort(th.dataset.sortCol);
+    });
+  }
   el.tasksTableHead.innerHTML = `
     <tr>
-      <th class="th-code">编号</th>
-      ${cols.map(f => `<th class="${thClassForColumn(f)}" title="${escapeHTML(f.field_name)}">${escapeHTML(f.field_name)}</th>`).join('')}
+      ${(() => { const a = sortThAttrs('__seq'); return `<th class="th-code ${a.cls}" data-sort-col="__seq" title="${escapeHTML(a.title)}">${fieldMappingCfg().code ? '编号' : '#'}${a.arrow}</th>`; })()}
+      ${cols.map(f => { const a = sortThAttrs(f.field_name); return `<th class="${thClassForColumn(f)} ${a.cls}" data-sort-col="${escapeHTML(f.field_name)}" title="${escapeHTML(f.field_name + ' · ' + a.title)}">${escapeHTML(f.field_name)}${a.arrow}</th>`; }).join('')}
       ${hasSyncColumn() ? '<th class="th-sync" title="可编辑列修改后同步回写多维表格的状态">同步</th>' : ''}
       <th class="th-action">操作</th>
     </tr>
@@ -2184,7 +2270,7 @@ function renderTasksTable() {
   if (el.tasksTableBody) el.tasksTableBody.classList.toggle('is-reorderable', reorderable);
   const renderRow = (row) => {
     const task = row.task;
-    const code = task.code || '-';
+    const code = taskNo(task) || '-';
     return `
       <tr class="task-row${row.context ? ' is-context' : ''}" data-task-id="${escapeHTML(task.id)}" data-group-key="${escapeHTML(row.parentKey)}">
         <td class="td-code" data-label="编号">
@@ -2307,7 +2393,7 @@ function statusPillSelectHTML(task) {
     <span class="badge-status status-pill ${cls}${canEdit ? ' is-editable' : ''}" title="${canEdit ? '点击修改开发状态（回写多维表格）' : escapeHTML(text)}">
       <i class="dot"></i><span class="status-pill-text">${escapeHTML(text)}</span>
       ${canEdit ? `<svg class="status-pill-caret" width="10" height="10" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round"><polyline points="6 9 12 15 18 9"/></svg>
-      <select class="status-pill-select" data-status-task="${escapeHTML(task.id)}"${statusUpdating.has(task.id) ? ' disabled' : ''} aria-label="修改 ${escapeHTML(task.code || '')} 的开发状态">${statusOptionsHTML(text)}</select>` : ''}
+      <select class="status-pill-select" data-status-task="${escapeHTML(task.id)}"${statusUpdating.has(task.id) ? ' disabled' : ''} aria-label="修改 ${escapeHTML(taskNo(task))} 的开发状态">${statusOptionsHTML(text)}</select>` : ''}
     </span>
   `;
 }
@@ -2645,7 +2731,7 @@ function renderTopicBinding() {
   const tasks = boundTasksOfConv(conv);
   const codes = convBoundCodes(conv);
   const fullList = tasks.length
-    ? tasks.map(t => `[${t.code}] ${t.title || ''}`.trim()).join('\n')
+    ? tasks.map(t => `[${taskNo(t)}] ${t.title || ''}`.trim()).join('\n')
     : codes.join('\n');
   const short = bound ? (bindCodesLabel(codes) || '已绑定') : '未绑定';
   if (el.topicBindCurrent) el.topicBindCurrent.textContent = short;
@@ -2668,8 +2754,8 @@ function renderTopicBindPicker() {
     el.topicBindTags.innerHTML = pending.length
       ? pending.map(id => {
           const t = byId.get(id);
-          const label = t ? t.code : id;
-          return `<span class="topic-bind-tag" title="${escapeHTML(t ? `[${t.code}] ${t.title || ''}` : id)}">${escapeHTML(label)}<button type="button" class="topic-bind-tag-x" data-bind-remove="${escapeHTML(id)}" aria-label="移除 ${escapeHTML(label)}">×</button></span>`;
+          const label = t ? taskNo(t) : id;
+          return `<span class="topic-bind-tag" title="${escapeHTML(t ? `[${taskNo(t)}] ${t.title || ''}` : id)}">${escapeHTML(label)}<button type="button" class="topic-bind-tag-x" data-bind-remove="${escapeHTML(id)}" aria-label="移除 ${escapeHTML(label)}">×</button></span>`;
         }).join('')
       : '<span class="topic-bind-empty">未选择开发项</span>';
   }
@@ -2684,9 +2770,9 @@ function renderTopicBindPicker() {
   const scrollTop = el.topicBindList.scrollTop;
   el.topicBindList.innerHTML = list.length
     ? list.map(t => `
-        <label class="topic-bind-opt${sel.has(t.id) ? ' is-on' : ''}" title="${escapeHTML(`[${t.code}] ${t.title || ''}`)}">
+        <label class="topic-bind-opt${sel.has(t.id) ? ' is-on' : ''}" title="${escapeHTML(`[${taskNo(t)}] ${t.title || ''}`)}">
           <input type="checkbox" data-bind-pick="${escapeHTML(t.id)}"${sel.has(t.id) ? ' checked' : ''}>
-          <span class="topic-bind-opt-code">${escapeHTML(t.code || '')}</span>
+          <span class="topic-bind-opt-code">${escapeHTML(taskNo(t))}</span>
           <span class="topic-bind-opt-title">${escapeHTML(t.title || '')}</span>
         </label>`).join('')
     : `<div class="topic-bind-empty">${q ? '没有匹配的开发项' : '开发清单为空'}</div>`;
@@ -2848,7 +2934,7 @@ function selectTask(taskId, opts = {}) {
 function syncChatTopTaskInfo(task) {
   if (task) {
     if (el.chatTaskCode) {
-      el.chatTaskCode.textContent = task.code || '-';
+      el.chatTaskCode.textContent = taskNo(task) || '-';
       el.chatTaskCode.style.display = 'inline-flex';
     }
     if (el.chatTaskTitle) el.chatTaskTitle.textContent = task.title || '';
@@ -2935,7 +3021,7 @@ function focusTaskOptionsHTML() {
   const { tasks, bound } = focusTaskCandidates();
   return `
     ${bound ? '' : '<option value="">通用协同 · 不关联开发项（自由问答）</option>'}
-    ${tasks.map(t => `<option value="${escapeHTML(t.id)}">[${escapeHTML(t.code)}] ${escapeHTML(t.title)}</option>`).join('')}
+    ${tasks.map(t => `<option value="${escapeHTML(t.id)}">[${escapeHTML(taskNo(t))}] ${escapeHTML(t.title)}</option>`).join('')}
   `;
 }
 
@@ -2965,7 +3051,7 @@ function populateConvTaskDropdown() {
   if (el.dispTaskSelect) {
     el.dispTaskSelect.innerHTML = `
       <option value="">不关联开发项（通用协同 / 自由问答）</option>
-      ${state.tasks.map(t => `<option value="${escapeHTML(t.id)}">[${escapeHTML(t.code)}] ${escapeHTML(t.title)}</option>`).join('')}
+      ${state.tasks.map(t => `<option value="${escapeHTML(t.id)}">[${escapeHTML(taskNo(t))}] ${escapeHTML(t.title)}</option>`).join('')}
     `;
     el.dispTaskSelect.value = state.selectedTaskId || '';
   }
@@ -3088,7 +3174,7 @@ function renderConversationsList(force = false) {
   if (state.conversations.length === 0) {
     let emptyTip = '暂无关联群话题';
     if (state.convFilter === 'current') {
-      const code = state.selectedTask?.code || '当前开发项';
+      const code = taskNo(state.selectedTask) || '当前开发项';
       emptyTip = `【${code}】暂无关联群话题`;
     } else if (state.convFilter === 'general') {
       emptyTip = '暂无通用问答会话';
@@ -3432,7 +3518,7 @@ function renderTaskDetailSidebar() {
     <!-- 任务基础与编号 -->
     <div class="detail-card">
       <div class="detail-code-row">
-        <span class="code-pill">${escapeHTML(task.code)}</span>
+        <span class="code-pill">${escapeHTML(taskNo(task))}</span>
         <div class="detail-inline">
           ${task.priority ? `<span class="priority-tag ${prioCls}">${escapeHTML(task.priority)}</span>` : ''}
           <button class="detail-btn-copy" type="button" data-copy="task-code" data-copy-label="复制编号">复制编号</button>
@@ -4023,7 +4109,7 @@ function wsScopes() {
   const out = [];
   if (state.selectedConvId) out.push({ scope: 'conv:' + state.selectedConvId, title: '本会话' });
   const t = state.selectedTask;
-  if (t && t.id) out.push({ scope: 'task:' + t.id, title: '开发项 ' + (t.code || '') });
+  if (t && t.id) out.push({ scope: 'task:' + t.id, title: '开发项 ' + taskNo(t) });
   return out;
 }
 
@@ -4729,16 +4815,16 @@ function updateModalPromptForTask(taskId) {
   const task = state.tasks.find(t => t.id === taskId);
   if (!task) return;
 
-  if (el.dispTaskCode) el.dispTaskCode.value = task.code;
-  if (el.dispBindHint) el.dispBindHint.textContent = `新建后默认绑定到 ${task.code}，之后可以在会话里去掉或改绑。`;
+  if (el.dispTaskCode) el.dispTaskCode.value = taskNo(task);
+  if (el.dispBindHint) el.dispBindHint.textContent = `新建后默认绑定到 ${taskNo(task)}，之后可以在会话里去掉或改绑。`;
 
   // 检测当前开发任务已有的会话数量，多个时默认带上序号（比如已有1个则新会话自动加上 -2，依次递增）
   const taskConvs = convsOfTask(task); // 按最后发言时间倒序
   const existingCount = Math.max(taskConvs.length, task.conversation_count || 0);
 
-  let baseTitle = `${task.code} 方案协同`;
+  let baseTitle = `${taskRef(task)} 方案协同`;
   if (task.title) {
-    baseTitle = `${task.code} ${task.title}`.trim();
+    baseTitle = task.code_hidden ? task.title : `${task.code} ${task.title}`.trim();
   }
 
   let defaultTitle = baseTitle;
@@ -4781,7 +4867,7 @@ function updateModalPromptForTask(taskId) {
       ? `FS功能文档: ${fsDoc.url}` 
       : 'FS功能文档: [待在开发清单维护FS文档链接]';
 
-    el.dispPrompt.value = `【开发任务协同】\n开发编号: ${task.code}\n任务名称: ${task.title}\n${fsDocLine}\n需求描述: ${task.description || task.title}\n\n请先仔细研读上述FS功能文档与业务需求，梳理核心实现方案、表结构变更及接口逻辑！`;
+    el.dispPrompt.value = `【开发任务协同】\n${task.code_hidden ? '' : '开发编号: ' + task.code + '\n'}任务名称: ${task.title}\n${fsDocLine}\n需求描述: ${task.description || task.title}\n\n请先仔细研读上述FS功能文档与业务需求，梳理核心实现方案、表结构变更及接口逻辑！`;
   } else {
     if (el.dispPromptLabel) {
       el.dispPromptLabel.textContent = `第 ${nextSeq} 轮协同指令 / 提问内容（已关联前期交接）：`;
@@ -4789,11 +4875,11 @@ function updateModalPromptForTask(taskId) {
     // 寻找上一轮会话信息。注意：会话的 doc_url 是本人「开发机与 Git」私密凭据文档，
     // 绝不能当作交接文档写进群里；没有真实的交接文档链接时就不写这一行，也不留占位文字。
     const lastConv = taskConvs.length > 0 ? taskConvs[0] : null;
-    const prevConvTitle = lastConv?.title || `${task.code} 阶段协同`;
+    const prevConvTitle = lastConv?.title || `${taskRef(task)} 阶段协同`;
     const handoverDocLine = task.handover_doc_url ? `交接文档: ${task.handover_doc_url}\n` : '';
     const fsDocLine = fsDoc.url ? `FS功能文档: ${fsDoc.url}\n` : '';
 
-    el.dispPrompt.value = `【阶段协同与交接推进 - 第 ${nextSeq} 轮】\n开发编号: ${task.code}\n任务名称: ${task.title}\n前期会话: ${prevConvTitle}\n${handoverDocLine}${fsDocLine}\n本轮为增量阶段协同，请结合上一轮的产出成果，继续推进后续开发与实现。`;
+    el.dispPrompt.value = `【阶段协同与交接推进 - 第 ${nextSeq} 轮】\n${task.code_hidden ? '' : '开发编号: ' + task.code + '\n'}任务名称: ${task.title}\n前期会话: ${prevConvTitle}\n${handoverDocLine}${fsDocLine}\n本轮为增量阶段协同，请结合上一轮的产出成果，继续推进后续开发与实现。`;
   }
 }
 
@@ -5022,7 +5108,9 @@ function populateSettingsForm(cfg) {
   el.cfgBotUserId.value = cfg.feishu?.bot_user_id || '';
 
   const fm = cfg.bitable?.field_mapping || {};
-  el.mapCode.value = fm.code || FIELD_MAPPING_DEFAULTS.code;
+  el.mapCode.value = fm.code || '';
+  if (el.mapSort) el.mapSort.value = fm.sort || '';
+  refreshMapFieldList();
   el.mapTitle.value = fm.title || FIELD_MAPPING_DEFAULTS.title;
   if (el.mapDescription) el.mapDescription.value = fm.description || FIELD_MAPPING_DEFAULTS.description;
   el.mapStatus.value = fm.status || FIELD_MAPPING_DEFAULTS.status;
@@ -5098,7 +5186,8 @@ async function saveAllSettings() {
   payload.developer.developer_name = val(el.cfgCurrentUser);
   payload.developer.parent_field = val(el.cfgParentField) || PARENT_FIELD_DEFAULT;
   const fm = payload.bitable.field_mapping;
-  fm.code = val(el.mapCode) || FIELD_MAPPING_DEFAULTS.code;
+  fm.code = val(el.mapCode) || '-';   // '-' = 清空（动态序号）
+  fm.sort = val(el.mapSort) || '-';
   fm.title = val(el.mapTitle) || FIELD_MAPPING_DEFAULTS.title;
   fm.description = val(el.mapDescription) || fm.description || FIELD_MAPPING_DEFAULTS.description;
   fm.status = val(el.mapStatus) || FIELD_MAPPING_DEFAULTS.status;

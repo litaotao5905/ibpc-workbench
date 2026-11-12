@@ -271,6 +271,9 @@ func planMissingSortOrders(tasks []*model.Task, groupOf func(*model.Task) string
 // 现有值有缺失或重复时，在不越过下一个值的前提下顺延补齐。
 // 本地立即生效，多维表格由后台队列异步回写（离线 / mock 只改本地）。
 func (s *WorkbenchService) ReorderTasks(orderedTaskIDs []string) error {
+	if strings.TrimSpace(s.cfg.Snapshot().Bitable.FieldMapping.Sort) == "" {
+		return errors.New("未配置排序字段，不支持拖动排序（请使用表头点击排序）")
+	}
 	if len(orderedTaskIDs) < 2 {
 		return nil
 	}

@@ -166,8 +166,15 @@ func (s *IMService) DispatchTaskTopic(task *model.Task, convTitle, initialPrompt
 	}
 
 	var postTitle string
-	if task != nil && strings.TrimSpace(task.Code) != "" {
+	if task != nil && !task.CodeHidden && strings.TrimSpace(task.Code) != "" {
 		postTitle = fmt.Sprintf("【%s】%s", task.Code, convTitle)
+	} else if task != nil && task.CodeHidden && strings.TrimSpace(task.Title) != "" {
+		// 动态序号模式：编号会随表格变化，话题标题改用开发项名称
+		short := []rune(strings.TrimSpace(task.Title))
+		if len(short) > 14 {
+			short = short[:14]
+		}
+		postTitle = fmt.Sprintf("【%s】%s", string(short), convTitle)
 	} else {
 		if strings.HasPrefix(convTitle, "【") {
 			postTitle = convTitle
@@ -226,7 +233,9 @@ func buildTopicParagraphs(task *model.Task, convTitle, initialPrompt string, sec
 	// 段落 1: 开发项基础信息
 	var p1 []map[string]interface{}
 	if task != nil {
-		p1 = append(p1, text(fmt.Sprintf("📌 【开发编号】：%s\n", task.Code)))
+		if !task.CodeHidden {
+			p1 = append(p1, text(fmt.Sprintf("📌 【开发编号】：%s\n", task.Code)))
+		}
 		p1 = append(p1, text(fmt.Sprintf("🏷️ 【任务名称】：%s\n", task.Title)))
 		if task.Module != "" {
 			p1 = append(p1, text(fmt.Sprintf("🧩 【功能菜单】：%s\n", task.Module)))

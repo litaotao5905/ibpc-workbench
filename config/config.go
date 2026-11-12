@@ -215,12 +215,7 @@ func (c *AppConfig) applyDefaults() {
 
 	// 字段默认映射 (以飞书「开发清单」为基准)
 	fm := &c.Bitable.FieldMapping
-	if fm.Code == "" {
-		fm.Code = "序号"
-	}
-	if fm.Sort == "" {
-		fm.Sort = "排序"
-	}
+	// 编号（Code）与排序（Sort）不给默认值：为空 = 动态序号 / 不启用拖动排序回写。
 	if fm.Title == "" {
 		fm.Title = "开发项描述"
 	}
@@ -671,7 +666,7 @@ func (c *AppConfig) UpdateFromWeb(req SafeConfigForWeb) error {
 	setIfNonEmpty(&c.Bitable.ViewID, req.Bitable.ViewID)
 	setIfNonEmpty(&c.Bitable.CurrentUser, req.Bitable.CurrentUser)
 	fm, rfm := &c.Bitable.FieldMapping, req.Bitable.FieldMapping
-	setIfNonEmpty(&fm.Code, rfm.Code)
+	setOrClear(&fm.Code, rfm.Code)
 	setIfNonEmpty(&fm.Title, rfm.Title)
 	setIfNonEmpty(&fm.Description, rfm.Description)
 	setIfNonEmpty(&fm.Status, rfm.Status)
@@ -680,7 +675,7 @@ func (c *AppConfig) UpdateFromWeb(req SafeConfigForWeb) error {
 	setIfNonEmpty(&fm.Deadline, rfm.Deadline)
 	setIfNonEmpty(&fm.Module, rfm.Module)
 	setIfNonEmpty(&fm.Parent, rfm.Parent)
-	setIfNonEmpty(&fm.Sort, rfm.Sort)
+	setOrClear(&fm.Sort, rfm.Sort)
 
 	// 注意：开发者画像（开发机 / Git）按人保存在 store 里，不再经由这里写入全局配置。
 
@@ -692,4 +687,31 @@ func (c *AppConfig) UpdateFromWeb(req SafeConfigForWeb) error {
 		return err
 	}
 	return nil
+}
+
+// setOrClear 与 setIfNonEmpty 相同，但传入 "-" 表示清空该项（编号、排序字段允许为空）
+func setOrClear(dst *string, v string) {
+	v = strings.TrimSpace(v)
+	switch v {
+	case "":
+		return
+	case "-":
+		*dst = ""
+	default:
+		*dst = v
+	}
+}
+
+// SplitCols 把字段映射里「A,B」形式的多列配置拆成列名列表（逗号、顿号、分号均可，去空白去重）
+func SplitCols(s string) []string {
+	var out []string
+	seen := map[string]bool{}
+	for _, p := range strings.FieldsFunc(s, func(r rune) bool { return r == ',' || r == '，' || r == '、' || r == ';' || r == '；' }) {
+		p = strings.TrimSpace(p)
+		if p != "" && !seen[p] {
+			seen[p] = true
+			out = append(out, p)
+		}
+	}
+	return out
 }

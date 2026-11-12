@@ -293,7 +293,13 @@ func (s *WorkbenchService) SyncFromBitable(onlyMine bool, forceRefresh bool) (in
 
 	// 1. 同步飞书多维表格字段列定义
 	fields, err := s.bitableService.FetchTableFields(forceRefresh)
-	if err == nil && len(fields) > 0 {
+	mockKeepStored := false
+	if snap.Server.Mock { // 模拟模式的默认字段没有 FieldID：不覆盖已存的真实字段定义（演示/联调数据）
+		if stored := s.store.GetBitableFields(); len(stored) > 0 && stored[0].FieldID != "" && (len(fields) == 0 || fields[0].FieldID == "") {
+			mockKeepStored = true
+		}
+	}
+	if err == nil && len(fields) > 0 && !mockKeepStored {
 		if saveErr := s.store.SaveBitableFields(fields); saveErr != nil {
 			log.Printf("⚠️ 保存多维表格字段定义失败: %v", saveErr)
 		}
@@ -326,7 +332,7 @@ func (s *WorkbenchService) SyncFromBitable(onlyMine bool, forceRefresh bool) (in
 	s.applyPendingCells(remoteTasks)
 
 	// 新增的行「排序」为空：插到所在功能菜单组末尾并回写多维表格（只在全量同步时做，避免按人过滤时误判分组末尾）
-	if !onlyMine {
+	if !onlyMine && strings.TrimSpace(snap.Bitable.FieldMapping.Sort) != "" {
 		s.fillMissingSortOrders(remoteTasks, snap.Bitable.FieldMapping.Sort, snap.Bitable.FieldMapping.Module)
 	}
 
@@ -442,6 +448,12 @@ func (s *WorkbenchService) SaveListColumns(cols []string) ([]string, error) {
 // 在线时只读内存或本地库里的缓存，不在页面请求里打飞书；飞书字段由同步（启动、后台、手动刷新）写入。
 func (s *WorkbenchService) GetBitableFields() []model.BitableField {
 	snap := s.cfg.Snapshot()
+	if snap.Server.Mock {
+		// 模拟模式下如果本地已存过真实字段定义（演示/联调数据），优先用它
+		if stored := s.store.GetBitableFields(); len(stored) > 0 && stored[0].FieldID != "" {
+			return stored
+		}
+	}
 	if snap.Server.Mock || !bitableConfigured(&snap) {
 		fields, err := s.bitableService.FetchTableFields(false)
 		if err == nil && len(fields) > 0 {

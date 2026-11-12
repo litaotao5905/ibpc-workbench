@@ -35,7 +35,7 @@ func (s *Store) assignTaskNumbersLocked(tasks []*model.Task) {
 			continue
 		}
 		rid := strings.TrimSpace(t.BitableRecordID)
-		if rid == "" {
+		if rid == "" || t.CodeHidden {
 			continue
 		}
 		if _, ok := s.data.TaskNumbers[rid]; !ok {
@@ -74,7 +74,7 @@ func (s *Store) assignTaskNumbersLocked(tasks []*model.Task) {
 		used[maxNo] = t.BitableRecordID
 	}
 	for _, t := range tasks {
-		if t == nil {
+		if t == nil || t.CodeHidden {
 			continue
 		}
 		if n, ok := s.data.TaskNumbers[strings.TrimSpace(t.BitableRecordID)]; ok {

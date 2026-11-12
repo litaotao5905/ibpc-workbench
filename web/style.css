@@ -2189,3 +2189,8 @@ body.img-viewer-open { overflow: hidden; }
   .img-viewer-prev { left: 6px; }
   .img-viewer-next { right: 6px; }
 }
+
+/* 开发清单表头点击排序 */
+#tasksTableHead th.th-sortable { cursor: pointer; user-select: none; white-space: nowrap; }
+#tasksTableHead th.th-sortable:hover { color: var(--primary, #2563eb); }
+#tasksTableHead th.th-sortable.is-sorted { color: var(--primary, #2563eb); }

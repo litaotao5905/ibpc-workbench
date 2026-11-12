@@ -562,16 +562,6 @@ func (s *Store) GetTasks(filterAssignee string, status string) []*model.Task {
 			assignee := strings.ToLower(t.Assignee)
 			assigneeID := strings.ToLower(t.AssigneeID)
 			matched := strings.Contains(assignee, filterAssignee) || strings.Contains(assigneeID, filterAssignee)
-			if !matched && t.Fields != nil {
-				for _, col := range []string{"创建人", "FS顾问", "测试顾问", "开发人员", "最后更新人"} {
-					if v := t.Fields[col]; v != nil {
-						if strings.Contains(strings.ToLower(fmt.Sprintf("%v", v)), filterAssignee) {
-							matched = true
-							break
-						}
-					}
-				}
-			}
 			if !matched {
 				continue
 			}
@@ -718,6 +708,9 @@ func (s *Store) ReplaceTasks(tasks []*model.Task) error {
 		newMap[stored.ID] = stored
 	}
 
+	if st := s.migrateTableSwitchLocked(newMap); st.Switched {
+		log.Printf("🔀 检测到开发清单换表：会话绑定按标题迁移 %d 条，无法对应而转为通用的 %d 条", st.Rebound, st.Unmatched)
+	}
 	s.data.Tasks = newMap
 	return s.save()
 }

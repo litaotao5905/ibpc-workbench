@@ -507,8 +507,11 @@ func (b *BitableService) FetchTasks(filterOnlyMine bool) ([]*model.Task, error) 
 	}
 
 	var tasks []*model.Task
-	for _, item := range records {
+	for i, item := range records {
 		task := b.mapRecordToTask(item, mapping)
+		if mapping.Code == "" {
+			task.SeqNo = i + 1 // 动态序号：记录在多维表格里的位置（在「只看我的」过滤之前定，号码不受过滤影响）
+		}
 
 		// 如果要求只看“和我相关”，进行匹配
 		if filterOnlyMine && currentUser != "" {
@@ -518,16 +521,6 @@ func (b *BitableService) FetchTasks(filterOnlyMine bool) ([]*model.Task, error) 
 			targetID := strings.ToLower(currentUserID)
 
 			matched := strings.Contains(assignee, target) || (targetID != "" && strings.Contains(assigneeID, targetID))
-			if !matched && task.Fields != nil {
-				for _, col := range []string{"创建人", "FS顾问", "测试顾问", "开发人员", "最后更新人"} {
-					if v := task.Fields[col]; v != nil {
-						if strings.Contains(strings.ToLower(fmt.Sprintf("%v", v)), target) {
-							matched = true
-							break
-						}
-					}
-				}
-			}
 
 			if !matched {
 				continue
@@ -792,14 +785,20 @@ func (b *BitableService) mapRecordToTask(item bitableRecordItem, m config.FieldM
 	}
 
 	// 1. 开发编号 (Code): 优先自定义映射 -> 序号 -> WBS编号 -> 开发编号 -> 任务编号 -> 编号 -> ID
-	code := extractString(item.Fields[m.Code])
-	if code == "" {
-		for _, k := range []string{"序号", "WBS编号", "开发编号", "任务编号", "编号", "编码", "ID"} {
-			if v := extractString(item.Fields[k]); v != "" {
-				code = v
-				break
+	// 未配置编号字段 = 动态序号：Code 只作内部稳定标识（取 record_id 尾部），界面显示的 #序号 由 FetchTasks 按记录位置补进 SeqNo。
+	code := ""
+	if m.Code != "" {
+		code = extractString(item.Fields[m.Code])
+		if code == "" {
+			for _, k := range []string{"序号", "WBS编号", "开发编号", "任务编号", "编号", "编码", "ID"} {
+				if v := extractString(item.Fields[k]); v != "" {
+					code = v
+					break
+				}
 			}
 		}
+	} else {
+		task.CodeHidden = true
 	}
 	if code != "" {
 		// 纯数字序号（如 3）自动格式化为标准工程编号 DEV-003
@@ -816,7 +815,7 @@ func (b *BitableService) mapRecordToTask(item bitableRecordItem, m config.FieldM
 	task.Code = code
 
 	// 2. 任务标题 (Title): 优先自定义映射 -> 开发项描述 -> 任务 -> 任务名称 -> 任务描述 -> 标题 -> 需求名称 -> 功能菜单
-	title := extractString(item.Fields[m.Title])
+	title := firstText(item.Fields, config.SplitCols(m.Title))
 	if title == "" {
 		for _, k := range []string{"开发项描述", "任务", "任务名称", "任务描述", "标题", "需求名称", "开发项", "功能菜单"} {
 			if v := extractString(item.Fields[k]); v != "" {
@@ -831,7 +830,7 @@ func (b *BitableService) mapRecordToTask(item bitableRecordItem, m config.FieldM
 	task.Title = title
 
 	// 3. 需求描述 (Description): 优先自定义映射 -> 备注 -> 任务描述 -> 需求描述 -> 详细说明
-	desc := extractString(item.Fields[m.Description])
+	desc := firstText(item.Fields, config.SplitCols(m.Description))
 	if desc == "" {
 		for _, k := range []string{"备注", "任务描述", "需求描述", "需求说明", "详细说明"} {
 			if v := extractString(item.Fields[k]); v != "" {
@@ -843,7 +842,7 @@ func (b *BitableService) mapRecordToTask(item bitableRecordItem, m config.FieldM
 	task.Description = desc
 
 	// 4. 状态 (Status): 优先自定义映射 -> 开发状态 -> 状态 -> 流程状态 -> 进度状态
-	rawStatus := extractString(item.Fields[m.Status])
+	rawStatus := firstText(item.Fields, config.SplitCols(m.Status))
 	if rawStatus == "" {
 		for _, k := range []string{"开发状态", "状态", "流程状态", "进度状态"} {
 			if v := extractString(item.Fields[k]); v != "" {
@@ -887,7 +886,7 @@ func (b *BitableService) mapRecordToTask(item bitableRecordItem, m config.FieldM
 		}
 	}
 
-	if len(assignees) == 0 && item.Fields["创建人"] != nil {
+	if len(assignees) == 0 && m.Assignee == "" && item.Fields["创建人"] != nil {
 		addAssignee(item.Fields["创建人"])
 	}
 
@@ -928,8 +927,13 @@ func (b *BitableService) mapRecordToTask(item bitableRecordItem, m config.FieldM
 	task.StartDate = startDate
 
 	// 8. 截止/结束日期 (Deadline): 优先自定义映射 -> 开发完成时间 -> 完成时间 -> 截止日期 -> 结束时间
-	deadline := extractDate(item.Fields[m.Deadline])
-	if deadline == "" {
+	deadline := ""
+	for _, col := range config.SplitCols(m.Deadline) { // 配了多列（如前端/后端计划完成时间）取最晚一个
+		if d := extractDate(item.Fields[col]); d > deadline {
+			deadline = d
+		}
+	}
+	if deadline == "" && m.Deadline == "" {
 		for _, k := range []string{"开发完成时间", "完成时间", "截止日期", "结束时间", "期望交付时间"} {
 			if v := extractDate(item.Fields[k]); v != "" {
 				deadline = v
@@ -940,10 +944,10 @@ func (b *BitableService) mapRecordToTask(item bitableRecordItem, m config.FieldM
 	task.Deadline = deadline
 
 	// 9. 进度 (Progress: 0-100)
-	task.Progress = extractProgress(item.Fields, task.Status)
+	task.Progress = extractProgress(item.Fields, task.Status, config.SplitCols(m.Status)...)
 
 	// 10. 所属模块 (Module): 优先自定义映射 -> 功能菜单 -> MVP -> 阶段 -> 所属模块 -> 模块
-	module := extractString(item.Fields[m.Module])
+	module := firstText(item.Fields, config.SplitCols(m.Module))
 	if module == "" {
 		for _, k := range []string{"功能菜单", "MVP", "阶段", "所属模块", "模块", "业务域"} {
 			if v := extractString(item.Fields[k]); v != "" {
@@ -972,13 +976,15 @@ func (b *BitableService) mapRecordToTask(item bitableRecordItem, m config.FieldM
 	}
 
 	// 13. 排序 (SortOrder): 数字字段，工作台按它在同一父项内排序；序号 (SeqNo) 只用于首次分配工作台编号
-	sortCol := m.Sort
-	if sortCol == "" {
-		sortCol = "排序"
+	if m.Sort != "" { // 未配置排序字段：不读排序值，顺序按记录先后或页面表头排序
+		task.SortOrder = extractNumber(item.Fields[m.Sort])
 	}
-	task.SortOrder = extractNumber(item.Fields[sortCol])
-	if n := extractNumber(item.Fields["序号"]); n > 0 {
-		task.SeqNo = int(n)
+	if m.Code != "" {
+		if n := extractNumber(item.Fields[m.Code]); n > 0 {
+			task.SeqNo = int(n)
+		} else if n := extractNumber(item.Fields["序号"]); n > 0 {
+			task.SeqNo = int(n)
+		}
 	}
 
 	return task
@@ -1086,14 +1092,12 @@ func extractLinkRecordID(v interface{}) string {
 
 // assigneeColumns 负责人候选列（自定义映射优先，去重）
 func (b *BitableService) assigneeColumns(m config.FieldMapping) []string {
-	var cols []string
-	if m.Assignee != "" {
-		cols = append(cols, m.Assignee)
+	cols := config.SplitCols(m.Assignee)
+	if len(cols) > 0 {
+		return cols // 已配置负责人列（可多列）：只按配置读，不再混入其他猜测列
 	}
 	for _, col := range []string{"开发人员", "HAND负责人", "Yum负责人", "FS顾问", "测试顾问", "参与人", "负责人", "指派给", "Owner"} {
-		if col != m.Assignee {
-			cols = append(cols, col)
-		}
+		cols = append(cols, col)
 	}
 	return cols
 }
@@ -1242,16 +1246,25 @@ func cleanAndJoinNames(names []string) string {
 
 func getDefaultSchemaFields(cfg *config.AppConfig) []model.BitableField {
 	m := cfg.Bitable.FieldMapping
-	return []model.BitableField{
-		{FieldName: m.Code, UIType: "Text", IsPrimary: true},
-		{FieldName: m.Title, UIType: "Text"},
-		{FieldName: m.Status, UIType: "SingleSelect"},
-		{FieldName: m.Priority, UIType: "SingleSelect"},
-		{FieldName: m.Assignee, UIType: "User"},
-		{FieldName: m.Deadline, UIType: "DateTime"},
-		{FieldName: m.Module, UIType: "Text"},
-		{FieldName: m.Description, UIType: "Text"},
+	var out []model.BitableField
+	add := func(spec, uiType string, primary bool) {
+		cols := config.SplitCols(spec)
+		if len(cols) == 0 && spec != "" {
+			cols = []string{spec}
+		}
+		for _, c := range cols {
+			out = append(out, model.BitableField{FieldName: c, UIType: uiType, IsPrimary: primary})
+		}
 	}
+	add(m.Code, "Text", true)
+	add(m.Title, "Text", false)
+	add(m.Status, "SingleSelect", false)
+	add(m.Priority, "SingleSelect", false)
+	add(m.Assignee, "User", false)
+	add(m.Deadline, "DateTime", false)
+	add(m.Module, "Text", false)
+	add(m.Description, "Text", false)
+	return out
 }
 
 // 辅助字段解析方法
@@ -1355,7 +1368,7 @@ func extractAssigneeParts(v interface{}) (names, ids, recordIDs []string) {
 	return names, ids, recordIDs
 }
 
-func extractProgress(fields map[string]interface{}, status model.TaskStatus) int {
+func extractProgress(fields map[string]interface{}, status model.TaskStatus, statusCols ...string) int {
 	if fields != nil {
 		// 1. 优先从专门的进度字段提取 (如 进度, 开发进度)
 		for _, k := range []string{"进度", "开发进度", "完成度", "Percent"} {
@@ -1378,9 +1391,9 @@ func extractProgress(fields map[string]interface{}, status model.TaskStatus) int
 		}
 
 		// 2. 从开发状态或阶段文本中提取百分比（例如 "进行中 50%"）
-		for _, k := range []string{"开发状态", "状态"} {
+		for _, k := range append(append([]string{}, statusCols...), "开发状态", "状态") {
 			if v, ok := fields[k]; ok && v != nil {
-				str := fmt.Sprintf("%v", v)
+				str := extractString(v)
 				if idx := strings.Index(str, "%"); idx != -1 {
 					start := idx - 1
 					for start >= 0 && (str[start] >= '0' && str[start] <= '9') {
@@ -1463,6 +1476,15 @@ func parseStatusFromChinese(raw string) model.TaskStatus {
 	switch {
 	case s == "":
 		return model.StatusPending
+	case isPercentOnly(s):
+		switch s {
+		case "0%":
+			return model.StatusPending
+		case "100%":
+			return model.StatusDone
+		default:
+			return model.StatusInProgress
+		}
 	case strings.Contains(s, "不涉及"):
 		return model.StatusDone
 	case containsAny(s, "挂起", "暂停", "暂缓", "阻塞", "搁置", "延迟", "延期", "取消", "block", "cancel"):
@@ -1497,4 +1519,23 @@ func mapStatusToChinese(s model.TaskStatus) string {
 	default:
 		return "进行中"
 	}
+}
+
+// firstText 按顺序取多个列里第一个非空的文字
+func firstText(fields map[string]interface{}, cols []string) string {
+	for _, c := range cols {
+		if v := extractString(fields[c]); v != "" {
+			return v
+		}
+	}
+	return ""
+}
+
+// isPercentOnly 形如「30%」的纯百分比状态值
+func isPercentOnly(s string) bool {
+	if !strings.HasSuffix(s, "%") || len(s) < 2 {
+		return false
+	}
+	_, err := strconv.Atoi(strings.TrimSuffix(s, "%"))
+	return err == nil
 }
