@@ -1,0 +1,269 @@
+package service
+
+import (
+	"bytes"
+	"context"
+	"encoding/json"
+	"errors"
+	"fmt"
+	"io"
+	"net/http"
+	"net/url"
+	"strings"
+	"time"
+
+	"ibpc-workbench/model"
+)
+
+// ErrAINotConfigured AI 能力尚未配置
+var ErrAINotConfigured = errors.New("AI 能力未配置")
+
+const (
+	aiDefaultTemperature = 0.2
+	aiDefaultTimeout     = 60
+)
+
+// ChatMessage OpenAI 兼容的对话消息
+type ChatMessage struct {
+	Role    string `json:"role"`
+	Content string `json:"content"`
+}
+
+// AIChatOptions 单次调用参数（零值=沿用配置）
+type AIChatOptions struct {
+	Temperature *float64
+	MaxTokens   int
+	// Config 临时配置（测试连接用未保存的值）；nil 用已保存配置
+	Config *model.AIConfig
+}
+
+// AIConfigView 对外展示的配置（不含明文 key）
+type AIConfigView struct {
+	BaseURL        string    `json:"base_url"`
+	Model          string    `json:"model"`
+	Temperature    float64   `json:"temperature"`
+	TimeoutSeconds int       `json:"timeout_seconds"`
+	HasKey         bool      `json:"has_key"`
+	KeyHint        string    `json:"key_hint"`
+	UpdatedAt      time.Time `json:"updated_at,omitempty"`
+	UpdatedBy      string    `json:"updated_by,omitempty"`
+}
+
+// AIConfigInput 保存/测试入参。APIKey：空串=保持原值，"-"=清除
+type AIConfigInput struct {
+	BaseURL        string   `json:"base_url"`
+	APIKey         string   `json:"api_key"`
+	Model          string   `json:"model"`
+	Temperature    *float64 `json:"temperature"`
+	TimeoutSeconds int      `json:"timeout_seconds"`
+}
+
+// AITestResult 测试连接结果
+type AITestResult struct {
+	OK         bool   `json:"ok"`
+	ElapsedMS  int64  `json:"elapsed_ms"`
+	Reply      string `json:"reply,omitempty"`
+	HTTPStatus int    `json:"http_status,omitempty"`
+	Error      string `json:"error,omitempty"`
+}
+
+func keyHint(k string) string {
+	if k == "" {
+		return ""
+	}
+	r := []rune(k)
+	if len(r) <= 4 {
+		return "****"
+	}
+	return "****" + string(r[len(r)-4:])
+}
+
+func aiTemp(c *model.AIConfig) float64 {
+	if c != nil && c.Temperature != nil {
+		return *c.Temperature
+	}
+	return aiDefaultTemperature
+}
+
+func aiTimeout(c *model.AIConfig) int {
+	if c != nil && c.TimeoutSeconds > 0 {
+		return c.TimeoutSeconds
+	}
+	return aiDefaultTimeout
+}
+
+// GetAIConfigView 返回脱敏后的配置
+func (s *WorkbenchService) GetAIConfigView() AIConfigView {
+	c := s.store.GetAIConfig()
+	v := AIConfigView{Temperature: aiTemp(c), TimeoutSeconds: aiTimeout(c)}
+	if c != nil {
+		v.BaseURL, v.Model, v.UpdatedAt, v.UpdatedBy = c.BaseURL, c.Model, c.UpdatedAt, c.UpdatedBy
+		v.HasKey, v.KeyHint = c.APIKey != "", keyHint(c.APIKey)
+	}
+	return v
+}
+
+func normalizeBaseURL(raw string) (string, error) {
+	u := strings.TrimRight(strings.TrimSpace(raw), "/")
+	if u == "" {
+		return "", nil
+	}
+	p, err := url.Parse(u)
+	if err != nil || (p.Scheme != "http" && p.Scheme != "https") || p.Host == "" {
+		return "", errors.New("接口地址须以 http:// 或 https:// 开头")
+	}
+	return u, nil
+}
+
+// mergeAIInput 把入参合并到已存配置上（不落盘）
+func (s *WorkbenchService) mergeAIInput(in AIConfigInput) (model.AIConfig, error) {
+	var c model.AIConfig
+	if cur := s.store.GetAIConfig(); cur != nil {
+		c = *cur
+	}
+	base, err := normalizeBaseURL(in.BaseURL)
+	if err != nil {
+		return c, err
+	}
+	c.BaseURL = base
+	c.Model = strings.TrimSpace(in.Model)
+	switch k := strings.TrimSpace(in.APIKey); k {
+	case "":
+	case "-":
+		c.APIKey = ""
+	default:
+		c.APIKey = k
+	}
+	if in.Temperature != nil {
+		if *in.Temperature < 0 || *in.Temperature > 2 {
+			return c, errors.New("温度须在 0~2 之间")
+		}
+		t := *in.Temperature
+		c.Temperature = &t
+	} else {
+		c.Temperature = nil
+	}
+	if in.TimeoutSeconds < 0 || in.TimeoutSeconds > 600 {
+		return c, errors.New("超时秒数须在 1~600 之间")
+	}
+	c.TimeoutSeconds = in.TimeoutSeconds
+	return c, nil
+}
+
+// SaveAIConfig 保存配置（管理员）
+func (s *WorkbenchService) SaveAIConfig(actor Actor, in AIConfigInput) (AIConfigView, error) {
+	c, err := s.mergeAIInput(in)
+	if err != nil {
+		return AIConfigView{}, err
+	}
+	c.UpdatedBy = actor.Name
+	if c.UpdatedBy == "" {
+		c.UpdatedBy = actor.OpenID
+	}
+	if _, err := s.store.SaveAIConfig(c); err != nil {
+		return AIConfigView{}, err
+	}
+	return s.GetAIConfigView(), nil
+}
+
+// TestAIConfig 测试连接；in 为 nil 时用已保存配置
+func (s *WorkbenchService) TestAIConfig(ctx context.Context, in *AIConfigInput) AITestResult {
+	var cfg *model.AIConfig
+	if in != nil {
+		c, err := s.mergeAIInput(*in)
+		if err != nil {
+			return AITestResult{Error: err.Error()}
+		}
+		cfg = &c
+	}
+	start := time.Now()
+	reply, status, err := s.aiChat(ctx, []ChatMessage{{Role: "user", Content: "请只回复：ok"}}, AIChatOptions{MaxTokens: 16, Config: cfg})
+	res := AITestResult{ElapsedMS: time.Since(start).Milliseconds(), HTTPStatus: status}
+	if err != nil {
+		res.Error = err.Error()
+		return res
+	}
+	r := []rune(reply)
+	if len(r) > 200 {
+		r = r[:200]
+	}
+	res.OK, res.Reply = true, string(r)
+	return res
+}
+
+// AIChat 通用对话调用（OpenAI 兼容 /chat/completions，非流式），返回首条回复内容
+func (s *WorkbenchService) AIChat(ctx context.Context, messages []ChatMessage, opts AIChatOptions) (string, error) {
+	reply, _, err := s.aiChat(ctx, messages, opts)
+	return reply, err
+}
+
+func chatEndpoint(base string) string {
+	if strings.HasSuffix(base, "/chat/completions") {
+		return base
+	}
+	return base + "/chat/completions"
+}
+
+func (s *WorkbenchService) aiChat(ctx context.Context, messages []ChatMessage, opts AIChatOptions) (string, int, error) {
+	cfg := opts.Config
+	if cfg == nil {
+		cfg = s.store.GetAIConfig()
+	}
+	if cfg == nil || cfg.BaseURL == "" || cfg.APIKey == "" || cfg.Model == "" {
+		return "", 0, ErrAINotConfigured
+	}
+	key := cfg.APIKey
+	scrub := func(msg string) string { return strings.ReplaceAll(msg, key, "****") }
+	temp := aiTemp(cfg)
+	if opts.Temperature != nil {
+		temp = *opts.Temperature
+	}
+	body := map[string]interface{}{"model": cfg.Model, "messages": messages, "temperature": temp}
+	if opts.MaxTokens > 0 {
+		body["max_tokens"] = opts.MaxTokens
+	}
+	buf, _ := json.Marshal(body)
+	ctx, cancel := context.WithTimeout(ctx, time.Duration(aiTimeout(cfg))*time.Second)
+	defer cancel()
+	req, err := http.NewRequestWithContext(ctx, http.MethodPost, chatEndpoint(cfg.BaseURL), bytes.NewReader(buf))
+	if err != nil {
+		return "", 0, errors.New(scrub("构造请求失败: " + err.Error()))
+	}
+	req.Header.Set("Content-Type", "application/json")
+	req.Header.Set("Authorization", "Bearer "+key)
+	resp, err := http.DefaultClient.Do(req)
+	if err != nil {
+		return "", 0, errors.New(scrub("请求失败: " + err.Error()))
+	}
+	defer resp.Body.Close()
+	raw, _ := io.ReadAll(io.LimitReader(resp.Body, 1<<20))
+	var out struct {
+		Choices []struct {
+			Message struct {
+				Content string `json:"content"`
+			} `json:"message"`
+		} `json:"choices"`
+		Error *struct {
+			Message string `json:"message"`
+		} `json:"error"`
+	}
+	_ = json.Unmarshal(raw, &out)
+	if resp.StatusCode < 200 || resp.StatusCode >= 300 {
+		msg := ""
+		if out.Error != nil {
+			msg = out.Error.Message
+		}
+		if msg == "" {
+			r := []rune(strings.TrimSpace(string(raw)))
+			if len(r) > 300 {
+				r = r[:300]
+			}
+			msg = string(r)
+		}
+		return "", resp.StatusCode, errors.New(scrub(fmt.Sprintf("HTTP %d: %s", resp.StatusCode, msg)))
+	}
+	if len(out.Choices) == 0 {
+		return "", resp.StatusCode, errors.New("返回内容中没有 choices")
+	}
+	return out.Choices[0].Message.Content, resp.StatusCode, nil
+}

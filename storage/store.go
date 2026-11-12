@@ -56,6 +56,11 @@ type StoreData struct {
 	DriveCacheFolders map[string]string `json:"drive_cache_folders,omitempty"`
 	// WorkspaceLinks 工作区关联：open_id → 范围(conv:<会话ID> / task:<开发项ID>) → 关联列表
 	WorkspaceLinks map[string]map[string][]model.WorkspaceLink `json:"workspace_links,omitempty"`
+	// ListDefs 可配置清单定义（key=ID）；ListCaches 各清单本地缓存（key=清单 ID）
+	ListDefs   map[string]*model.ListDef   `json:"list_defs,omitempty"`
+	ListCaches map[string]*model.ListCache `json:"list_caches,omitempty"`
+	// AIConfig 通用 AI 能力配置（管理员维护；api_key 只存服务端）
+	AIConfig *model.AIConfig `json:"ai_config,omitempty"`
 	// DevDoc 旧版全局单条记录：只在加载时读出并作废（见 discardLegacyDevDocLocked），不再写入
 	DevDoc *model.DevDocRecord `json:"dev_doc,omitempty"`
 }
@@ -606,6 +611,7 @@ func (s *Store) migrateBindingsLocked() {
 			}
 		}
 		c.NormalizeBinding()
+		c.NormalizeSources()
 	}
 }
 

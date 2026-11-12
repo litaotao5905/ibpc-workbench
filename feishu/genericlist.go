@@ -1,0 +1,223 @@
+package feishu
+
+import (
+	"encoding/json"
+	"fmt"
+	"net/url"
+	"strconv"
+	"strings"
+	"time"
+
+	"ibpc-workbench/model"
+)
+
+// BitableLink 从多维表格链接解析出的定位信息。WikiNode 非空表示是知识库链接，app_token 需用 ResolveWikiNode 换取。
+type BitableLink struct {
+	AppToken string
+	TableID  string
+	ViewID   string
+	WikiNode string
+}
+
+// ParseBitableLink 解析 /base/<app_token>?table=<tbl>&view=<vew> 或 /wiki/<node>?table=…；不联网
+func ParseBitableLink(raw string) (BitableLink, error) {
+	raw = strings.TrimSpace(raw)
+	l, ok := ParseFeishuLink(raw)
+	if !ok || (l.Kind != "bitable" && l.Kind != "wiki") {
+		return BitableLink{}, fmt.Errorf("不是飞书多维表格链接（需为 /base/… 或 /wiki/… 链接）")
+	}
+	u, _ := url.Parse(raw)
+	q := u.Query()
+	out := BitableLink{TableID: strings.TrimSpace(q.Get("table")), ViewID: strings.TrimSpace(q.Get("view"))}
+	if l.Kind == "wiki" {
+		out.WikiNode = l.Token
+	} else {
+		out.AppToken = l.Token
+	}
+	if !strings.HasPrefix(out.TableID, "tbl") {
+		return BitableLink{}, fmt.Errorf("链接中缺少数据表参数 table=tbl…，请在多维表格里打开具体数据表后复制链接")
+	}
+	if out.ViewID != "" && !strings.HasPrefix(out.ViewID, "vew") {
+		out.ViewID = ""
+	}
+	return out, nil
+}
+
+// ResolveWikiNode 知识库节点 → 多维表格 app_token（obj_type 必须是 bitable）。使用当前身份。
+func (b *BitableService) ResolveWikiNode(node string) (string, error) {
+	resp, err := b.client.DoRequest("GET", "/open-apis/wiki/v2/spaces/get_node?token="+url.QueryEscape(node), nil)
+	if err != nil {
+		return "", requestErr("知识库节点", err)
+	}
+	var r struct {
+		Code int    `json:"code"`
+		Msg  string `json:"msg"`
+		Data struct {
+			Node struct {
+				ObjToken string `json:"obj_token"`
+				ObjType  string `json:"obj_type"`
+			} `json:"node"`
+		} `json:"data"`
+	}
+	if err := json.Unmarshal(resp, &r); err != nil {
+		return "", fmt.Errorf("解析知识库节点响应失败: %w", err)
+	}
+	if r.Code != 0 {
+		return "", fmt.Errorf("知识库节点接口返回错误 [code=%d]: %s", r.Code, r.Msg)
+	}
+	if r.Data.Node.ObjType != "bitable" || r.Data.Node.ObjToken == "" {
+		return "", fmt.Errorf("该知识库节点不是多维表格（类型：%s）", r.Data.Node.ObjType)
+	}
+	return r.Data.Node.ObjToken, nil
+}
+
+// readOnlyFieldTypes 公式、查找引用、创建/修改时间与人、自动编号
+var readOnlyFieldTypes = map[int]bool{19: true, 20: true, 1001: true, 1002: true, 1003: true, 1004: true, 1005: true}
+
+// FetchGenericTable 拉取任意数据表的字段定义与全部记录（值已格式化为展示文本）。使用当前身份。
+func (b *BitableService) FetchGenericTable(appToken, tableID, viewID string) ([]model.ListField, []model.ListRecord, error) {
+	defs, err := b.listFieldDefs(appToken, tableID)
+	if err != nil {
+		return nil, nil, err
+	}
+	items, err := b.listRecords(appToken, tableID, viewID, "多维表格记录")
+	if err != nil {
+		return nil, nil, err
+	}
+	fields := make([]model.ListField, 0, len(defs))
+	types := map[string]int{}
+	for _, d := range defs {
+		fields = append(fields, model.ListField{
+			Name: d.FieldName, Type: d.Type, UIType: d.UIType, Primary: d.IsPrimary,
+			ReadOnly: readOnlyFieldTypes[d.Type], Options: d.optionNames(),
+		})
+		types[d.FieldName] = d.Type
+	}
+	records := make([]model.ListRecord, 0, len(items))
+	for _, it := range items {
+		rec := model.ListRecord{RecordID: it.RecordID, Fields: map[string]string{}}
+		for k, v := range it.Fields {
+			if s := FormatCellValue(v, types[k]); s != "" {
+				rec.Fields[k] = s
+			}
+		}
+		records = append(records, rec)
+	}
+	return fields, records, nil
+}
+
+// FormatCellValue 把多维表格单元格原始值转成展示文本：人员取姓名、附件取文件名、关联取文本、日期按东八区格式化、
+// 复选框为 是/否、多值以「、」连接；公式/查找引用 {type,value} 递归取 value。
+func FormatCellValue(v interface{}, fieldType int) string {
+	if v == nil {
+		return ""
+	}
+	switch fieldType {
+	case 5, 1001, 1002: // 日期 / 创建时间 / 修改时间
+		if f, ok := v.(float64); ok {
+			t := time.UnixMilli(int64(f)).In(cstZone)
+			if t.Hour() == 0 && t.Minute() == 0 {
+				return t.Format("2006-01-02")
+			}
+			return t.Format("2006-01-02 15:04")
+		}
+	case 7:
+		if b, ok := v.(bool); ok {
+			if b {
+				return "是"
+			}
+			return "否"
+		}
+	}
+	return strings.Join(cellParts(v), "、")
+}
+
+func cellParts(v interface{}) []string {
+	switch val := v.(type) {
+	case nil:
+		return nil
+	case string:
+		if s := strings.TrimSpace(val); s != "" {
+			return []string{s}
+		}
+		return nil
+	case float64:
+		return []string{strconv.FormatFloat(val, 'f', -1, 64)}
+	case bool:
+		if val {
+			return []string{"是"}
+		}
+		return []string{"否"}
+	case []interface{}:
+		// 富文本片段数组：直接拼接为一段文字
+		if isTextSegments(val) {
+			var sb strings.Builder
+			for _, it := range val {
+				m := it.(map[string]interface{})
+				t, _ := m["text"].(string)
+				sb.WriteString(t)
+			}
+			if s := strings.TrimSpace(sb.String()); s != "" {
+				return []string{s}
+			}
+			return nil
+		}
+		var out []string
+		for _, it := range val {
+			out = append(out, cellParts(it)...)
+		}
+		return out
+	case map[string]interface{}:
+		if inner, ok := val["value"]; ok { // 公式 / 查找引用
+			return cellParts(inner)
+		}
+		for _, k := range []string{"name", "en_name", "full_address"} { // 人员 / 附件 / 群 / 地理位置
+			if s, ok := val[k].(string); ok && strings.TrimSpace(s) != "" {
+				return []string{strings.TrimSpace(s)}
+			}
+		}
+		if arr := stringList(val["text_arr"]); len(arr) > 0 { // 关联
+			return arr
+		}
+		if s, ok := val["text"].(string); ok && strings.TrimSpace(s) != "" { // 超链接 / 关联
+			return []string{strings.TrimSpace(s)}
+		}
+		if s, ok := val["link"].(string); ok && s != "" {
+			return []string{s}
+		}
+		if ids := stringList(val["link_record_ids"]); len(ids) > 0 {
+			return ids
+		}
+		return nil
+	}
+	return []string{fmt.Sprintf("%v", v)}
+}
+
+// isTextSegments 是否为富文本片段数组（[{type:text,text:…}]，不含人员/附件等带 name 的对象）
+func isTextSegments(arr []interface{}) bool {
+	if len(arr) == 0 {
+		return false
+	}
+	for _, it := range arr {
+		m, ok := it.(map[string]interface{})
+		if !ok {
+			return false
+		}
+		if _, ok := m["text"].(string); !ok {
+			return false
+		}
+		if _, has := m["name"]; has {
+			return false
+		}
+		if _, has := m["record_ids"]; has {
+			return false
+		}
+		if _, has := m["text_arr"]; has {
+			return false
+		}
+		if typ, _ := m["type"].(string); typ != "" && typ != "text" && typ != "url" && typ != "mention" {
+			return false
+		}
+	}
+	return true
+}

@@ -117,6 +117,9 @@ func main() {
 	// 后台自动续期飞书个人授权（启动即执行一次，之后每 5 分钟；满 365 天需重新授权），随 ctx 退出
 	workbenchSvc.StartAuthKeeper(ctx)
 
+	// 可配置清单后台同步（启动即一次，之后每 5 分钟；每个清单独立）
+	workbenchSvc.StartListSyncLoop(ctx)
+
 	localURL := localURLFor(ln.Addr().String(), snap.Server.Addr)
 	log.Printf("🚀 服务已就绪，正在监听: %s", ln.Addr().String())
 	log.Printf("👉 浏览器访问控制台: %s  （需先使用飞书登录）", localURL)

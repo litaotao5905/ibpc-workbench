@@ -52,6 +52,20 @@ func newResourceTestServer(t *testing.T, feishuURL string) (*http.ServeMux, stri
 	}); err != nil {
 		t.Fatalf("预置消息失败: %v", err)
 	}
+	// conv_c：文件页签用（重复的飞书链接、PDF 附件）
+	if err := store.AddConversation(&model.Conversation{ID: "conv_c", RootMessageID: "om_test_conv_c", Status: "active", CreatedAt: now, LastMessageAt: now}); err != nil {
+		t.Fatalf("添加会话失败: %v", err)
+	}
+	if _, err := store.MergeConversationMessages("conv_c", []*model.Message{
+		{ID: "m_c1", FeishuMsgID: "om_c1", SenderType: "user", SenderName: "张三", MsgType: "post", CreatedAt: now,
+			Content: "[设计稿](https://a.feishu.cn/docx/PKPgdx4BloGgxQxch9Ec8Jdrn7d?from=im)"},
+		{ID: "om_pdf", FeishuMsgID: "om_pdf", SenderType: "user", SenderName: "李四", MsgType: "file", CreatedAt: now.Add(time.Second),
+			Content: "[📎 需求 说明.pdf](feishu-res://file/om_pdf/file_pdf?name=%E9%9C%80%E6%B1%82+%E8%AF%B4%E6%98%8E.pdf)"},
+		{ID: "m_c3", FeishuMsgID: "om_c3", SenderType: "bot", SenderName: "呆呆鸟", MsgType: "text", CreatedAt: now.Add(2 * time.Second),
+			Content: "再看 https://a.feishu.cn/docx/PKPgdx4BloGgxQxch9Ec8Jdrn7d#h1"},
+	}); err != nil {
+		t.Fatalf("预置消息失败: %v", err)
+	}
 	svc := service.NewWorkbenchService(cfg, store)
 	h := NewHandler(cfg, svc)
 	grantTestAdmin(h, &model.FeishuUserAuth{
@@ -104,8 +118,8 @@ func TestMessageResourceProxy(t *testing.T) {
 	if cc := w.Header().Get("Cache-Control"); cc != "private, max-age=86400" {
 		t.Errorf("Cache-Control = %q", cc)
 	}
-	if w.Header().Get("Content-Disposition") != "" {
-		t.Errorf("图片不应作为附件下载")
+	if cd := w.Header().Get("Content-Disposition"); !strings.HasPrefix(cd, "inline") {
+		t.Errorf("图片应内联预览，Content-Disposition = %q", cd)
 	}
 	// 缓存文件：目录 0700、文件 0600
 	entries, err := os.ReadDir(filepath.Join(dataDir, "media"))

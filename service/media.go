@@ -10,7 +10,10 @@ import (
 	"net/url"
 	"os"
 	"path/filepath"
+	"sort"
 	"strings"
+	"sync"
+	"time"
 
 	"ibpc-workbench/feishu"
 	"ibpc-workbench/model"
@@ -60,12 +63,14 @@ func mediaCachePath(dataDir, msgID, key, typ string) string {
 
 // resourceContentType 实际返回的 Content-Type：图片只接受内容嗅探为 image/* 的数据（防止把 HTML 等当图片同源输出），
 // 其余一律 application/octet-stream
+// 文件附件里的位图图片与 PDF 也按嗅探结果输出（供浏览器内联预览）；SVG 等可执行脚本的格式不在嗅探结果里，仍为 octet-stream。
 func resourceContentType(typ string, data []byte) string {
-	if typ == feishu.ResTypeImage {
-		ct := http.DetectContentType(data)
-		if strings.HasPrefix(ct, "image/") {
-			return ct
-		}
+	ct := http.DetectContentType(data)
+	if strings.HasPrefix(ct, "image/") {
+		return ct
+	}
+	if typ == feishu.ResTypeFile && ct == "application/pdf" {
+		return ct
 	}
 	return "application/octet-stream"
 }
@@ -95,6 +100,8 @@ func (s *WorkbenchService) GetMessageResource(convID, msgID, key, typ string) (*
 	dataDir := s.cfg.Snapshot().Server.DataDir
 	cachePath := mediaCachePath(dataDir, msgID, key, typ)
 	if data, err := os.ReadFile(cachePath); err == nil && len(data) > 0 {
+		now := time.Now()
+		_ = os.Chtimes(cachePath, now, now) // 修改时间即「最近访问时间」，淘汰按它排
 		return &MessageResource{Data: data, ContentType: resourceContentType(typ, data), Cached: true}, nil
 	}
 
@@ -110,6 +117,8 @@ func (s *WorkbenchService) GetMessageResource(convID, msgID, key, typ string) (*
 	}
 	if err := writeMediaCache(cachePath, data); err != nil {
 		log.Printf("⚠️ 写入消息资源缓存失败（不影响本次返回）: %v", err)
+	} else {
+		go pruneMediaCacheAsync(filepath.Dir(cachePath))
 	}
 	return &MessageResource{Data: data, ContentType: resourceContentType(typ, data)}, nil
 }
@@ -145,4 +154,110 @@ func writeMediaCache(path string, data []byte) error {
 		return err
 	}
 	return nil
+}
+
+// ConversationFiles 会话「文件」页签：从本地已同步的消息里识别飞书云文档链接与附件（不访问飞书）。
+// 附件地址改写为本会话的资源下载代理；会话不存在返回 ErrResourceNotFound。
+func (s *WorkbenchService) ConversationFiles(convID string) ([]feishu.ConvFile, error) {
+	if s.store.GetConversationByID(convID) == nil {
+		return nil, ErrResourceNotFound
+	}
+	msgs := s.store.GetMessagesByConversationID(convID)
+	src := make([]feishu.FileSourceMessage, 0, len(msgs))
+	for _, m := range msgs {
+		if m == nil {
+			continue
+		}
+		id := m.ID
+		if id == "" {
+			id = m.FeishuMsgID
+		}
+		src = append(src, feishu.FileSourceMessage{ID: id, SenderName: m.SenderName, SenderType: m.SenderType, Content: m.Content, CreatedAt: m.CreatedAt})
+	}
+	files := feishu.CollectConversationFiles(src)
+	for i := range files {
+		f := &files[i]
+		if f.Kind != feishu.ConvFileLink {
+			name := ""
+			if f.Kind == feishu.ConvFileFile {
+				name = f.Name
+			}
+			f.URL = resourceURL(convID, f.ResType, f.ResMsgID, f.ResKey, name)
+		}
+	}
+	if files == nil {
+		files = []feishu.ConvFile{}
+	}
+	return files, nil
+}
+
+// 资源缓存上限：总大小 1GB，按最近访问时间（文件修改时间，命中时刷新）淘汰最久未用的；超过 30 天未访问的直接删除
+const (
+	mediaCacheMaxBytes = int64(1) << 30
+	mediaCacheMaxAge   = 30 * 24 * time.Hour
+)
+
+var mediaPruneMu sync.Mutex
+
+func pruneMediaCacheAsync(dir string) {
+	if !mediaPruneMu.TryLock() {
+		return // 已有清理在跑
+	}
+	defer mediaPruneMu.Unlock()
+	if n, err := pruneMediaCache(dir, mediaCacheMaxBytes, mediaCacheMaxAge, time.Now()); err != nil {
+		log.Printf("⚠️ 清理消息资源缓存失败: %v", err)
+	} else if n > 0 {
+		log.Printf("🧹 消息资源缓存淘汰 %d 个文件", n)
+	}
+}
+
+// pruneMediaCache 清理缓存目录：先删超过 maxAge 未访问的，再按最近访问时间从旧到新删到总大小 ≤ maxBytes。
+// 只处理目录下的普通文件（不含写入中的 .tmp-*）；返回删除的文件数。
+func pruneMediaCache(dir string, maxBytes int64, maxAge time.Duration, now time.Time) (int, error) {
+	entries, err := os.ReadDir(dir)
+	if err != nil {
+		if os.IsNotExist(err) {
+			return 0, nil
+		}
+		return 0, err
+	}
+	type item struct {
+		path string
+		size int64
+		at   time.Time
+	}
+	var items []item
+	var total int64
+	removed := 0
+	for _, e := range entries {
+		if !e.Type().IsRegular() || strings.HasPrefix(e.Name(), ".tmp-") {
+			continue
+		}
+		info, err := e.Info()
+		if err != nil {
+			continue
+		}
+		p := filepath.Join(dir, e.Name())
+		if maxAge > 0 && now.Sub(info.ModTime()) > maxAge {
+			if os.Remove(p) == nil {
+				removed++
+			}
+			continue
+		}
+		items = append(items, item{p, info.Size(), info.ModTime()})
+		total += info.Size()
+	}
+	if maxBytes > 0 && total > maxBytes {
+		sort.Slice(items, func(a, b int) bool { return items[a].at.Before(items[b].at) })
+		for _, it := range items {
+			if total <= maxBytes {
+				break
+			}
+			if os.Remove(it.path) == nil {
+				total -= it.size
+				removed++
+			}
+		}
+	}
+	return removed, nil
 }

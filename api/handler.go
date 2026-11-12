@@ -169,6 +169,16 @@ func (h *Handler) RegisterRoutes(mux *http.ServeMux) {
 		{"/api/workspace/copy", h.handleWorkspaceCopy, false},
 		{"/api/conversations/", h.handleConversations, false},
 
+		// 可配置清单（定义：登录用户可读、管理员可改；数据读本地缓存；手工同步异步触发）
+		{"/api/lists", h.handleLists, false},
+		{"/api/lists/", h.handleListByID, false},
+		{"/api/lists-reorder", h.handleListsReorder, false},
+		{"/api/list-items", h.handleListItems, false},
+
+		// 通用 AI 能力配置（管理员）
+		{"/api/ai-config", h.handleAIConfig, false},
+		{"/api/ai-config/test", h.handleAIConfigTest, false},
+
 		// 飞书个人身份授权（绑定令牌需已登录；回调本身公开，用 state 区分登录与绑定）
 		{"/api/feishu/auth/status", h.handleAuthStatus, false},
 		{"/api/feishu/oauth/url", h.handleOAuthURL, false},
@@ -833,9 +843,13 @@ func (h *Handler) handleDispatchTask(w http.ResponseWriter, r *http.Request) {
 	// 控制会话主题在 20 个字以内（允许不关联开发项，类似呆呆鸟发起自由问答）
 	runes := []rune(strings.TrimSpace(req.ConversationTitle))
 	if len(runes) == 0 {
-		if strings.TrimSpace(req.TaskID) == "" || req.TaskID == "general" {
+		noItems := len(req.TaskIDs) == 0 && len(req.SourceItems) == 0 && strings.TrimSpace(req.SourceRecordID) == ""
+		switch {
+		case (strings.TrimSpace(req.TaskID) == "" || req.TaskID == "general") && noItems:
 			req.ConversationTitle = "通用协同会话"
-		} else {
+		case !noItems:
+			// 多条目：由服务按条目生成默认标题
+		default:
 			h.error(w, http.StatusBadRequest, "会话主题不能为空")
 			return
 		}
@@ -904,6 +918,12 @@ func (h *Handler) handleConversations(w http.ResponseWriter, r *http.Request) {
 	// 消息资源代理：/api/conversations/{id}/messages/{feishu_msg_id}/resources/{key}?type=image|file
 	if len(parts) == 5 && parts[1] == "messages" && parts[3] == "resources" {
 		h.handleMessageResource(w, r, convID, parts[2], parts[4])
+		return
+	}
+
+	// 文件页签：/api/conversations/{id}/files
+	if len(parts) == 2 && parts[1] == "files" {
+		h.handleConversationFiles(w, r, convID)
 		return
 	}
 
@@ -1063,15 +1083,64 @@ func (h *Handler) handleMessageResource(w http.ResponseWriter, r *http.Request, 
 	hdr.Set("Content-Length", strconv.Itoa(len(res.Data)))
 	hdr.Set("Cache-Control", "private, max-age=86400")
 	hdr.Set("X-Content-Type-Options", "nosniff")
+	name := sanitizeDownloadName(r.URL.Query().Get("name"), key)
+	// 统一带 sandbox；PDF 不内联预览（Chrome PDF 查看器与 sandbox 冲突），按附件下载
 	hdr.Set("Content-Security-Policy", "default-src 'none'; img-src 'self'; style-src 'unsafe-inline'; sandbox")
-	if typ == feishu.ResTypeFile || !strings.HasPrefix(res.ContentType, "image/") {
-		name := sanitizeDownloadName(r.URL.Query().Get("name"), key)
-		hdr.Set("Content-Disposition", mime.FormatMediaType("attachment", map[string]string{"filename": name}))
-	}
+	hdr.Set("Content-Disposition", contentDisposition(res.ContentType, name))
 	w.WriteHeader(http.StatusOK)
 	if r.Method == http.MethodGet {
 		_, _ = w.Write(res.Data)
 	}
+}
+
+// contentDisposition 图片内联（新标签页可直接预览），其余作为附件下载；文件名同时给 ASCII 兜底与 RFC 5987 UTF-8 编码
+func contentDisposition(contentType, name string) string {
+	disp := "attachment"
+	if strings.HasPrefix(contentType, "image/") {
+		disp = "inline"
+	}
+	fallback := strings.Map(func(r rune) rune {
+		if r < 0x20 || r >= 0x7f || r == '"' || r == '\\' || r == ';' {
+			return '_'
+		}
+		return r
+	}, name)
+	return disp + `; filename="` + fallback + `"; filename*=UTF-8''` + rfc5987Escape(name)
+}
+
+// rfc5987Escape 按 RFC 5987 attr-char 编码（字母数字与 !#$&+-.^_`|~ 原样，其余 %XX）
+func rfc5987Escape(s string) string {
+	const hex = "0123456789ABCDEF"
+	var b strings.Builder
+	for i := 0; i < len(s); i++ {
+		c := s[i]
+		if c >= 'a' && c <= 'z' || c >= 'A' && c <= 'Z' || c >= '0' && c <= '9' || strings.IndexByte("!#$&+-.^_`|~", c) >= 0 {
+			b.WriteByte(c)
+			continue
+		}
+		b.WriteByte('%')
+		b.WriteByte(hex[c>>4])
+		b.WriteByte(hex[c&15])
+	}
+	return b.String()
+}
+
+// handleConversationFiles GET /api/conversations/{id}/files：会话里出现过的飞书云文档链接与附件（按时间倒序，已去重）
+func (h *Handler) handleConversationFiles(w http.ResponseWriter, r *http.Request, convID string) {
+	if r.Method != http.MethodGet {
+		h.error(w, http.StatusMethodNotAllowed, "Method not allowed")
+		return
+	}
+	files, err := h.svc.ConversationFiles(convID)
+	if err != nil {
+		if errors.Is(err, service.ErrResourceNotFound) {
+			h.error(w, http.StatusNotFound, "会话不存在")
+			return
+		}
+		h.serviceError(w, http.StatusInternalServerError, "读取会话文件失败: ", err)
+		return
+	}
+	h.json(w, http.StatusOK, map[string]interface{}{"code": 0, "data": files})
 }
 
 // sanitizeDownloadName 下载文件名：去掉路径与控制字符，空时用资源 key

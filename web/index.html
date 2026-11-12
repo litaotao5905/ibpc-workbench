@@ -6,7 +6,7 @@
   <meta name="format-detection" content="telephone=no">
   <meta name="theme-color" content="#3370FF">
   <title>iBPC 开发工作台 - 百胜集团人才发展与蓝筹数字化系统</title>
-  <link rel="stylesheet" href="/style.css?v=20261102yum">
+  <link rel="stylesheet" href="/style.css?v=20261112multisrc">
   <link rel="stylesheet" href="/mobile.css?v=20261102yum">
   <link rel="icon" type="image/png" sizes="32x32" href="/favicon-yumchina.png?v=20261102yum">
   <link rel="icon" type="image/png" sizes="64x64" href="/icons/icon-64.png?v=20261102yum">
@@ -50,6 +50,7 @@
           </span>
           <span class="nav-label">开发清单</span>
         </button>
+        <div id="navLists" class="nav-lists"></div>
         <button class="nav-item" data-view="settings" data-tooltip="个人配置" aria-label="个人配置">
           <span class="nav-icon" aria-hidden="true">
             <svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round">
@@ -148,6 +149,7 @@
             <button type="button" class="btn-tree-all" id="treeToggleAllBtn" data-tree-all="collapse" hidden>全部收起</button>
 
             <div class="filter-meta">
+              <span class="sel-bar" id="devSelBar" hidden><button type="button" class="btn btn-primary btn-sm" id="devSelDispatch">发起会话（0）</button><button type="button" class="btn btn-secondary btn-sm" id="devSelClear">清空</button></span>
               <span class="count-pill" id="tableCountText">正在加载开发项...</span>
               <span class="meta-sep"></span>
               <span class="sync-time-badge" id="lastSyncTimeText">上次同步: -</span>
@@ -176,6 +178,55 @@
                   <tr class="skeleton-row"><td colspan="8"><span class="skeleton"></span></td></tr>
                   <tr class="skeleton-row"><td colspan="8"><span class="skeleton"></span></td></tr>
                 </tbody>
+              </table>
+            </div>
+          </div>
+        </div>
+      </section>
+
+      <!-- 视图: 可配置清单（菜单管理里配置的多维表格，只读展示） -->
+      <section id="viewList" class="view-page">
+        <header class="page-header">
+          <div class="header-title-group">
+            <h2 id="glTitle">清单</h2>
+            <span class="header-desc" id="glDesc">飞书多维表格只读清单，数据每 5 分钟后台同步</span>
+          </div>
+          <div class="header-right">
+            <span class="sync-time-badge gl-sync-meta" id="glSyncMeta">上次同步: -</span>
+            <button id="glBtnSync" class="btn btn-primary" title="立即从飞书多维表格同步这张清单">
+              <svg class="i" width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round">
+                <polyline points="23 4 23 10 17 10"></polyline>
+                <polyline points="1 20 1 14 7 14"></polyline>
+                <path d="M3.51 9a9 9 0 0 1 14.85-3.36L23 10M1 14l4.64 4.36A9 9 0 0 0 20.49 15"></path>
+              </svg>
+              <span>手工同步</span>
+            </button>
+          </div>
+        </header>
+        <div class="page-body">
+          <div class="gl-error" id="glError" hidden></div>
+          <div class="filter-bar">
+            <div class="search-box">
+              <svg class="search-icon-svg" width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round">
+                <circle cx="11" cy="11" r="7"></circle>
+                <line x1="21" y1="21" x2="16.65" y2="16.65"></line>
+              </svg>
+              <input type="text" id="glSearch" placeholder="搜索任意列" />
+            </div>
+            <div class="gl-colpick-wrap">
+              <button type="button" class="btn btn-secondary btn-sm" id="glBtnCols">显示列 ▾</button>
+              <div class="gl-colpick" id="glColPick" hidden></div>
+            </div>
+            <div class="filter-meta">
+              <span class="sel-bar" id="glSelBar" hidden><button type="button" class="btn btn-primary btn-sm" id="glSelDispatch">发起会话（0）</button><button type="button" class="btn btn-secondary btn-sm" id="glSelClear">清空</button></span>
+              <span class="count-pill" id="glCount">-</span>
+            </div>
+          </div>
+          <div class="table-container">
+            <div class="table-scroll-wrapper">
+              <table class="data-table gl-table" id="glTable">
+                <thead id="glHead"></thead>
+                <tbody id="glBody"></tbody>
               </table>
             </div>
           </div>
@@ -227,7 +278,7 @@
                     <span class="sync-dot"></span>
                     <span class="sync-text">实时同步</span>
                   </span>
-                  <button id="btnToggleDetailSidebar" class="btn-toggle-detail active" title="显示/隐藏右侧开发项详情面板">
+                  <button id="btnToggleDetailSidebar" class="btn-toggle-detail active" title="显示/隐藏右侧详情面板">
                     <svg class="i" width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round">
                       <rect x="3" y="3" width="18" height="18" rx="2"></rect>
                       <line x1="15" y1="3" x2="15" y2="21"></line>
@@ -257,6 +308,7 @@
                       </div>
                     </div>
                   </div>
+                  <span class="topic-src-tags" id="topicSrcTags" hidden></span>
                   <span class="chat-module-tag" id="chatTaskModule">我的蓝筹</span>
                 </div>
                 <div class="chat-meta-row">
@@ -303,7 +355,7 @@
           <aside class="conv-task-detail-sidebar" id="convTaskDetailSidebar">
             <div class="detail-panel-header">
               <div class="detail-header-left">
-                <span class="header-title">开发项详情</span>
+                <span class="header-title">详情</span>
                 <span class="status-badge-sm" id="detailTaskStatusBadge">未开始</span>
               </div>
               <button type="button" class="m-detail-close" id="mCloseDetail">关闭</button>
@@ -313,11 +365,13 @@
             </div>
 
             <div class="detail-tabs" id="detailTabs">
-              <button type="button" class="detail-tab active" data-dtab="detail">开发项详情</button>
+              <button type="button" class="detail-tab active" data-dtab="detail">详情</button>
               <button type="button" class="detail-tab" data-dtab="workspace">工作区</button>
+              <button type="button" class="detail-tab" data-dtab="files" id="detailTabFiles">文件 <span id="filesTabCount">(0)</span></button>
             </div>
             <div class="detail-panel-body" id="detailPanelBody"></div>
             <div class="detail-panel-body ws-panel" id="workspacePanel" hidden></div>
+            <div class="detail-panel-body files-panel" id="filesPanel" hidden></div>
           </aside>
         </div>
       </section>
@@ -365,6 +419,8 @@
             <button class="settings-tab-btn admin-only" data-tab="mapping">字段映射</button>
             <button class="settings-tab-btn admin-only" data-tab="columns">列显示</button>
             <button class="settings-tab-btn admin-only" data-tab="members">成员管理</button>
+            <button class="settings-tab-btn admin-only" data-tab="lists">菜单管理</button>
+            <button class="settings-tab-btn admin-only" data-tab="ai">AI 能力</button>
           </div>
           <p class="m-admin-desktop-note admin-only">字段映射和成员管理请在桌面浏览器中操作。手机上仍可保存自己的开发机、Git，以及完成飞书个人授权。</p>
 
@@ -634,6 +690,45 @@
               </form>
               <div id="memberTable" class="member-table-wrap"></div>
             </div>
+            <!-- Pane: 菜单管理（可配置清单） -->
+            <div class="pane admin-only" id="settingsPaneLists">
+              <p class="section-intro">在左侧「开发清单」下方增加只读清单菜单。粘贴多维表格数据表链接（<code>/base/…?table=tbl…</code> 或知识库 <code>/wiki/…?table=tbl…</code>），保存后立即同步一次，之后每 5 分钟后台同步。开发清单固定在第 1 位，不在此管理。</p>
+              <div class="gl-admin-bar"><button type="button" class="btn btn-primary btn-sm" id="glAdminAdd">＋ 新增清单</button></div>
+              <div id="glAdminTable" class="member-table-wrap"></div>
+              <form id="glAdminForm" class="gl-admin-form" hidden>
+                <h4 id="glFormTitle">新增清单</h4>
+                <div class="form-group"><label>名称</label><input type="text" id="glFName" maxlength="20" placeholder="菜单显示名称（≤20 字）" /></div>
+                <div class="form-group"><label>多维表格链接 <span class="label-sub" id="glFUrlHint"></span></label><input type="text" id="glFUrl" placeholder="https://xxx.feishu.cn/base/…?table=tbl…&view=vew…" /></div>
+                <div class="form-group"><label>标题字段 <span class="label-sub">发起会话时作为标题；空=第一个文本字段</span></label><select id="glFTitle" class="form-select"></select></div>
+                <label class="gl-check"><input type="checkbox" id="glFEditable" /> 允许编辑 <span class="label-sub">（本期仅保存配置，页面仍只读）</span></label>
+                <label class="gl-check"><input type="checkbox" id="glFDispatch" checked /> 允许发起会话</label>
+                <div class="gl-form-actions">
+                  <button type="button" class="btn btn-secondary btn-sm" id="glFCancel">取消</button>
+                  <button type="submit" class="btn btn-primary btn-sm" id="glFSave">保存并同步</button>
+                </div>
+              </form>
+            </div>
+            <!-- Pane: AI 能力（通用，管理员配置） -->
+            <div class="pane admin-only" id="settingsPaneAi">
+              <p class="section-intro">兼容 OpenAI 接口格式（/chat/completions），如 DeepSeek、豆包火山方舟、内网网关均可。API Key 只保存在服务端，页面不回显明文。</p>
+              <form id="aiCfgForm" class="ai-cfg-form" autocomplete="off">
+                <div class="form-group"><label for="aiBaseUrl">接口地址 <span class="label-sub">填到 /v1 等前缀为止，或完整的 …/chat/completions</span></label><input type="text" id="aiBaseUrl" placeholder="例 https://api.deepseek.com/v1" /></div>
+                <div class="form-group"><label for="aiApiKey">API Key</label>
+                  <div class="ai-key-row"><input type="password" id="aiApiKey" placeholder="sk-…" autocomplete="new-password" /><button type="button" class="btn btn-secondary btn-sm" id="aiKeyClear" hidden>清除</button></div>
+                </div>
+                <div class="form-group"><label for="aiModel">模型</label><input type="text" id="aiModel" placeholder="例 deepseek-chat" /></div>
+                <div class="ai-cfg-inline">
+                  <div class="form-group"><label for="aiTemp">温度 <span class="label-sub">0~2，默认 0.2</span></label><input type="number" id="aiTemp" min="0" max="2" step="0.1" placeholder="0.2" /></div>
+                  <div class="form-group"><label for="aiTimeout">超时秒数 <span class="label-sub">默认 60</span></label><input type="number" id="aiTimeout" min="1" max="600" step="1" placeholder="60" /></div>
+                </div>
+                <div class="gl-form-actions">
+                  <button type="button" class="btn btn-secondary btn-sm" id="aiTestBtn">测试连接</button>
+                  <button type="submit" class="btn btn-primary btn-sm" id="aiSaveBtn">保存</button>
+                </div>
+                <div id="aiTestResult" class="ai-test-result" hidden></div>
+                <p class="field-hint" id="aiCfgMeta"></p>
+              </form>
+            </div>
           </div>
         </div>
       </section>
@@ -663,11 +758,16 @@
         </div>
         <div class="modal-body">
           <div class="form-group">
-            <label for="dispTaskSelect">关联开发项</label>
-            <select id="dispTaskSelect" class="form-select">
-              <option value="">不关联开发项（通用协同 / 自由问答）</option>
+            <label for="dispPickSearch" id="dispTaskLabel">关联条目 <span class="label-sub">（可多选、可跨清单）</span></label>
+            <select id="dispTaskSelect" class="form-select" hidden>
+              <option value="">不关联（通用协同 / 自由问答）</option>
             </select>
-            <p class="field-hint" id="dispBindHint">从带编号的开发项进入时，新建后默认绑定到该项，之后可以去掉。</p>
+            <div class="disp-pick" id="dispPick">
+              <div class="topic-bind-tags disp-pick-tags" id="dispPickTags" aria-label="已选条目"></div>
+              <input type="search" class="topic-bind-search" id="dispPickSearch" placeholder="搜索标题或序号添加条目（不选则为通用协同 / 自由问答）" autocomplete="off">
+              <div class="topic-bind-list disp-pick-list" id="dispPickList" role="group" aria-label="可关联的条目" hidden></div>
+            </div>
+            <p class="field-hint" id="dispBindHint">不选则为通用协同 / 自由问答。新建后所有关联条目都能在各自清单里看到这个会话。</p>
             <input type="hidden" id="dispTaskCode" />
           </div>
           <div class="form-group">
@@ -710,7 +810,7 @@
     </div>
   </div>
 
-  <script src="/app.js?v=20261103place"></script>
+  <script src="/app.js?v=20261112multisrc"></script>
   <script src="/mobile.js?v=20261101bind"></script>
 </body>
 </html>

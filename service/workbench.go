@@ -130,6 +130,12 @@ type WorkbenchService struct {
 	// taskRowMu 串行化「开发任务」表同步（改绑定后的即时推送与全量同步）；taskTableLastErr 上次的错误（同一错误只记一次日志）
 	taskRowMu        sync.Mutex
 	taskTableLastErr string
+
+	// 可配置清单同步（见 lists.go）；listFetchFn / wikiResolveFn 非空时替代真实拉取（测试用）
+	listInitOnce  sync.Once
+	listSync      *listSyncState
+	listFetchFn   func(def model.ListDef, openID string) ([]model.ListField, []model.ListRecord, error)
+	wikiResolveFn func(node, openID string) (string, error)
 }
 
 func NewWorkbenchService(cfg *config.AppConfig, store *storage.Store) *WorkbenchService {
@@ -862,16 +868,44 @@ func (s *WorkbenchService) DispatchTask(actor Actor, req model.DispatchTaskReq) 
 	}
 	snap := s.cfg.Snapshot()
 
+	// 开发清单条目（多选）：TaskID 与 TaskIDs 合并去重，第一个为主开发项
 	var task *model.Task
-	reqTaskID := strings.TrimSpace(req.TaskID)
-	if reqTaskID != "" && reqTaskID != "general" && reqTaskID != "none" {
-		task = s.store.GetTaskByID(reqTaskID)
-		if task == nil {
-			return nil, nil, fmt.Errorf("开发任务不存在: %s", reqTaskID)
+	var boundIDs, boundCodes []string
+	for _, id := range append([]string{req.TaskID}, req.TaskIDs...) {
+		id = strings.TrimSpace(id)
+		if id == "" || id == "general" || id == "none" || slices.Contains(boundIDs, id) {
+			continue
 		}
+		t := s.store.GetTaskByID(id)
+		if t == nil {
+			return nil, nil, fmt.Errorf("开发任务不存在: %s", id)
+		}
+		if task == nil {
+			task = t
+		}
+		boundIDs = append(boundIDs, t.ID)
+		boundCodes = append(boundCodes, t.Code)
 	}
+	// 可配置清单条目（多选，兼容旧的单来源字段）
+	srcItems, err := s.resolveSourceItems(append([]model.SourceItem{{ListID: req.SourceListID, RecordID: req.SourceRecordID}}, req.SourceItems...))
+	if err != nil {
+		return nil, nil, err
+	}
+	totalItems := len(boundIDs) + len(srcItems)
 
 	title := strings.TrimSpace(req.ConversationTitle)
+	if title == "" && totalItems > 1 {
+		first := ""
+		if task != nil {
+			first = strings.TrimSpace(task.Title)
+		} else {
+			first = srcItems[0].Title
+		}
+		title = MultiItemTitle(first, totalItems)
+	}
+	if title == "" && task == nil && len(srcItems) == 1 && srcItems[0].Title != "" {
+		title = srcItems[0].Title
+	}
 	if title == "" {
 		if task != nil {
 			existingConvs := s.store.GetConversationsByTask(task.ID, task.Code)
@@ -908,7 +942,6 @@ func (s *WorkbenchService) DispatchTask(actor Actor, req model.DispatchTaskReq) 
 	}
 
 	var rootMsgID, threadID string
-	var err error
 
 	if !snap.Server.Mock && snap.Feishu.AppID != "" && snap.Feishu.GroupChatID != "" {
 		rootMsgID, threadID, err = s.imService.DispatchTaskTopic(task, title, req.InitialPrompt, secureDoc, actor.displayName(), s.repoNames(actor, req.RepoIDs)...)
@@ -944,17 +977,18 @@ func (s *WorkbenchService) DispatchTask(actor Actor, req model.DispatchTaskReq) 
 		BindingManual: true,
 		TaskRowDirty:  task != nil,
 		Title:         title,
+		SourceItems:   srcItems,
 		RootMessageID: rootMsgID,
-		ThreadID:      threadID,
-		ChatID:        snap.Feishu.GroupChatID,
-		CreatorID:     creatorID,
-		CreatorName:   creatorName,
-		CreatorAvatar: creatorAvatar,
-		Status:        "active",
-		MessageCount:  1,
-		LastMessageAt: now,
-		CreatedAt:     now,
-		UpdatedAt:     now,
+		ThreadID:       threadID,
+		ChatID:         snap.Feishu.GroupChatID,
+		CreatorID:      creatorID,
+		CreatorName:    creatorName,
+		CreatorAvatar:  creatorAvatar,
+		Status:         "active",
+		MessageCount:   1,
+		LastMessageAt:  now,
+		CreatedAt:      now,
+		UpdatedAt:      now,
 	}
 
 	if secureDoc != nil {
@@ -962,7 +996,8 @@ func (s *WorkbenchService) DispatchTask(actor Actor, req model.DispatchTaskReq) 
 		conv.DocURL = secureDoc.DocURL
 	}
 
-	conv.NormalizeBinding()
+	conv.SetBinding(boundIDs, boundCodes)
+	conv.NormalizeSources()
 	// AddConversation 落盘失败时会自行回滚内存插入
 	if err := s.store.AddConversation(conv); err != nil {
 		return nil, nil, fmt.Errorf("保存新会话失败: %w", err)

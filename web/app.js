@@ -49,6 +49,10 @@ const state = {
   convListSig: '', // 上次渲染会话列表的签名
   sessionUser: null, // 工作台登录身份 { open_id, name, role, avatar_url }
   topicBindBusy: false,
+  devSel: new Set(), // 开发清单勾选的开发项 ID（发起多条目会话）
+  devVisibleIds: [],
+  dispItems: [], // 新建会话弹窗已选条目
+  listItems: [], // 各可配置清单本地缓存条目（跨清单候选）
   topicBindPending: [], // 绑定弹窗里暂存的已选开发项 ID（点「保存」才提交）
   taskListReady: false,
   openBindSig: '',
@@ -829,6 +833,8 @@ const TASK_CACHE_KEY = 'ibpc.devlist.v1';
 // sessionStorage 只给同标签页的刷新用，好在拿到登录身份之前先把视图摆对。
 const UI_STATE_KEY = 'ibpc.uistate.v1';
 const UI_VIEWS = new Set(['tasks', 'conversations', 'settings']);
+// 可配置清单视图名为 list:<清单 ID>
+function isUIView(v) { return UI_VIEWS.has(v) || (typeof v === 'string' && /^list:[\w-]{1,80}$/.test(v)); }
 const UI_CONV_FILTERS = new Set(['all', 'current', 'general']);
 const UI_SCOPES = new Set(['mine', 'all']);
 const TASK_RESYNC_MAX = 30;
@@ -863,7 +869,7 @@ function cleanUIId(value) {
 // 丢掉别的用户、坏掉的字段。筛选只接受界面上真有的选项。
 function normalizeUIState(data, openId) {
   if (!data || typeof data !== 'object' || !openId || data.openId !== openId) return null;
-  const view = UI_VIEWS.has(data.view) ? data.view : 'tasks';
+  const view = isUIView(data.view) ? data.view : 'tasks';
   const convFilter = UI_CONV_FILTERS.has(data.convFilter) ? data.convFilter : 'all';
   const filterScope = UI_SCOPES.has(data.filterScope) ? data.filterScope : 'mine';
   let filterStatus = 'all';
@@ -903,7 +909,7 @@ function persistUIState() {
   if (!openId) return;
   const payload = {
     openId,
-    view: UI_VIEWS.has(state.currentView) ? state.currentView : 'tasks',
+    view: isUIView(state.currentView) ? state.currentView : 'tasks',
     selectedTaskId: cleanUIId(state.selectedTaskId || ''),
     selectedConvId: cleanUIId(state.selectedConvId || ''),
     convFilter: UI_CONV_FILTERS.has(state.convFilter) ? state.convFilter : 'all',
@@ -1011,6 +1017,8 @@ async function init() {
   installImageFallback();
   installDelegatedHandlers();
   installWorkspaceHandlers();
+  installFilesHandlers();
+  restoreDetailTab();
   installWorkspaceDrag();
   bindEvents();
   if (el.messageStream) new MutationObserver(() => { if (el.messageStream.querySelector('a.flink-pending')) scheduleLinkTitles(); }).observe(el.messageStream, { childList: true, subtree: true });
@@ -1032,6 +1040,7 @@ async function init() {
     loadListColumns(),
     loadCellSync(),
     loadStatusOptions(),
+    loadLists(),
   ]);
   await tasksPromise;
   void extras.then(() => {
@@ -1077,6 +1086,15 @@ function bindEvents() {
       switchView(item.dataset.view);
     });
   });
+  // 可配置清单菜单是动态渲染的，用事件委托
+  document.getElementById('navLists')?.addEventListener('click', (e) => {
+    const item = e.target.closest('.nav-item[data-view]');
+    if (item) switchView(item.dataset.view);
+  });
+  bindGenericLists();
+  bindDispPicker();
+  bindDevSelection();
+  loadListItems();
 
   // 侧边栏开发机卡片快捷前往个人配置
   el.sidebarDevCard.addEventListener('click', () => {
@@ -1215,6 +1233,8 @@ function bindEvents() {
       const targetPane = document.getElementById('settingsPane' + tab.dataset.tab.charAt(0).toUpperCase() + tab.dataset.tab.slice(1));
       if (targetPane) targetPane.classList.add('active');
       if (tab.dataset.tab === 'members') loadMembers();
+      if (tab.dataset.tab === 'lists') glRenderAdmin();
+      if (tab.dataset.tab === 'ai') aiCfgLoad();
       if (tab.dataset.tab === 'columns') { state.colDraft = []; renderColumnsEditor(); }
     });
   });
@@ -1248,11 +1268,14 @@ function bindEvents() {
 
 // 视图切换控制器。chromeOnly 只改高亮和页面，不拉数据（刷新恢复时用，避免和 init 抢一次会话列表）。
 function switchView(viewName, opts = {}) {
-  if (!UI_VIEWS.has(viewName)) return;
+  if (!isUIView(viewName)) return;
   state.currentView = viewName;
-  el.navItems.forEach(item => {
+  document.querySelectorAll('.sidebar-menu .nav-item').forEach(item => {
     item.classList.toggle('active', item.dataset.view === viewName);
   });
+  const isList = viewName.startsWith('list:');
+  document.getElementById('viewList')?.classList.toggle('active', isList);
+  if (isList && !opts.chromeOnly) glOpen(viewName.slice(5));
 
   el.viewTasks.classList.toggle('active', viewName === 'tasks');
   el.viewConversations.classList.toggle('active', viewName === 'conversations');
@@ -1357,7 +1380,7 @@ function writeTaskCache() {
 function showTaskSyncingPlaceholder() {
   el.tableCountText.textContent = '正在从飞书同步开发清单…';
   if (el.lastSyncTimeText) el.lastSyncTimeText.textContent = '正在后台同步飞书…';
-  el.tasksTableBody.innerHTML = `<tr class="table-empty-row"><td colspan="${cols.length + 2}"><div class="empty-state">${SPINNER}<div class="empty-title">正在同步飞书多维表格</div><div class="empty-desc">本地还没有开发清单缓存，同步完成后会自动显示</div></div></td></tr>`;
+  el.tasksTableBody.innerHTML = `<tr class="table-empty-row"><td colspan="${cols.length + 3}"><div class="empty-state">${SPINNER}<div class="empty-title">正在同步飞书多维表格</div><div class="empty-desc">本地还没有开发清单缓存，同步完成后会自动显示</div></div></td></tr>`;
 }
 
 // 后台同步还没结束时，隔一会儿再读一次本地缓存（接口本身不再等飞书）。
@@ -2253,8 +2276,12 @@ function renderTasksTable() {
       if (th) cycleListSort(th.dataset.sortCol);
     });
   }
+  const selectable = tree.rows.filter(r => !r.context).map(r => r.task.id);
+  state.devVisibleIds = selectable;
+  const devAllOn = selectable.length > 0 && selectable.every(id => state.devSel.has(id));
   el.tasksTableHead.innerHTML = `
     <tr>
+      <th class="th-sel"><input type="checkbox" id="devSelAll" title="全选当前筛选结果"${devAllOn ? ' checked' : ''}></th>
       ${(() => { const a = sortThAttrs('__seq'); return `<th class="th-code ${a.cls}" data-sort-col="__seq" title="${escapeHTML(a.title)}">${fieldMappingCfg().code ? '编号' : '#'}${a.arrow}</th>`; })()}
       ${cols.map(f => { const a = sortThAttrs(f.field_name); return `<th class="${thClassForColumn(f)} ${a.cls}" data-sort-col="${escapeHTML(f.field_name)}" title="${escapeHTML(f.field_name + ' · ' + a.title)}">${escapeHTML(f.field_name)}${a.arrow}</th>`; }).join('')}
       ${hasSyncColumn() ? '<th class="th-sync" title="可编辑列修改后同步回写多维表格的状态">同步</th>' : ''}
@@ -2277,6 +2304,7 @@ function renderTasksTable() {
     const code = taskNo(task) || '-';
     return `
       <tr class="task-row${row.context ? ' is-context' : ''}" data-task-id="${escapeHTML(task.id)}" data-group-key="${escapeHTML(row.parentKey)}">
+        <td class="td-sel"><input type="checkbox" data-dev-sel="${escapeHTML(task.id)}"${state.devSel.has(task.id) ? ' checked' : ''} aria-label="选择 ${escapeHTML(code)}"></td>
         <td class="td-code" data-label="编号">
           <div class="tree-cell" style="padding-left:${row.depth * 20}px">
             ${row.hasKids
@@ -2305,6 +2333,49 @@ function renderTasksTable() {
   const rowsHTML = tree.rows.map(renderRow).join('');
 
   el.tasksTableBody.innerHTML = rowsHTML;
+  syncDevSelBar();
+}
+
+function syncDevSelBar() {
+  const bar = document.getElementById('devSelBar');
+  if (!bar) return;
+  // 选中项可能已不存在（同步后被删）
+  state.devSel.forEach(id => { if (!(state.tasks || []).some(t => t.id === id)) state.devSel.delete(id); });
+  bar.hidden = state.devSel.size === 0;
+  const b = document.getElementById('devSelDispatch');
+  if (b) b.textContent = `发起会话（${state.devSel.size}）`;
+}
+
+function clearDevSel() {
+  state.devSel.clear();
+  document.querySelectorAll('[data-dev-sel], #devSelAll').forEach(cb => { cb.checked = false; });
+  syncDevSelBar();
+}
+
+function bindDevSelection() {
+  el.tasksTableBody?.addEventListener('change', (e) => {
+    const cb = e.target.closest('[data-dev-sel]');
+    if (!cb) return;
+    if (cb.checked) state.devSel.add(cb.dataset.devSel); else state.devSel.delete(cb.dataset.devSel);
+    const all = document.getElementById('devSelAll');
+    if (all) all.checked = (state.devVisibleIds || []).length > 0 && state.devVisibleIds.every(id => state.devSel.has(id));
+    syncDevSelBar();
+  });
+  el.tasksTableBody?.addEventListener('click', (e) => { if (e.target.closest('.td-sel')) e.stopPropagation(); });
+  el.tasksTableHead?.addEventListener('change', (e) => {
+    if (e.target.id !== 'devSelAll') return;
+    (state.devVisibleIds || []).forEach(id => { if (e.target.checked) state.devSel.add(id); else state.devSel.delete(id); });
+    renderTasksTable();
+  });
+  document.getElementById('devSelDispatch')?.addEventListener('click', () => {
+    // 按开发清单当前显示顺序带入
+    const order = new Map((state.tasks || []).map((t, i) => [t.id, i]));
+    (state.lastTree?.rows || []).forEach((r, i) => order.set(r.task.id, -100000 + i));
+    const tasks = [...state.devSel].map(id => (state.tasks || []).find(t => t.id === id)).filter(Boolean)
+      .sort((a, b) => order.get(a.id) - order.get(b.id));
+    if (tasks.length) openDispatchModal({ items: tasks.map(devItemOf) });
+  });
+  document.getElementById('devSelClear')?.addEventListener('click', clearDevSel);
 }
 
 function getNormalizedValue(t, col) {
@@ -2720,6 +2791,7 @@ function renderTopicBinding() {
   if (!bar) return;
   const conv = currentConv();
   if (!conv) {
+    renderTopicSources(null);
     bar.hidden = true;
     state.openBindSig = '';
     state.topicBindConvId = '';
@@ -2745,7 +2817,17 @@ function renderTopicBinding() {
     el.topicBindChip.dataset.bindCount = String(codes.length);
   }
   state.openBindSig = convBindSig(conv);
+  renderTopicSources(conv);
   if (el.topicBindMenu && !el.topicBindMenu.hidden) renderTopicBindPicker();
+}
+
+// 话题标题旁：可配置清单来源条目（只读）
+function renderTopicSources(conv) {
+  const box = document.getElementById('topicSrcTags');
+  if (!box) return;
+  const items = convSourceItems(conv);
+  box.hidden = !items.length;
+  box.innerHTML = items.map(it => `<span class="thread-bind-pill thread-src-pill" title="关联条目">${escapeHTML(srcItemText(it))}</span>`).join('');
 }
 
 // 绑定弹窗：已选小标签 + 搜索 + 复选框列表（选择先暂存，点「保存」才提交）
@@ -3024,7 +3106,7 @@ function focusTaskCandidates() {
 function focusTaskOptionsHTML() {
   const { tasks, bound } = focusTaskCandidates();
   return `
-    ${bound ? '' : '<option value="">通用协同 · 不关联开发项（自由问答）</option>'}
+    ${bound ? '' : '<option value="">通用协同 · 不关联条目（自由问答）</option>'}
     ${tasks.map(t => `<option value="${escapeHTML(t.id)}">[${escapeHTML(taskNo(t))}] ${escapeHTML(t.title)}</option>`).join('')}
   `;
 }
@@ -3054,7 +3136,7 @@ function populateConvTaskDropdown() {
   syncFocusTaskSelect();
   if (el.dispTaskSelect) {
     el.dispTaskSelect.innerHTML = `
-      <option value="">不关联开发项（通用协同 / 自由问答）</option>
+      <option value="">不关联（通用协同 / 自由问答）</option>
       ${state.tasks.map(t => `<option value="${escapeHTML(t.id)}">[${escapeHTML(taskNo(t))}] ${escapeHTML(t.title)}</option>`).join('')}
     `;
     el.dispTaskSelect.value = state.selectedTaskId || '';
@@ -3279,6 +3361,10 @@ function renderConversationsList(force = false) {
       ? `<div class="thread-row-bottom"><span class="thread-group-pill">${escapeHTML(c.group_name)}</span></div>`
       : '';
 
+    const srcItems = convSourceItems(c);
+    const srcAll = srcItems.map(srcItemText).join('\n');
+    const srcPill = srcItems.slice(0, 2).map(it => `<span class="thread-bind-pill thread-src-pill" title="关联条目：\n${escapeHTML(srcAll)}">${escapeHTML(srcItemText(it))}</span>`).join('')
+      + (srcItems.length > 2 ? `<span class="thread-bind-pill thread-src-pill" title="${escapeHTML(srcAll)}">+${srcItems.length - 2}</span>` : '');
     return `
       <div class="thread-item ${isActive}${hasNew ? ' has-new' : ''}${pinned ? ' is-pinned' : ''}" data-id="${escapeHTML(c.id)}" data-conv-id="${escapeHTML(c.id)}">
         <div class="thread-avatar-box">
@@ -3295,7 +3381,7 @@ function renderConversationsList(force = false) {
           <div class="thread-row-mid">
             ${newReplyBadgeHTML}
             <span class="thread-sender-name">${escapeHTML(ownerName)}</span>
-            ${bindPill}
+            ${bindPill}${srcPill}
             <span class="thread-reply-pill">${msgCount} 条消息</span>
             ${attachPillHTML}
             <span class="thread-time">${timeStr}</span>
@@ -3691,6 +3777,11 @@ async function loadConversationMessages(convId, isPolling = false) {
   if (!isPolling && json.syncing) {
     scheduleIncrementalRefresh(convId);
   }
+  // 文件页签：切换会话或消息有变化时刷新（计数在页签上，未切到文件页签也更新）
+  if (!isPolling || sig !== CF.lastMsgSig || CF.convId !== convId) {
+    CF.lastMsgSig = sig;
+    loadConvFiles(convId);
+  }
 
   updateUnreadBadges();
 }
@@ -3854,7 +3945,7 @@ function messageRowHTML(m, idx) {
   const timeStr = escapeHTML(formatTime(m.created_at));
   if (m.sender_type === 'system') {
     return `
-      <div class="msg-row msg-system">
+      <div class="msg-row msg-system" data-mkey="${escapeHTML(messageKey(m))}">
         <div class="msg-bubble">
           ${formatMessageContent(m.content, 'system')}
         </div>
@@ -3866,7 +3957,7 @@ function messageRowHTML(m, idx) {
     const senderName = m.sender_name || '我';
     const avatarUrl = m.sender_avatar || getUserAvatar(senderName) || (senderName === myName ? (state.userAuth?.avatar_url || '') : '');
     return `
-      <div class="msg-row msg-user">
+      <div class="msg-row msg-user" data-mkey="${escapeHTML(messageKey(m))}">
         ${avatarImgHTML(avatarUrl, senderName, 'msg-avatar-img', 'msg-avatar avatar-user', 'div')}
         <div class="msg-body">
           <div class="msg-meta">
@@ -3900,7 +3991,7 @@ function messageRowHTML(m, idx) {
   const cardKind = botCardKind(m.content);
   const bodyHTML = cardKind ? botCardHTML(formatMessageContent(m.content, 'bot'), cardKind) : formatMessageContent(m.content, 'bot');
   return `
-    <div class="msg-row msg-bot">
+    <div class="msg-row msg-bot" data-mkey="${escapeHTML(messageKey(m))}">
       ${avatarImgHTML(botAvatar, botName, 'msg-avatar-img', 'msg-avatar avatar-bot', 'div', '呆')}
       <div class="msg-body">
         <div class="msg-meta">
@@ -4154,14 +4245,179 @@ function wsScopes() {
   return out;
 }
 
+const DETAIL_TAB_KEY = 'ibpc_detail_tab';
 function applyDetailTab(tab) {
-  if (tab) WS.tab = tab;
+  if (tab && ['detail', 'workspace', 'files'].includes(tab)) {
+    WS.tab = tab;
+    try { localStorage.setItem(DETAIL_TAB_KEY, tab); } catch (e) { /* 忽略 */ }
+  }
   const ws = WS.tab === 'workspace';
+  const files = WS.tab === 'files';
   document.querySelectorAll('#detailTabs .detail-tab').forEach(b => b.classList.toggle('active', b.dataset.dtab === WS.tab));
-  if (el.detailPanelBody) el.detailPanelBody.hidden = ws;
+  if (el.detailPanelBody) el.detailPanelBody.hidden = ws || files;
   const panel = document.getElementById('workspacePanel');
   if (panel) panel.hidden = !ws;
+  const fp = document.getElementById('filesPanel');
+  if (fp) fp.hidden = !files;
   if (ws) renderWorkspace();
+  if (files) renderConvFiles();
+}
+function restoreDetailTab() {
+  let t = '';
+  try { t = localStorage.getItem(DETAIL_TAB_KEY) || ''; } catch (e) { t = ''; }
+  if (['detail', 'workspace', 'files'].includes(t)) WS.tab = t;
+  applyDetailTab();
+}
+
+// ================= 文件页签：本会话消息里出现过的飞书云文档链接与附件（数据来自工作台已同步的消息） =================
+const CF = { convId: '', items: [], sig: '', loading: false, hideImages: false };
+const CF_HIDE_IMG_KEY = 'ibpc_files_hide_images';
+try { CF.hideImages = localStorage.getItem(CF_HIDE_IMG_KEY) === '1'; } catch (e) { CF.hideImages = false; }
+
+const CF_ICONS = {
+  docx: ['📄', '文档'], doc: ['📄', '文档'], sheet: ['📊', '电子表格'], bitable: ['🗂', '多维表格'], wiki: ['📚', '知识库'],
+  slides: ['📽', '幻灯片'], mindnote: ['🧠', '思维笔记'], folder: ['📁', '文件夹'], file: ['📎', '文件'],
+  image: ['🖼', '图片'], pdf: ['📕', 'PDF'], excel: ['📊', 'Excel'], word: ['📝', 'Word'], ppt: ['📽', 'PPT'],
+  zip: ['🗜', '压缩包'], text: ['📃', '文本'], video: ['🎬', '视频'], audio: ['🎵', '音频'],
+};
+function cfIcon(f) {
+  if (f.kind === 'link' && f.type === 'file') return ['☁️', '云盘文件'];
+  return CF_ICONS[f.type] || CF_ICONS.file;
+}
+// 链接取不到标题时显示路径缩写：/docx/PKPg…n7d
+function cfShortPath(u) {
+  try {
+    const x = new URL(u);
+    const seg = x.pathname.split('/').filter(Boolean);
+    const tok = seg[seg.length - 1] || '';
+    const short = tok.length > 10 ? tok.slice(0, 4) + '…' + tok.slice(-4) : tok;
+    return '/' + seg.slice(0, -1).concat(short).join('/');
+  } catch (e) { return u; }
+}
+function cfName(f) {
+  if (f.kind === 'link') {
+    const t = (state.linkTitles || {})[f.url];
+    return t || f.name || cfShortPath(f.url);
+  }
+  return f.name || (f.kind === 'image' ? '图片' : '文件');
+}
+function cfVisible() {
+  return CF.items.filter(f => !(CF.hideImages && (f.kind === 'image' || f.type === 'image')));
+}
+function updateFilesTabCount() {
+  const c = document.getElementById('filesTabCount');
+  if (c) c.textContent = `(${cfVisible().length})`;
+}
+
+async function loadConvFiles(convId) {
+  if (!convId) { CF.convId = ''; CF.items = []; CF.sig = ''; updateFilesTabCount(); if (WS.tab === 'files') renderConvFiles(); return; }
+  if (CF.convId !== convId) { CF.convId = convId; CF.items = []; CF.sig = ''; CF.loading = true; updateFilesTabCount(); if (WS.tab === 'files') renderConvFiles(); }
+  let json;
+  try {
+    ({ json } = await apiFetch(`/api/conversations/${encodeURIComponent(convId)}/files`));
+  } catch (e) {
+    json = null;
+  }
+  if (state.selectedConvId !== convId || CF.convId !== convId) return;
+  CF.loading = false;
+  if (!json || json.code !== 0 || !Array.isArray(json.data)) { if (WS.tab === 'files') renderConvFiles(); return; }
+  const sig = JSON.stringify(json.data.map(f => [f.kind, f.url, f.message_id, f.created_at, f.name]));
+  if (sig === CF.sig) return;
+  CF.sig = sig;
+  CF.items = json.data;
+  updateFilesTabCount();
+  if (WS.tab === 'files') renderConvFiles();
+  resolveFileLinkTitles();
+}
+
+async function resolveFileLinkTitles() {
+  if (!state.linkTitles) state.linkTitles = {};
+  if (!state.linkTitleMiss) state.linkTitleMiss = {};
+  const urls = CF.items.filter(f => f.kind === 'link' && !state.linkTitles[f.url] && !state.linkTitleMiss[f.url]).map(f => f.url).slice(0, 50);
+  if (!urls.length) return;
+  try {
+    const { json } = await apiFetch('/api/link-titles', { method: 'POST', body: JSON.stringify({ urls }) });
+    const got = (json.code === 0 && json.data) || {};
+    urls.forEach(u => { if (got[u]) state.linkTitles[u] = got[u]; else state.linkTitleMiss[u] = true; });
+  } catch (e) {
+    urls.forEach(u => { state.linkTitleMiss[u] = true; });
+  }
+  if (WS.tab === 'files') renderConvFiles();
+}
+
+function renderConvFiles() {
+  const panel = document.getElementById('filesPanel');
+  if (!panel) return;
+  updateFilesTabCount();
+  const head = `
+    <div class="cf-toolbar">
+      <label class="cf-hide-img"><input type="checkbox" data-cf-hide-img ${CF.hideImages ? 'checked' : ''}/> 隐藏图片</label>
+      <span class="cf-hint">来自本会话已同步的消息</span>
+    </div>`;
+  if (!state.selectedConvId) { panel.innerHTML = head + '<div class="cf-empty">请选择一个会话</div>'; return; }
+  if (CF.loading && !CF.items.length) { panel.innerHTML = head + '<div class="cf-empty">加载中…</div>'; return; }
+  const list = cfVisible();
+  if (!list.length) {
+    panel.innerHTML = head + `<div class="cf-empty">${CF.items.length ? '只有图片，已隐藏' : '本会话还没有飞书文档链接或附件'}</div>`;
+    return;
+  }
+  panel.innerHTML = head + '<ul class="cf-list">' + list.map(f => {
+    const [ico, label] = cfIcon(f);
+    const name = cfName(f);
+    const safe = isSafeUrl(f.url);
+    const href = safe ? escapeHTML(f.url) : '#';
+    // 链接：新标签页打开飞书；图片 / PDF：新标签页内联预览；其他附件：浏览器下载
+    const preview = f.kind === 'link' || f.kind === 'image' || f.type === 'image';
+    const attrs = preview ? 'target="_blank" rel="noopener noreferrer"' : 'rel="noopener noreferrer" download';
+    const who = f.sender_name || (f.sender_type === 'bot' ? '呆呆鸟' : (f.sender_type === 'user' ? getMyName() || '我' : ''));
+    const times = f.occurrences > 1 ? ` · 出现 ${f.occurrences} 次` : '';
+    return `
+      <li class="cf-item" data-cf-kind="${escapeHTML(f.kind)}">
+        <span class="cf-ico" title="${escapeHTML(label)}">${ico}</span>
+        <div class="cf-main">
+          <a class="cf-name" href="${href}" ${attrs} title="${escapeHTML(name)}">${escapeHTML(name)}</a>
+          <div class="cf-meta">${escapeHTML(label)} · ${escapeHTML(who)} · ${escapeHTML(formatTime(f.created_at))}${times}</div>
+        </div>
+        <button type="button" class="cf-locate" data-cf-locate="${escapeHTML(f.message_id || '')}" title="定位到原消息">定位</button>
+      </li>`;
+  }).join('') + '</ul>';
+}
+
+// 滚动到并高亮某条消息；尚未画出的更早消息先把渲染窗口扩到它
+function locateMessage(key) {
+  if (!key) return;
+  const idx = state.messages.findIndex(m => messageKey(m) === key || (m && m.feishu_msg_id === key));
+  if (idx < 0) { showToast('原消息不在当前已加载的消息里', 'error'); return; }
+  const shell = ensureMessageShell();
+  if (!shell) return;
+  if (state.renderedConvId !== state.selectedConvId || idx < state.renderedStart) {
+    paintWindow(shell, state.messages.length - idx, false);
+  }
+  const k = messageKey(state.messages[idx]);
+  const row = Array.from(shell.list.querySelectorAll('[data-mkey]')).find(r => r.dataset.mkey === k);
+  if (!row) return;
+  if (window.ibpcMobile && document.body.classList.contains('m-conv-detail')) { try { document.getElementById('mCloseDetail').click(); } catch (e) { /* 忽略 */ } }
+  row.scrollIntoView({ block: 'center', behavior: 'smooth' });
+  row.classList.remove('msg-flash');
+  void row.offsetWidth;
+  row.classList.add('msg-flash');
+  setTimeout(() => row.classList.remove('msg-flash'), 2400);
+}
+
+function installFilesHandlers() {
+  document.addEventListener('click', (e) => {
+    const loc = e.target.closest('[data-cf-locate]');
+    if (loc) { locateMessage(loc.dataset.cfLocate); return; }
+    const a = e.target.closest('#filesPanel a.cf-name');
+    if (a && a.getAttribute('href') === '#') e.preventDefault();
+  });
+  document.addEventListener('change', (e) => {
+    const cb = e.target.closest('[data-cf-hide-img]');
+    if (!cb) return;
+    CF.hideImages = cb.checked;
+    try { localStorage.setItem(CF_HIDE_IMG_KEY, CF.hideImages ? '1' : '0'); } catch (err) { /* 忽略 */ }
+    renderConvFiles();
+  });
 }
 
 async function wsLoadLinks(scope) {
@@ -4817,27 +5073,189 @@ function extractDocURLFromValue(v) {
   return { url: '', name: '' };
 }
 
-// 打开“发起群话题/新建会话”弹窗 (允许自由选择不绑定开发项)
-function openDispatchModal() {
-  populateConvTaskDropdown();
-
-  // 默认选中当前选中的开发项；若当前为通用协同模式，则默认不关联开发项
-  const defaultTaskId = state.selectedTaskId || '';
-  if (el.dispTaskSelect) {
-    el.dispTaskSelect.value = defaultTaskId;
+// ---------- 会话 ↔ 条目（多对多） ----------
+// 条目 = { list_id, record_id, title }；开发清单条目 list_id 固定为 'dev'，record_id 为开发项 ID（提交时走 task_ids）
+const DEV_LIST_ID = 'dev';
+function dispItemKey(it) { return `${it.list_id}|${it.record_id}`; }
+function listNameOf(id) {
+  if (id === DEV_LIST_ID) return '开发清单';
+  const l = (state.lists || []).find(x => x.id === id);
+  return l ? l.name : '已删除的清单';
+}
+function devItemOf(task) { return { list_id: DEV_LIST_ID, record_id: task.id, title: task.title || taskNo(task) }; }
+function dispItemLabel(it) {
+  if (it.list_id === DEV_LIST_ID) {
+    const t = (state.tasks || []).find(x => x.id === it.record_id);
+    return `开发清单 · ${t ? `[${taskNo(t)}] ${t.title || ''}`.trim() : (it.title || it.record_id)}`;
   }
+  return `${listNameOf(it.list_id)} · ${it.title || '（无标题）'}`;
+}
+// 会话关联的可配置清单条目（兼容旧的单来源字段）
+function convSourceItems(c) {
+  if (!c) return [];
+  const items = Array.isArray(c.source_items) ? c.source_items.slice() : [];
+  if (c.source_list_id && c.source_record_id && !items.some(it => it.list_id === c.source_list_id && it.record_id === c.source_record_id)) {
+    items.unshift({ list_id: c.source_list_id, record_id: c.source_record_id, title: '' });
+  }
+  return items;
+}
+function srcItemText(it) {
+  let t = it.title;
+  if (!t) t = (state.listItems || []).find(x => x.list_id === it.list_id && x.record_id === it.record_id)?.title; // 老会话没有标题快照
+  return `${listNameOf(it.list_id)} · ${t || '（无标题）'}`;
+}
 
-  updateModalPromptForTask(defaultTaskId);
+async function loadListItems() {
+  try {
+    const { json } = await apiFetch('/api/list-items');
+    if (json.code === 0) state.listItems = json.data?.items || [];
+  } catch (e) { /* 保留旧候选 */ }
+}
 
+function truncRunes(str, n) { return Array.from(String(str || '')).slice(0, n).join(''); }
+function multiItemTitle(first, n) {
+  const suffix = `等${n}项`;
+  return truncRunes(String(first || '').trim(), 20 - Array.from(suffix).length) + suffix;
+}
+
+// 打开“新建会话”弹窗。opts.items 预选条目（可跨清单）；不传时默认带入当前聚焦的开发项
+function openDispatchModal(opts = {}) {
+  populateConvTaskDropdown();
+  let items = Array.isArray(opts.items) ? opts.items : null;
+  if (!items && opts.source) items = [{ list_id: opts.source.list_id, record_id: opts.source.record_id, title: opts.title || '', prompt: opts.prompt }];
+  if (!items) {
+    const t = state.selectedTaskId ? (state.tasks || []).find(x => x.id === state.selectedTaskId) : null;
+    items = t ? [devItemOf(t)] : [];
+  }
+  state.dispItems = items.filter(Boolean).map(it => ({ ...it }));
+  state.dispTitleTouched = false;
+  state.dispPromptTouched = false;
+  const search = document.getElementById('dispPickSearch');
+  if (search) search.value = '';
+  const list = document.getElementById('dispPickList');
+  if (list) list.hidden = true;
+  applyDispatchDefaults();
+  renderDispPicker();
+  loadListItems().then(() => { if (list && !list.hidden) renderDispPicker(); });
   renderDispatchRepos();
   renderDevDocStatus();
   loadDevDoc();
   el.dispatchModal.style.display = 'flex';
-  // 打开时聚焦主题输入框
-  setTimeout(() => {
-    el.dispConvTitle.focus();
-    el.dispConvTitle.select();
-  }, 0);
+  setTimeout(() => { el.dispConvTitle.focus(); el.dispConvTitle.select(); }, 0);
+}
+
+// 兼容旧调用：来源模式已改为预选标签
+function setDispatchSourceMode() {}
+
+// 按已选条目生成默认标题与首条指令（用户手改过的字段不覆盖）
+function applyDispatchDefaults() {
+  const items = state.dispItems || [];
+  const keepTitle = state.dispTitleTouched ? el.dispConvTitle.value : null;
+  const keepPrompt = state.dispPromptTouched ? el.dispPrompt.value : null;
+  if (!items.length) {
+    updateModalPromptForTask('');
+    if (el.dispBindHint) el.dispBindHint.textContent = '未选择条目：作为通用协同 / 自由问答发起，之后可以在会话里再绑定。';
+  } else if (items.length === 1 && items[0].list_id === DEV_LIST_ID) {
+    updateModalPromptForTask(items[0].record_id); // 单条开发项：沿用现有模板
+  } else if (items.length === 1) {
+    const it = items[0];
+    el.dispConvTitle.value = truncRunes(it.title || listNameOf(it.list_id), 20);
+    if (el.dispPromptLabel) el.dispPromptLabel.textContent = '首次协同指令 / 提问内容：';
+    el.dispPrompt.value = it.prompt || `【${listNameOf(it.list_id)}】\n- ${srcItemText(it)}\n\n请协助处理上述事项：\n`;
+    if (el.dispBindHint) el.dispBindHint.textContent = '新建后该条目在其清单里可以看到这个会话。';
+  } else {
+    const first = items[0];
+    const firstTitle = first.list_id === DEV_LIST_ID ? ((state.tasks || []).find(t => t.id === first.record_id)?.title || first.title) : first.title;
+    el.dispConvTitle.value = multiItemTitle(firstTitle, items.length);
+    if (el.dispPromptLabel) el.dispPromptLabel.textContent = `多条目协同指令（${items.length} 项）：`;
+    const lines = items.map(it => {
+      if (it.list_id !== DEV_LIST_ID) return `- ${srcItemText(it)}`;
+      const t = (state.tasks || []).find(x => x.id === it.record_id);
+      if (!t) return `- 开发清单 · ${it.title || it.record_id}`;
+      let line = `- 开发清单 · ${t.code_hidden ? '' : '[' + t.code + '] '}${t.title || ''}`;
+      const fs = getTaskFSDoc(t);
+      if (fs.url) line += `\n  FS功能文档: ${fs.url}`;
+      if (t.description && t.description !== t.title) line += `\n  需求描述: ${t.description}`;
+      return line;
+    });
+    el.dispPrompt.value = `【多条目协同】\n关联条目（${items.length} 项）:\n${lines.join('\n')}\n\n请结合上述条目协助处理：\n`;
+    if (el.dispBindHint) el.dispBindHint.textContent = `新建后 ${items.length} 个条目都能在各自清单里看到这个会话。`;
+  }
+  if (keepTitle !== null) el.dispConvTitle.value = keepTitle;
+  if (keepPrompt !== null) el.dispPrompt.value = keepPrompt;
+  updateDispTitleCounter();
+}
+
+// 候选：开发清单全部开发项 + 各可配置清单本地缓存条目
+function dispCandidates() {
+  const out = (state.tasks || []).map(t => ({ list_id: DEV_LIST_ID, record_id: t.id, title: t.title || '', _code: taskNo(t), _seq: String(t.seq_no || '') }));
+  (state.listItems || []).forEach(it => out.push({ list_id: it.list_id, record_id: it.record_id, title: it.title, _code: '', _seq: String(it.seq || '') }));
+  return out;
+}
+
+function renderDispPicker() {
+  const tagsEl = document.getElementById('dispPickTags');
+  const listEl = document.getElementById('dispPickList');
+  const search = document.getElementById('dispPickSearch');
+  const items = state.dispItems || [];
+  if (tagsEl) {
+    tagsEl.innerHTML = items.map(it => {
+      const label = dispItemLabel(it);
+      return `<span class="topic-bind-tag${it.list_id === DEV_LIST_ID ? '' : ' is-src'}" title="${escapeHTML(label)}">${escapeHTML(truncRunes(label, 40))}<button type="button" class="topic-bind-tag-x" data-disp-remove="${escapeHTML(dispItemKey(it))}" aria-label="移除 ${escapeHTML(label)}">×</button></span>`;
+    }).join('');
+  }
+  if (!listEl || listEl.hidden) return;
+  const q = String(search ? search.value : '').trim().toLowerCase();
+  const sel = new Set(items.map(dispItemKey));
+  const cands = dispCandidates().filter(c => !sel.has(dispItemKey(c)) && (!q
+    || String(c.title).toLowerCase().includes(q)
+    || String(c._code).toLowerCase().includes(q)
+    || c._seq === q.replace(/^#/, '')
+    || listNameOf(c.list_id).toLowerCase().includes(q)));
+  const shown = cands.slice(0, 60);
+  listEl.innerHTML = shown.length
+    ? shown.map(c => `
+        <label class="topic-bind-opt" title="${escapeHTML(listNameOf(c.list_id) + ' · ' + c.title)}">
+          <input type="checkbox" data-disp-pick="${escapeHTML(dispItemKey(c))}">
+          <span class="topic-bind-opt-code">${escapeHTML(listNameOf(c.list_id))}${c._code ? ' · ' + escapeHTML(c._code) : ''}</span>
+          <span class="topic-bind-opt-title">${escapeHTML(c.title || '（无标题）')}</span>
+        </label>`).join('') + (cands.length > shown.length ? `<div class="topic-bind-empty">还有 ${cands.length - shown.length} 项，请输入关键词缩小范围</div>` : '')
+    : `<div class="topic-bind-empty">${q ? '没有匹配的条目' : '没有可选条目'}</div>`;
+}
+
+function setDispItems(items) {
+  state.dispItems = items;
+  applyDispatchDefaults();
+  renderDispPicker();
+}
+
+function bindDispPicker() {
+  const search = document.getElementById('dispPickSearch');
+  const listEl = document.getElementById('dispPickList');
+  const tagsEl = document.getElementById('dispPickTags');
+  if (!search || !listEl) return;
+  const show = () => { listEl.hidden = false; renderDispPicker(); };
+  search.addEventListener('focus', show);
+  search.addEventListener('input', show);
+  search.addEventListener('blur', () => setTimeout(() => { if (document.activeElement !== search) listEl.hidden = true; }, 150));
+  listEl.addEventListener('mousedown', e => e.preventDefault()); // 点选时不让搜索框失焦
+  listEl.addEventListener('click', e => {
+    const lab = e.target.closest('.topic-bind-opt');
+    if (!lab) return;
+    e.preventDefault();
+    const key = lab.querySelector('[data-disp-pick]')?.dataset.dispPick;
+    const c = dispCandidates().find(x => dispItemKey(x) === key);
+    if (!c) return;
+    setDispItems([...(state.dispItems || []), { list_id: c.list_id, record_id: c.record_id, title: c.title }]);
+    search.focus();
+  });
+  tagsEl?.addEventListener('click', e => {
+    const b = e.target.closest('[data-disp-remove]');
+    if (!b) return;
+    setDispItems((state.dispItems || []).filter(it => dispItemKey(it) !== b.dataset.dispRemove));
+  });
+  el.dispConvTitle?.addEventListener('input', () => { state.dispTitleTouched = true; });
+  el.dispPrompt?.addEventListener('input', () => { state.dispPromptTouched = true; });
 }
 
 // 动态根据弹窗选中的开发项切换标题前缀与首条指令模板
@@ -4845,7 +5263,7 @@ function updateModalPromptForTask(taskId) {
   if (!taskId) {
     // 💡 不关联开发项（通用协同 / 自由问答）
     if (el.dispTaskCode) el.dispTaskCode.value = '';
-    if (el.dispBindHint) el.dispBindHint.textContent = '未选择开发项，新建后不绑定。之后可以在会话里再绑定。';
+    if (el.dispBindHint) el.dispBindHint.textContent = '未选择条目，新建后不绑定。之后可以在会话里再绑定。';
     el.dispConvTitle.value = '通用研发协同问答';
     updateDispTitleCounter();
 
@@ -4932,7 +5350,10 @@ function closeDispatchModal() {
 }
 
 async function handleConfirmDispatch() {
-  const targetTaskId = el.dispTaskSelect ? el.dispTaskSelect.value : state.selectedTaskId;
+  const items = state.dispItems || [];
+  const devIds = items.filter(it => it.list_id === DEV_LIST_ID).map(it => it.record_id);
+  const srcItems = items.filter(it => it.list_id !== DEV_LIST_ID).map(it => ({ list_id: it.list_id, record_id: it.record_id, title: it.title || '' }));
+  const targetTaskId = devIds[0] || '';
   const convTitle = el.dispConvTitle.value.trim();
   const prompt = el.dispPrompt.value.trim();
 
@@ -4954,14 +5375,18 @@ async function handleConfirmDispatch() {
       timeout: 60000,
       body: JSON.stringify({
         task_id: targetTaskId,
+        task_ids: devIds,
+        source_items: srcItems,
         conversation_title: convTitle,
         initial_prompt: prompt,
         attach_dev_profile: el.dispAttachProfile ? el.dispAttachProfile.checked : true,
-        repo_ids: selectedDispatchRepoIds()
+        repo_ids: selectedDispatchRepoIds(),
       })
     });
     if (json.code === 0) {
       closeDispatchModal();
+      clearDevSel();
+      gl.sel.clear();
       loadDevDoc();
       const conv = json.data?.conversation;
       await loadTasks();
@@ -5870,3 +6295,489 @@ async function onMemberRemoveClick(e) {
 
 bootUIFromSession();
 document.addEventListener('DOMContentLoaded', init);
+
+// ==========================================================================
+// 可配置清单（菜单管理里配置的多维表格，只读展示；数据读服务端本地缓存，后台每 5 分钟同步）
+// ==========================================================================
+const GL_COLS_KEY = 'ibpc.glist.cols.';   // + 清单 ID：本地记住的显示列
+const GL_SORT_KEY = 'ibpc.glist.sort.';   // + 清单 ID：表头排序 {name, dir}
+const GL_NAV_ICON = '<svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round"><rect x="3" y="4" width="18" height="16" rx="2"></rect><path d="M3 10h18M9 10v10"></path></svg>';
+const gl = { id: '', data: null, search: '', pollTimer: null, editId: null, sel: new Set(), visibleIds: [] };
+
+function glLoadJSON(key, fallback) {
+  try { const v = JSON.parse(localStorage.getItem(key) || 'null'); return v === null ? fallback : v; } catch (e) { return fallback; }
+}
+function glSaveJSON(key, v) {
+  try { localStorage.setItem(key, JSON.stringify(v)); } catch (e) { /* 忽略 */ }
+}
+
+// 表头点击排序的通用三态：升序 → 降序 → 恢复默认
+function nextSortState(cur, name) {
+  if (!cur || cur.name !== name) return { name, dir: 'asc' };
+  if (cur.dir === 'asc') return { name, dir: 'desc' };
+  return null;
+}
+function compareCellText(a, b) {
+  const ea = a === '' || a == null, eb = b === '' || b == null;
+  if (ea !== eb) return ea ? 1 : -1; // 空值始终在最后
+  if (ea) return 0;
+  const na = Number(a), nb = Number(b);
+  if (Number.isFinite(na) && Number.isFinite(nb)) return na - nb;
+  return String(a).localeCompare(String(b), 'zh-CN');
+}
+
+async function loadLists() {
+  try {
+    const { json } = await apiFetch('/api/lists');
+    if (json.code === 0) state.lists = json.data?.lists || [];
+  } catch (e) { /* 保持旧值 */ }
+  renderNavLists();
+  if (String(state.currentView || '').startsWith('list:')) glOpen(state.currentView.slice(5));
+  if (document.querySelector('.settings-tab-btn[data-tab="lists"].active')) glRenderAdmin();
+}
+
+function renderNavLists() {
+  const box = document.getElementById('navLists');
+  if (!box) return;
+  box.innerHTML = (state.lists || []).map(l => `
+    <button class="nav-item${state.currentView === 'list:' + l.id ? ' active' : ''}" data-view="list:${escapeHTML(l.id)}" data-tooltip="${escapeHTML(l.name)}" aria-label="${escapeHTML(l.name)}">
+      <span class="nav-icon" aria-hidden="true">${l.icon ? `<span class="nav-emoji">${escapeHTML(l.icon)}</span>` : GL_NAV_ICON}</span>
+      <span class="nav-label">${escapeHTML(l.name)}</span>
+    </button>`).join('');
+}
+
+function glDef(id) { return (state.lists || []).find(l => l.id === id) || null; }
+
+async function glOpen(id) {
+  if (gl.id !== id) { gl.id = id; gl.data = null; gl.search = ''; gl.sel = new Set(); const s = document.getElementById('glSearch'); if (s) s.value = ''; }
+  glRender();
+  await glFetch();
+}
+
+async function glFetch() {
+  const id = gl.id;
+  if (!id) return;
+  try {
+    const { json, status } = await apiFetch(`/api/lists/${encodeURIComponent(id)}/data`);
+    if (gl.id !== id) return;
+    if (json.code === 0) gl.data = json.data;
+    else if (status === 404) gl.data = { missing: true };
+  } catch (e) { /* 保留旧数据 */ }
+  glRender();
+  glSchedulePoll();
+}
+
+// 同步中每 2 秒刷新一次本地数据，直到同步结束
+function glSchedulePoll() {
+  clearTimeout(gl.pollTimer);
+  if (gl.data?.syncing && String(state.currentView || '') === 'list:' + gl.id) {
+    gl.pollTimer = setTimeout(glFetch, 2000);
+  }
+}
+
+async function glSyncNow() {
+  const id = gl.id;
+  if (!id) return;
+  if (gl.data) gl.data.syncing = true;
+  glRender();
+  try {
+    const { json } = await apiFetch(`/api/lists/${encodeURIComponent(id)}/sync`, { method: 'POST' });
+    if (gl.id === id && json.code === 0) gl.data = json.data;
+    else if (json.code !== 0) showToast('同步失败: ' + (json.msg || ''), 'error');
+  } catch (e) {
+    showToast('网络异常: ' + e.message, 'error');
+  }
+  glRender();
+  glSchedulePoll();
+}
+
+function glVisibleFields(d) {
+  const fields = d?.fields || [];
+  const saved = glLoadJSON(GL_COLS_KEY + gl.id, null);
+  if (!Array.isArray(saved)) return fields;
+  const set = new Set(saved);
+  return fields.filter(f => set.has(f.name));
+}
+
+function glTitleField(def, fields) {
+  if (def?.title_field && fields.some(f => f.name === def.title_field)) return def.title_field;
+  const t = fields.find(f => f.type === 1) || fields.find(f => f.primary) || fields[0];
+  return t ? t.name : '';
+}
+
+function glRender() {
+  const def = glDef(gl.id);
+  const d = gl.data;
+  const titleEl = document.getElementById('glTitle');
+  if (titleEl) titleEl.textContent = def ? def.name : (d?.missing ? '清单不存在' : '清单');
+  const btn = document.getElementById('glBtnSync');
+  const syncing = !!d?.syncing;
+  if (btn) {
+    btn.disabled = syncing || !def;
+    btn.innerHTML = syncing ? `${SPINNER}<span>同步中...</span>` : `<svg class="i" width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round"><polyline points="23 4 23 10 17 10"></polyline><polyline points="1 20 1 14 7 14"></polyline><path d="M3.51 9a9 9 0 0 1 14.85-3.36L23 10M1 14l4.64 4.36A9 9 0 0 0 20.49 15"></path></svg><span>手工同步</span>`;
+  }
+  const meta = document.getElementById('glSyncMeta');
+  const synced = d?.last_synced_at && !String(d.last_synced_at).startsWith('0001');
+  if (meta) meta.textContent = '上次同步: ' + (synced ? formatTime(d.last_synced_at) : '尚未成功同步');
+  const errEl = document.getElementById('glError');
+  if (errEl) {
+    errEl.hidden = !d?.last_error;
+    errEl.textContent = d?.last_error ? `最近一次同步失败（${formatTime(d.last_error_at)}）：${d.last_error}` : '';
+  }
+  const head = document.getElementById('glHead');
+  const body = document.getElementById('glBody');
+  if (!head || !body) return;
+  if (!d || d.missing) {
+    head.innerHTML = '';
+    body.innerHTML = `<tr><td class="gl-empty">${d?.missing ? '清单不存在或已被删除' : '正在加载...'}</td></tr>`;
+    document.getElementById('glCount').textContent = '-';
+    return;
+  }
+  const fields = glVisibleFields(d);
+  const sort = glLoadJSON(GL_SORT_KEY + gl.id, null);
+  const q = gl.search;
+  let rows = (d.records || []).map((r, i) => ({ r, i }));
+  if (q) rows = rows.filter(({ r }) => Object.values(r.fields || {}).some(v => String(v).toLowerCase().includes(q)));
+  if (sort && fields.some(f => f.name === sort.name)) {
+    const sign = sort.dir === 'desc' ? -1 : 1;
+    rows.sort((a, b) => {
+      const va = a.r.fields?.[sort.name] ?? '', vb = b.r.fields?.[sort.name] ?? '';
+      const ea = va === '', eb = vb === '';
+      if (ea || eb) return ea === eb ? a.i - b.i : (ea ? 1 : -1);
+      return (compareCellText(va, vb) * sign) || (a.i - b.i);
+    });
+  }
+  const dispatch = def?.allow_dispatch;
+  document.getElementById('glCount').textContent = q ? `匹配 ${rows.length} / 共 ${(d.records || []).length} 条` : `共 ${(d.records || []).length} 条`;
+  const convMap = glConvMap(gl.id);
+  gl.visibleIds = rows.map(({ r }) => r.record_id);
+  const allOn = dispatch && gl.visibleIds.length > 0 && gl.visibleIds.every(id => gl.sel.has(id));
+  head.innerHTML = `<tr>${dispatch ? `<th class="th-sel"><input type="checkbox" id="glSelAll" title="全选当前筛选结果"${allOn ? ' checked' : ''}></th>` : ''}<th class="gl-seq">#</th>${fields.map(f => {
+    const on = sort && sort.name === f.name;
+    const arrow = on ? (sort.dir === 'asc' ? ' ▲' : ' ▼') : '';
+    return `<th class="th-sortable${on ? ' is-sorted' : ''}" data-gl-sort="${escapeHTML(f.name)}" title="点击排序">${escapeHTML(f.name)}${arrow}</th>`;
+  }).join('')}<th class="th-action">操作</th></tr>`;
+  glSyncSelBar();
+  const colspan = fields.length + 2 + (dispatch ? 1 : 0);
+  if (!rows.length) {
+    body.innerHTML = `<tr><td class="gl-empty" colspan="${colspan}">${(d.records || []).length ? '没有匹配的记录' : (d.syncing ? '正在同步...' : '暂无数据，可点击右上角「手工同步」')}</td></tr>`;
+    return;
+  }
+  body.innerHTML = rows.map(({ r }, n) => `<tr data-rec="${escapeHTML(r.record_id)}">${dispatch ? `<td class="td-sel"><input type="checkbox" data-gl-sel="${escapeHTML(r.record_id)}"${gl.sel.has(r.record_id) ? ' checked' : ''}></td>` : ''}<td class="gl-seq">${n + 1}</td>${fields.map(f => {
+    const v = r.fields?.[f.name] ?? '';
+    return `<td class="gl-cell" title="${escapeHTML(v)}">${escapeHTML(v)}</td>`;
+  }).join('')}<td class="th-action">${(convMap.get(r.record_id) || []).length ? `<span class="gl-conv-badge" data-gl-convs="${escapeHTML(r.record_id)}" title="关联会话，点击查看">${ICONS.chat}${convMap.get(r.record_id).length}</span>` : ''}${dispatch ? `<button type="button" class="btn btn-secondary btn-sm" data-gl-dispatch="${escapeHTML(r.record_id)}">发起会话</button>` : ''}</td></tr>`).join('');
+}
+
+function glRenderColPick() {
+  const box = document.getElementById('glColPick');
+  if (!box) return;
+  const fields = gl.data?.fields || [];
+  const vis = new Set(glVisibleFields(gl.data).map(f => f.name));
+  box.innerHTML = fields.length
+    ? fields.map(f => `<label><input type="checkbox" data-gl-col="${escapeHTML(f.name)}"${vis.has(f.name) ? ' checked' : ''}> ${escapeHTML(f.name)}</label>`).join('') + '<button type="button" class="btn btn-secondary btn-sm" data-gl-col-reset>恢复全部</button>'
+    : '<div class="gl-empty">同步后才有字段</div>';
+}
+
+// 该清单每条记录关联的会话（来自全量会话缓存）
+function glConvMap(listId) {
+  const m = new Map();
+  (state.allConversations || []).forEach(c => convSourceItems(c).forEach(it => {
+    if (it.list_id !== listId) return;
+    if (!m.has(it.record_id)) m.set(it.record_id, []);
+    m.get(it.record_id).push(c);
+  }));
+  return m;
+}
+
+function glSyncSelBar() {
+  const bar = document.getElementById('glSelBar');
+  if (!bar) return;
+  bar.hidden = gl.sel.size === 0;
+  const b = document.getElementById('glSelDispatch');
+  if (b) b.textContent = `发起会话（${gl.sel.size}）`;
+}
+
+function glDispatchSelected() {
+  const def = glDef(gl.id);
+  if (!def || !gl.data) return;
+  const tf = glTitleField(def, gl.data.fields || []);
+  const items = (gl.data.records || []).filter(r => gl.sel.has(r.record_id))
+    .map(r => ({ list_id: def.id, record_id: r.record_id, title: (tf && r.fields?.[tf]) || def.name }));
+  if (items.length === 1) { glDispatch(items[0].record_id); return; }
+  if (items.length) openDispatchModal({ items });
+}
+
+function glShowConvPop(anchor, recordId) {
+  document.querySelector('.gl-conv-pop')?.remove();
+  const convs = sortConvsDesc(glConvMap(gl.id).get(recordId) || []);
+  if (!convs.length) return;
+  const pop = document.createElement('div');
+  pop.className = 'gl-conv-pop';
+  pop.innerHTML = convs.map(c => `<button type="button" data-goto-conv="${escapeHTML(c.id)}" title="${escapeHTML(convTitleOf(c))}">${escapeHTML(convTitleOf(c))}</button>`).join('');
+  document.body.appendChild(pop);
+  const r = anchor.getBoundingClientRect();
+  pop.style.top = `${Math.min(r.bottom + 4, window.innerHeight - pop.offsetHeight - 8)}px`;
+  pop.style.left = `${Math.max(8, Math.min(r.left, window.innerWidth - pop.offsetWidth - 8))}px`;
+  pop.addEventListener('click', async (e) => {
+    const b = e.target.closest('[data-goto-conv]');
+    if (!b) return;
+    pop.remove();
+    switchView('conversations');
+    await selectConversation(b.dataset.gotoConv);
+  });
+  setTimeout(() => document.addEventListener('mousedown', function off(ev) {
+    if (!pop.contains(ev.target)) { pop.remove(); document.removeEventListener('mousedown', off); }
+  }), 0);
+}
+
+function glDispatch(recordId) {
+  const def = glDef(gl.id);
+  const rec = (gl.data?.records || []).find(r => r.record_id === recordId);
+  if (!def || !rec) return;
+  const tf = glTitleField(def, gl.data.fields || []);
+  const title = (tf && rec.fields?.[tf]) || def.name;
+  const lines = (gl.data.fields || []).map(f => rec.fields?.[f.name] ? `${f.name}: ${rec.fields[f.name]}` : '').filter(Boolean).slice(0, 12);
+  openDispatchModal({
+    items: [{ list_id: def.id, record_id: rec.record_id, title, prompt: `【${def.name}】\n${lines.join('\n')}\n\n请协助处理上述事项：\n` }],
+  });
+}
+
+function bindGenericLists() {
+  document.getElementById('glBtnSync')?.addEventListener('click', glSyncNow);
+  const search = document.getElementById('glSearch');
+  search?.addEventListener('input', () => { gl.search = search.value.trim().toLowerCase(); glRender(); });
+  document.getElementById('glHead')?.addEventListener('click', (e) => {
+    const th = e.target.closest('[data-gl-sort]');
+    if (!th) return;
+    const next = nextSortState(glLoadJSON(GL_SORT_KEY + gl.id, null), th.dataset.glSort);
+    glSaveJSON(GL_SORT_KEY + gl.id, next);
+    glRender();
+  });
+  document.getElementById('glBody')?.addEventListener('click', (e) => {
+    const b = e.target.closest('[data-gl-dispatch]');
+    if (b) glDispatch(b.dataset.glDispatch);
+    const badge = e.target.closest('[data-gl-convs]');
+    if (badge) glShowConvPop(badge, badge.dataset.glConvs);
+  });
+  document.getElementById('glBody')?.addEventListener('change', (e) => {
+    const cb = e.target.closest('[data-gl-sel]');
+    if (!cb) return;
+    if (cb.checked) gl.sel.add(cb.dataset.glSel); else gl.sel.delete(cb.dataset.glSel);
+    const all = document.getElementById('glSelAll');
+    if (all) all.checked = gl.visibleIds.length > 0 && gl.visibleIds.every(id => gl.sel.has(id));
+    glSyncSelBar();
+  });
+  document.getElementById('glHead')?.addEventListener('change', (e) => {
+    if (e.target.id !== 'glSelAll') return;
+    gl.visibleIds.forEach(id => { if (e.target.checked) gl.sel.add(id); else gl.sel.delete(id); });
+    glRender();
+  });
+  document.getElementById('glSelDispatch')?.addEventListener('click', glDispatchSelected);
+  document.getElementById('glSelClear')?.addEventListener('click', () => { gl.sel.clear(); glRender(); });
+  const pick = document.getElementById('glColPick');
+  document.getElementById('glBtnCols')?.addEventListener('click', (e) => {
+    e.stopPropagation();
+    if (!pick) return;
+    pick.hidden = !pick.hidden;
+    if (!pick.hidden) glRenderColPick();
+  });
+  pick?.addEventListener('click', (e) => {
+    e.stopPropagation();
+    if (e.target.closest('[data-gl-col-reset]')) { localStorage.removeItem(GL_COLS_KEY + gl.id); glRenderColPick(); glRender(); }
+  });
+  pick?.addEventListener('change', () => {
+    const names = Array.from(pick.querySelectorAll('[data-gl-col]:checked')).map(i => i.dataset.glCol);
+    glSaveJSON(GL_COLS_KEY + gl.id, names);
+    glRender();
+  });
+  document.addEventListener('click', () => { if (pick) pick.hidden = true; });
+
+  // 菜单管理
+  document.getElementById('glAdminAdd')?.addEventListener('click', () => glOpenForm(null));
+  document.getElementById('glFCancel')?.addEventListener('click', () => { document.getElementById('glAdminForm').hidden = true; });
+  document.getElementById('glAdminForm')?.addEventListener('submit', (e) => { e.preventDefault(); glSaveForm(); });
+  document.getElementById('glAdminTable')?.addEventListener('click', glAdminAction);
+
+  // AI 能力
+  document.getElementById('aiCfgForm')?.addEventListener('submit', (e) => { e.preventDefault(); aiCfgSave(); });
+  document.getElementById('aiTestBtn')?.addEventListener('click', aiCfgTest);
+  document.getElementById('aiKeyClear')?.addEventListener('click', () => {
+    aiCfg.clearKey = true;
+    const k = document.getElementById('aiApiKey');
+    k.value = '';
+    k.placeholder = '保存后将清除已配置的 Key';
+    document.getElementById('aiKeyClear').hidden = true;
+  });
+}
+
+// ================= AI 能力配置（管理员） =================
+const aiCfg = { clearKey: false };
+
+function aiCfgFill(d) {
+  aiCfg.clearKey = false;
+  document.getElementById('aiBaseUrl').value = d.base_url || '';
+  document.getElementById('aiModel').value = d.model || '';
+  document.getElementById('aiTemp').value = d.temperature ?? '';
+  document.getElementById('aiTimeout').value = d.timeout_seconds || '';
+  const k = document.getElementById('aiApiKey');
+  k.value = '';
+  k.placeholder = d.has_key ? `已配置 ${d.key_hint}，留空保持不变` : 'sk-…';
+  document.getElementById('aiKeyClear').hidden = !d.has_key;
+  const meta = document.getElementById('aiCfgMeta');
+  const at = d.updated_at && !String(d.updated_at).startsWith('0001') ? new Date(d.updated_at).toLocaleString() : '';
+  meta.textContent = at ? `最近保存：${at}${d.updated_by ? ' · ' + d.updated_by : ''}` : '尚未配置';
+}
+
+function aiCfgBody() {
+  const tv = document.getElementById('aiTemp').value.trim();
+  const to = document.getElementById('aiTimeout').value.trim();
+  const key = document.getElementById('aiApiKey').value.trim();
+  return {
+    base_url: document.getElementById('aiBaseUrl').value.trim(),
+    api_key: key || (aiCfg.clearKey ? '-' : ''),
+    model: document.getElementById('aiModel').value.trim(),
+    temperature: tv === '' ? null : Number(tv),
+    timeout_seconds: to === '' ? 0 : parseInt(to, 10),
+  };
+}
+
+async function aiCfgLoad() {
+  try {
+    const { json } = await apiFetch('/api/ai-config');
+    if (json.code === 0) aiCfgFill(json.data || {});
+    else showToast('读取 AI 配置失败: ' + (json.msg || ''), 'error');
+  } catch (e) { showToast('网络异常: ' + e.message, 'error'); }
+}
+
+async function aiCfgSave() {
+  const btn = document.getElementById('aiSaveBtn');
+  btn.disabled = true;
+  try {
+    const { json } = await apiFetch('/api/ai-config', { method: 'PUT', body: JSON.stringify(aiCfgBody()) });
+    if (json.code === 0) { aiCfgFill(json.data || {}); showToast('AI 能力配置已保存', 'success'); }
+    else showToast('保存失败: ' + (json.msg || ''), 'error');
+  } catch (e) { showToast('网络异常: ' + e.message, 'error'); } finally { btn.disabled = false; }
+}
+
+async function aiCfgTest() {
+  const btn = document.getElementById('aiTestBtn');
+  const box = document.getElementById('aiTestResult');
+  btn.disabled = true;
+  box.hidden = false;
+  box.className = 'ai-test-result';
+  box.textContent = '正在测试…';
+  const body = aiCfgBody();
+  if (body.api_key === '-') body.api_key = '';
+  const tmo = (body.timeout_seconds || 60) * 1000 + 5000;
+  try {
+    const { json } = await apiFetch('/api/ai-config/test', { method: 'POST', body: JSON.stringify(body), timeout: tmo });
+    const r = json.data || {};
+    if (json.code !== 0) { box.className = 'ai-test-result fail'; box.textContent = '测试失败：' + (json.msg || ''); return; }
+    box.className = 'ai-test-result ' + (r.ok ? 'ok' : 'fail');
+    box.innerHTML = r.ok
+      ? `<b>连接成功</b> · 耗时 ${r.elapsed_ms} ms<div class="ai-test-reply">模型回复：${escapeHTML(r.reply || '')}</div>`
+      : `<b>连接失败</b> · 耗时 ${r.elapsed_ms} ms${r.http_status ? ' · HTTP ' + r.http_status : ''}<div class="ai-test-reply">${escapeHTML(r.error || '')}</div>`;
+  } catch (e) {
+    box.className = 'ai-test-result fail';
+    box.textContent = '网络异常：' + e.message;
+  } finally { btn.disabled = false; }
+}
+
+function glRenderAdmin() {
+  const box = document.getElementById('glAdminTable');
+  if (!box) return;
+  const lists = state.lists || [];
+  box.innerHTML = `<table class="member-table gl-admin-table"><thead><tr><th>顺序</th><th>名称</th><th>数据表</th><th>标题字段</th><th>允许编辑</th><th>发起会话</th><th>操作</th></tr></thead><tbody>
+    <tr class="gl-fixed"><td>1</td><td>开发清单</td><td colspan="2">内置（固定第 1 位）</td><td>是</td><td>是</td><td>—</td></tr>
+    ${lists.map((l, i) => `<tr data-gl-id="${escapeHTML(l.id)}"><td>${i + 2}</td><td>${escapeHTML(l.name)}</td>
+      <td><code>${escapeHTML(l.table_id)}</code>${l.view_id ? ` / <code>${escapeHTML(l.view_id)}</code>` : ''}</td>
+      <td>${escapeHTML(l.title_field || '（默认）')}</td><td>${l.editable ? '是' : '否'}</td><td>${l.allow_dispatch ? '是' : '否'}</td>
+      <td class="gl-admin-ops"><button type="button" class="btn btn-secondary btn-sm" data-gl-act="up"${i === 0 ? ' disabled' : ''}>上移</button><button type="button" class="btn btn-secondary btn-sm" data-gl-act="down"${i === lists.length - 1 ? ' disabled' : ''}>下移</button><button type="button" class="btn btn-secondary btn-sm" data-gl-act="edit">编辑</button><button type="button" class="btn btn-secondary btn-sm" data-gl-act="del">删除</button></td></tr>`).join('')}
+  </tbody></table>`;
+}
+
+async function glOpenForm(id) {
+  gl.editId = id;
+  const def = id ? glDef(id) : null;
+  const form = document.getElementById('glAdminForm');
+  document.getElementById('glFormTitle').textContent = def ? `编辑清单「${def.name}」` : '新增清单';
+  document.getElementById('glFName').value = def?.name || '';
+  document.getElementById('glFUrl').value = def?.source_url || '';
+  document.getElementById('glFUrlHint').textContent = def ? '（不改则保持当前数据表）' : '';
+  document.getElementById('glFEditable').checked = !!def?.editable;
+  document.getElementById('glFDispatch').checked = def ? !!def.allow_dispatch : true;
+  const sel = document.getElementById('glFTitle');
+  let names = [];
+  if (def) {
+    try {
+      const { json } = await apiFetch(`/api/lists/${encodeURIComponent(id)}/data`);
+      names = (json.data?.fields || []).map(f => f.name);
+    } catch (e) { /* 无字段时只有默认 */ }
+  }
+  const cur = def?.title_field || '';
+  if (cur && !names.includes(cur)) names.unshift(cur);
+  sel.innerHTML = `<option value="">（默认：第一个文本字段）</option>` + names.map(n => `<option value="${escapeHTML(n)}"${n === cur ? ' selected' : ''}>${escapeHTML(n)}</option>`).join('');
+  sel.title = names.length ? '' : '同步成功后可选择字段';
+  form.hidden = false;
+  document.getElementById('glFName').focus();
+}
+
+async function glSaveForm() {
+  const id = gl.editId;
+  const body = {
+    name: document.getElementById('glFName').value.trim(),
+    url: document.getElementById('glFUrl').value.trim(),
+    title_field: document.getElementById('glFTitle').value,
+    editable: document.getElementById('glFEditable').checked,
+    allow_dispatch: document.getElementById('glFDispatch').checked,
+  };
+  if (!body.name) { showToast('请填写名称', 'info'); return; }
+  if (!id && !body.url) { showToast('请粘贴多维表格链接', 'info'); return; }
+  const def = id ? glDef(id) : null;
+  if (def && body.url === (def.source_url || '')) body.url = ''; // 链接未改：不重新解析
+  const btn = document.getElementById('glFSave');
+  btn.disabled = true;
+  try {
+    const { json } = await apiFetch(id ? `/api/lists/${encodeURIComponent(id)}` : '/api/lists', { method: id ? 'PUT' : 'POST', body: JSON.stringify(body), timeout: 30000 });
+    if (json.code === 0) {
+      document.getElementById('glAdminForm').hidden = true;
+      showToast('已保存，正在后台同步', 'success');
+      await loadLists();
+    } else {
+      showToast('保存失败: ' + (json.msg || ''), 'error');
+    }
+  } catch (e) {
+    showToast('网络异常: ' + e.message, 'error');
+  } finally {
+    btn.disabled = false;
+  }
+}
+
+async function glAdminAction(e) {
+  const b = e.target.closest('[data-gl-act]');
+  const row = e.target.closest('[data-gl-id]');
+  if (!b || !row) return;
+  const id = row.dataset.glId;
+  const act = b.dataset.glAct;
+  if (act === 'edit') { glOpenForm(id); return; }
+  if (act === 'del') {
+    const def = glDef(id);
+    if (!confirm(`删除清单「${def?.name || ''}」？本地缓存一并清除（不影响飞书多维表格）。`)) return;
+    const { json } = await apiFetch(`/api/lists/${encodeURIComponent(id)}`, { method: 'DELETE' }).catch(() => ({ json: { msg: '网络异常' } }));
+    if (json.code !== 0) showToast('删除失败: ' + (json.msg || ''), 'error');
+    if (state.currentView === 'list:' + id) switchView('tasks');
+    await loadLists();
+    return;
+  }
+  const ids = (state.lists || []).map(l => l.id);
+  const i = ids.indexOf(id);
+  const j = act === 'up' ? i - 1 : i + 1;
+  if (i < 0 || j < 0 || j >= ids.length) return;
+  [ids[i], ids[j]] = [ids[j], ids[i]];
+  const { json } = await apiFetch('/api/lists-reorder', { method: 'POST', body: JSON.stringify({ ids }) }).catch(() => ({ json: { msg: '网络异常' } }));
+  if (json.code === 0) state.lists = json.data?.lists || state.lists;
+  else showToast('调整顺序失败: ' + (json.msg || ''), 'error');
+  renderNavLists();
+  glRenderAdmin();
+}

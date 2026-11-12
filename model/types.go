@@ -233,6 +233,13 @@ type Conversation struct {
 	TaskRowSynced bool     `json:"task_row_synced,omitempty"` // 快照有效（行已建立且至少一致过一次；快照本身可以为空）
 	TaskRowDirty  bool     `json:"task_row_dirty,omitempty"`
 
+	// SourceListID / SourceRecordID 从可配置清单某行发起的会话的来源（只记录，不参与开发项绑定）
+	// 旧字段，读取时由 NormalizeSources 迁移进 SourceItems 后清空。
+	SourceListID   string `json:"source_list_id,omitempty"`
+	SourceRecordID string `json:"source_record_id,omitempty"`
+	// SourceItems 关联的可配置清单条目（多对多；开发清单条目仍走 TaskIDs）
+	SourceItems []SourceItem `json:"source_items,omitempty"`
+
 	Title         string    `json:"title"`                    // 会话主题
 	CustomTitle   string    `json:"custom_title,omitempty"`   // 用户自定义标题（只读视图字段，由映射表填充；空=用默认标题）
 	RootMessageID string    `json:"root_message_id"`          // 飞书群内该话题帖子根消息ID
@@ -275,11 +282,73 @@ type Message struct {
 
 // DispatchTaskReq 发起开发任务到飞书群话题的请求体
 type DispatchTaskReq struct {
-	TaskID            string   `json:"task_id"`            // 任务ID
-	ConversationTitle string   `json:"conversation_title"` // 会话主题
-	InitialPrompt     string   `json:"initial_prompt"`     // 对呆呆鸟的首次发言/指令
-	AttachDevProfile  bool     `json:"attach_dev_profile"` // 是否附带个人开发机与Git凭据私密文档（仅本人可见）
-	RepoIDs           []string `json:"repo_ids,omitempty"` // 本次涉及的仓库（个人配置中的仓库 ID），只在附带私密文档时写入话题
+	TaskID            string   `json:"task_id"`                    // 任务ID
+	ConversationTitle string   `json:"conversation_title"`         // 会话主题
+	InitialPrompt     string   `json:"initial_prompt"`             // 对呆呆鸟的首次发言/指令
+	AttachDevProfile  bool     `json:"attach_dev_profile"`         // 是否附带个人开发机与Git凭据私密文档（仅本人可见）
+	RepoIDs           []string `json:"repo_ids,omitempty"`         // 本次涉及的仓库（个人配置中的仓库 ID），只在附带私密文档时写入话题
+	SourceListID      string   `json:"source_list_id,omitempty"`   // 旧：单个可配置清单来源（兼容，并入 SourceItems）
+	SourceRecordID    string   `json:"source_record_id,omitempty"` // 旧：单个可配置清单来源记录
+	TaskIDs           []string     `json:"task_ids,omitempty"`     // 多个开发清单条目（与 TaskID 合并去重，第一个为主开发项）
+	SourceItems       []SourceItem `json:"source_items,omitempty"` // 多个可配置清单条目
+}
+
+// DevListID 开发清单在「会话↔条目」关系里的固定清单 ID（其条目即开发项，走 TaskIDs 存储）
+const DevListID = "dev"
+
+// SourceItem 会话关联的一个可配置清单条目
+type SourceItem struct {
+	ListID   string `json:"list_id"`
+	RecordID string `json:"record_id"`
+	Title    string `json:"title,omitempty"` // 发起时的标题快照（清单被删后仍可显示）
+}
+
+// NormalizeSources 旧的单来源字段迁移进 SourceItems，去空去重（原地修改）
+func (c *Conversation) NormalizeSources() {
+	if c == nil {
+		return
+	}
+	items := c.SourceItems
+	if l, r := strings.TrimSpace(c.SourceListID), strings.TrimSpace(c.SourceRecordID); l != "" && r != "" {
+		items = append([]SourceItem{{ListID: l, RecordID: r}}, items...)
+	}
+	c.SourceListID, c.SourceRecordID = "", ""
+	c.SourceItems = NormalizeSourceItems(items)
+}
+
+// NormalizeSourceItems 去掉空项、开发清单项与重复项（按 清单ID+record_id），保留先后顺序；重复项保留首个非空标题
+func NormalizeSourceItems(items []SourceItem) []SourceItem {
+	var out []SourceItem
+	idx := map[string]int{}
+	for _, it := range items {
+		it.ListID, it.RecordID, it.Title = strings.TrimSpace(it.ListID), strings.TrimSpace(it.RecordID), strings.TrimSpace(it.Title)
+		if it.ListID == "" || it.RecordID == "" || it.ListID == DevListID {
+			continue
+		}
+		k := it.ListID + "\x00" + it.RecordID
+		if i, ok := idx[k]; ok {
+			if out[i].Title == "" {
+				out[i].Title = it.Title
+			}
+			continue
+		}
+		idx[k] = len(out)
+		out = append(out, it)
+	}
+	return out
+}
+
+// HasSource 会话是否关联了该可配置清单条目
+func (c *Conversation) HasSource(listID, recordID string) bool {
+	if c == nil {
+		return false
+	}
+	for _, it := range c.SourceItems {
+		if it.ListID == listID && it.RecordID == recordID {
+			return true
+		}
+	}
+	return c.SourceListID == listID && c.SourceRecordID == recordID && listID != ""
 }
 
 // SendMessageReq 在指定会话中发送消息的请求体
@@ -435,6 +504,7 @@ func (c *Conversation) Clone() *Conversation {
 	cp.TaskIDs = slices.Clone(c.TaskIDs)
 	cp.TaskCodes = slices.Clone(c.TaskCodes)
 	cp.TaskRowLinks = slices.Clone(c.TaskRowLinks)
+	cp.SourceItems = slices.Clone(c.SourceItems)
 	return &cp
 }
 
