@@ -6,6 +6,8 @@ const state = {
   currentView: 'tasks', // 'tasks' | 'conversations' | 'settings'
   config: null,
   bitableFields: [],
+  cellSync: {}, // {taskId:[{field,state,msg,at}]} 列表单元格回写状态
+  convOnlyMine: false, // 会话页「仅查看本人会话」
   listColumns: null, // {columns:[字段名], configured:bool}，开发清单列配置（全员共用）
   colDraft: [],      // 列显示编辑中的草稿 [{name, on}]
   tasks: [],
@@ -956,6 +958,7 @@ async function init() {
     fetchUserAvatars(),
     loadBitableFields(),
     loadListColumns(),
+    loadCellSync(),
     loadStatusOptions(),
   ]);
   await tasksPromise;
@@ -1142,6 +1145,13 @@ function bindEvents() {
   el.btnSaveAllSettings.addEventListener('click', saveAllSettings);
   if (el.btnDetectTables) el.btnDetectTables.addEventListener('click', detectAvailableTables);
   bindColumnsEditor();
+  bindCellEditing();
+  loadConvOnlyMine();
+  document.getElementById('convOnlyMine')?.addEventListener('change', (e) => {
+    state.convOnlyMine = !!e.target.checked;
+    try { localStorage.setItem(CONV_ONLY_MINE_KEY, state.convOnlyMine ? '1' : '0'); } catch (err) { /* 忽略 */ }
+    filterAndRenderConversations();
+  });
 
   // 飞书个人身份授权相关事件绑定
   if (el.btnStartOAuth) el.btnStartOAuth.addEventListener('click', () => startFeishuOAuth(el.btnStartOAuth));
@@ -1228,7 +1238,7 @@ async function loadBitableFields() {
 
 function taskTableEditing() {
   const ae = document.activeElement;
-  return !!(ae && ae.classList && ae.classList.contains('status-pill-select'));
+  return !!(ae && ae.classList && (ae.classList.contains('status-pill-select') || ae.classList.contains('cell-edit-input')));
 }
 
 function hydrateTasksFromCache() {
@@ -1277,7 +1287,7 @@ function scheduleTaskResync() {
 }
 
 function refreshTaskDecorations() {
-  Promise.allSettled([loadStatusOptions(), loadBitableFields(), loadListColumns()]).then(() => {
+  Promise.allSettled([loadStatusOptions(), loadBitableFields(), loadListColumns(), loadCellSync()]).then(() => {
     if (state.currentView === 'tasks' && !taskTableEditing()) renderTasksTable();
   });
 }
@@ -1729,7 +1739,7 @@ function assigneePillsHTML(task, rawNames) {
   }).join('');
 }
 
-function listCellHTML(task, f) {
+function listCellBaseHTML(task, f) {
   const fm = fieldMappingCfg();
   const name = f.field_name;
   const label = `data-label="${escapeHTML(name)}"`;
@@ -1769,16 +1779,194 @@ function listCellHTML(task, f) {
   return `<td class="td-dyn${kind === 'date' ? ' date-cell' : ''}" ${label}>${inner}</td>`;
 }
 
+// 列表单元格：可编辑列且当前用户有权修改时，加上编辑按钮（点击进入行内编辑）
+function listCellHTML(task, f) {
+  const html = listCellBaseHTML(task, f);
+  if (!canEditCell(task, f)) return html;
+  const attrs = `data-edit-task="${escapeHTML(task.id)}" data-edit-field="${escapeHTML(f.field_name)}"`;
+  return html.replace('<td class="', `<td ${attrs} class="cell-editable `)
+    .replace(/<\/td>\s*$/, `<button type="button" class="cell-edit-btn" data-cell-edit title="修改【${escapeHTML(f.field_name)}】（会同步回写多维表格）">${ICONS.edit || '✎'}</button></td>`);
+}
+
+// ---------- 列表单元格编辑与同步状态 ----------
+function editableColumnSet() { return new Set(state.listColumns?.editable || []); }
+
+function canEditCell(task, f) {
+  if (!f || !editableColumnSet().has(f.field_name) || !isEditCapable(f)) return false;
+  const u = state.sessionUser;
+  if (!u) return false;
+  if (u.role === 'admin') return true;
+  if (task.assignee_id && task.assignee_id === u.open_id) return true;
+  if (Array.isArray(task.assignee_users) && task.assignee_users.some(x => x.open_id && x.open_id === u.open_id)) return true;
+  return !!(u.name && String(task.assignee || '').includes(u.name));
+}
+
+function hasSyncColumn() { return (state.listColumns?.editable || []).length > 0; }
+
+const SYNC_LABEL = { queued: '等待同步', syncing: '同步中', ok: '同步成功', failed: '同步失败' };
+const SYNC_RANK = { failed: 3, syncing: 2, queued: 1, ok: 0 };
+
+function syncIconHTML(taskId) {
+  const items = state.cellSync[taskId];
+  if (!items || !items.length) return '';
+  const worst = items.reduce((a, b) => (SYNC_RANK[b.state] > SYNC_RANK[a] ? b.state : a), 'ok');
+  const lines = items.map(it => {
+    const t = it.at ? new Date(it.at).toLocaleTimeString() : '';
+    return `${it.field}：${SYNC_LABEL[it.state] || it.state}${it.msg ? '（' + it.msg + '）' : ''} ${t}`;
+  });
+  if (worst === 'failed') lines.push('点击图标重试；修改的值已保留，重试成功前不会被多维表格的旧值覆盖');
+  const svg = {
+    ok: '<svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.4" stroke-linecap="round" stroke-linejoin="round"><polyline points="20 6 9 17 4 12"/></svg>',
+    failed: '<svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.4" stroke-linecap="round" stroke-linejoin="round"><circle cx="12" cy="12" r="9"/><line x1="12" y1="8" x2="12" y2="13"/><circle cx="12" cy="16.5" r=".6" fill="currentColor"/></svg>',
+    busy: '<svg class="sync-spin" width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.4" stroke-linecap="round" stroke-linejoin="round"><path d="M21 12a9 9 0 1 1-3-6.7"/><polyline points="21 3 21 9 15 9"/></svg>',
+  }[worst === 'ok' ? 'ok' : worst === 'failed' ? 'failed' : 'busy'];
+  return `<button type="button" class="sync-ico sync-${worst}" data-sync-task="${escapeHTML(taskId)}" ${worst === 'failed' ? 'data-sync-retry="1"' : ''} title="${escapeHTML(lines.join('\n'))}" aria-label="${escapeHTML(SYNC_LABEL[worst])}">${svg}</button>`;
+}
+
+// 只刷新各行的同步图标，不重画整张表（避免打断正在进行的行内编辑）
+function refreshSyncIcons() {
+  document.querySelectorAll('#tasksTableBody tr.task-row').forEach(tr => {
+    const td = tr.querySelector('td.td-sync');
+    if (td) td.innerHTML = syncIconHTML(tr.dataset.taskId);
+  });
+}
+
+let cellSyncTimer = null;
+function cellSyncBusy() {
+  return Object.values(state.cellSync).some(list => list.some(it => it.state === 'queued' || it.state === 'syncing'));
+}
+async function loadCellSync() {
+  try {
+    const { json } = await apiFetch('/api/cell-sync');
+    if (json.code === 0 && json.data) {
+      const hadCol = hasSyncColumn();
+      state.cellSync = json.data;
+      if (hadCol) refreshSyncIcons();
+    }
+  } catch (err) {
+    console.warn('读取同步状态失败:', err);
+  }
+  ensureCellSyncPoll();
+}
+function ensureCellSyncPoll() {
+  if (cellSyncTimer || !cellSyncBusy()) return;
+  cellSyncTimer = setInterval(async () => {
+    await loadCellSync();
+    if (!cellSyncBusy() && cellSyncTimer) { clearInterval(cellSyncTimer); cellSyncTimer = null; }
+  }, 1500);
+}
+
+function startCellEdit(td) {
+  const taskId = td.dataset.editTask;
+  const field = td.dataset.editField;
+  const task = state.tasks.find(t => t.id === taskId);
+  const f = (state.bitableFields || []).find(x => x.field_name === field);
+  if (!task || !f || td.querySelector('.cell-edit-input')) return;
+  const kind = cellKindOf(f);
+  const cur = formatFieldValue(task.fields?.[field]);
+  const curVal = cur === '-' ? '' : cur;
+  let input;
+  if (kind === 'select') {
+    input = document.createElement('select');
+    const opts = [''].concat(f.options || []);
+    if (curVal && !opts.includes(curVal)) opts.push(curVal);
+    input.innerHTML = opts.map(o => `<option value="${escapeHTML(o)}"${o === curVal ? ' selected' : ''}>${o ? escapeHTML(o) : '（清空）'}</option>`).join('');
+  } else {
+    input = document.createElement('input');
+    input.type = kind === 'number' ? 'number' : kind === 'date' ? 'date' : 'text';
+    if (kind === 'number') input.step = 'any';
+    input.value = curVal;
+  }
+  input.className = 'cell-edit-input';
+  td.classList.add('is-editing');
+  td.innerHTML = '';
+  td.appendChild(input);
+  input.focus();
+  let done = false;
+  const finish = async (commit) => {
+    if (done) return;
+    done = true;
+    const val = input.value;
+    td.classList.remove('is-editing');
+    if (!commit || val === curVal) { renderTasksTable(); return; }
+    await commitCellEdit(taskId, field, val);
+  };
+  input.addEventListener('keydown', (e) => {
+    if (e.key === 'Enter') { e.preventDefault(); finish(true); }
+    else if (e.key === 'Escape') { e.preventDefault(); finish(false); }
+  });
+  input.addEventListener('blur', () => finish(true));
+  if (kind === 'select') input.addEventListener('change', () => finish(true));
+}
+
+async function commitCellEdit(taskId, field, value) {
+  try {
+    const { status, json } = await apiFetch(`/api/tasks/${encodeURIComponent(taskId)}/cell`, {
+      method: 'PUT', timeout: 15000, body: JSON.stringify({ field, value })
+    });
+    if (json.code === 0 && json.data) {
+      const idx = state.tasks.findIndex(t => t.id === taskId);
+      if (idx >= 0) state.tasks[idx] = { ...state.tasks[idx], ...json.data };
+      renderTasksTable();
+      await loadCellSync();
+    } else {
+      showToast(`修改失败：${json.msg || status}`, 'error', 5000);
+      renderTasksTable();
+    }
+  } catch (err) {
+    showToast('修改失败：' + err.message, 'error');
+    renderTasksTable();
+  }
+}
+
+async function retryCellSync(taskId) {
+  try {
+    const { json } = await apiFetch(`/api/tasks/${encodeURIComponent(taskId)}/cell-retry`, { method: 'POST', body: JSON.stringify({}) });
+    if (json.code !== 0) showToast('重试失败：' + (json.msg || '未知错误'), 'error');
+  } catch (err) {
+    showToast('重试失败：' + err.message, 'error');
+  }
+  await loadCellSync();
+}
+
+function bindCellEditing() {
+  const body = el.tasksTableBody;
+  if (!body || body.dataset.cellBound) return;
+  body.dataset.cellBound = '1';
+  body.addEventListener('click', (e) => {
+    const btn = e.target.closest('[data-cell-edit]');
+    if (btn) { e.stopPropagation(); startCellEdit(btn.closest('td')); return; }
+    const retry = e.target.closest('[data-sync-retry]');
+    if (retry) { e.stopPropagation(); retryCellSync(retry.dataset.syncTask); }
+  });
+}
 
 // ---------- 设置 → 列显示（管理员） ----------
-function buildColumnsDraft(names) {
+function buildColumnsDraft(names, editable) {
   const cands = listColumnCandidates();
   const byName = new Map(cands.map(f => [f.field_name, f]));
+  const ed = new Set(editable || (state.listColumns?.editable) || []);
   const draft = [];
   const used = new Set();
-  names.forEach(n => { if (byName.has(n) && !used.has(n)) { draft.push({ name: n, on: true }); used.add(n); } });
-  cands.forEach(f => { if (!used.has(f.field_name)) draft.push({ name: f.field_name, on: false }); });
+  names.forEach(n => { if (byName.has(n) && !used.has(n)) { draft.push({ name: n, on: true, edit: ed.has(n) }); used.add(n); } });
+  cands.forEach(f => { if (!used.has(f.field_name)) draft.push({ name: f.field_name, on: false, edit: ed.has(f.field_name) }); });
   return draft;
+}
+
+// 字段能否在列表里编辑：文本 / 数字 / 单选 / 日期；状态（有专门下拉）、排序（拖动）、编号字段除外
+function cellKindOf(f) {
+  const t = Number(f?.type) || 0;
+  const u = f?.ui_type || '';
+  if (t === 1 || u === 'Text') return 'text';
+  if (t === 2 || u === 'Number') return 'number';
+  if (t === 3 || u === 'SingleSelect') return 'select';
+  if (t === 5 || u === 'DateTime') return 'date';
+  return '';
+}
+function isEditCapable(f) {
+  if (!f || !cellKindOf(f)) return false;
+  const fm = fieldMappingCfg();
+  return f.field_name !== statusFieldName() && f.field_name !== (fm.sort || '排序') && f.field_name !== (fm.code || '序号');
 }
 
 const FIELD_KIND_LABEL = { select: '单选', multi: '多选', user: '人员', check: '勾选', date: '日期', number: '数字', text: '文本/其他' };
@@ -1797,6 +1985,9 @@ function renderColumnsEditor() {
       <div class="col-cfg-row${c.on ? ' is-on' : ''}" data-idx="${i}">
         <label class="col-cfg-check"><input type="checkbox" data-col-on="${i}"${c.on ? ' checked' : ''}><span class="col-cfg-name">${escapeHTML(c.name)}</span></label>
         <span class="col-cfg-kind">${FIELD_KIND_LABEL[fieldKind(byName.get(c.name))] || ''}</span>
+        ${isEditCapable(byName.get(c.name))
+          ? `<label class="col-cfg-edit${c.on ? '' : ' is-disabled'}" title="勾选后，列表里可直接修改该列，修改会同步回写多维表格"><input type="checkbox" data-col-edit="${i}"${c.edit && c.on ? ' checked' : ''}${c.on ? '' : ' disabled'}><span>可编辑</span><span class="col-cfg-edit-tip">${c.edit && c.on ? '会同步回写多维表格' : ''}</span></label>`
+          : '<span class="col-cfg-edit-na"></span>'}
         <span class="col-cfg-move">
           <button type="button" class="btn btn-sm btn-secondary" data-col-up="${i}"${i === 0 ? ' disabled' : ''} title="上移">↑</button>
           <button type="button" class="btn btn-sm btn-secondary" data-col-down="${i}"${i === state.colDraft.length - 1 ? ' disabled' : ''} title="下移">↓</button>
@@ -1811,6 +2002,13 @@ function bindColumnsEditor() {
   if (!box || box.dataset.bound) return;
   box.dataset.bound = '1';
   box.addEventListener('change', (e) => {
+    const eb = e.target.closest('[data-col-edit]');
+    if (eb) {
+      const j = Number(eb.dataset.colEdit);
+      if (state.colDraft[j]) state.colDraft[j].edit = eb.checked;
+      renderColumnsEditor();
+      return;
+    }
     const cb = e.target.closest('[data-col-on]');
     if (!cb) return;
     const i = Number(cb.dataset.colOn);
@@ -1829,8 +2027,9 @@ function bindColumnsEditor() {
   });
   document.getElementById('btnSaveColumns')?.addEventListener('click', async () => {
     const columns = state.colDraft.filter(c => c.on).map(c => c.name);
+    const editable = state.colDraft.filter(c => c.on && c.edit).map(c => c.name);
     try {
-      const { json } = await apiFetch('/api/list-columns', { method: 'PUT', body: JSON.stringify({ columns }) });
+      const { json } = await apiFetch('/api/list-columns', { method: 'PUT', body: JSON.stringify({ columns, editable }) });
       if (json.code === 0) {
         state.listColumns = json.data;
         showToast('列配置已保存，开发清单已按新列显示', 'success');
@@ -1843,9 +2042,9 @@ function bindColumnsEditor() {
     }
   });
   document.getElementById('btnResetColumns')?.addEventListener('click', () => {
-    state.colDraft = buildColumnsDraft(defaultListColumnNames());
+    state.colDraft = buildColumnsDraft(defaultListColumnNames(), []);
     renderColumnsEditor();
-    showToast('已恢复为默认列，点「保存列配置」后生效', 'info');
+    showToast('已恢复为默认列（均不可编辑），点「保存列配置」后生效', 'info');
   });
 }
 
@@ -1870,6 +2069,7 @@ function renderTasksTable() {
     <tr>
       <th class="th-code">编号</th>
       ${cols.map(f => `<th class="${thClassForColumn(f)}" title="${escapeHTML(f.field_name)}">${escapeHTML(f.field_name)}</th>`).join('')}
+      ${hasSyncColumn() ? '<th class="th-sync" title="可编辑列修改后同步回写多维表格的状态">同步</th>' : ''}
       <th class="th-action">操作</th>
     </tr>
   `;
@@ -1901,6 +2101,7 @@ function renderTasksTable() {
           </div>
         </td>
         ${cols.map(f => listCellHTML(task, f)).join('')}
+        ${hasSyncColumn() ? `<td class="td-sync" data-label="同步">${syncIconHTML(task.id)}</td>` : ''}
         <td class="td-action" data-label="操作">
           <button class="btn-table-action" data-open-task="${escapeHTML(task.id)}" title="进入【${escapeHTML(code)}】协同会话">
             ${ICONS.chat}
@@ -2638,9 +2839,25 @@ function populateConvTaskDropdown() {
   }
 }
 
+// 会话是否与当前登录人相关：本人发起的
+function convIsMine(conv) {
+  const u = state.sessionUser;
+  if (!u || !conv) return false;
+  if (u.open_id && conv.creator_id) return conv.creator_id === u.open_id;
+  return !!(u.name && conv.creator_name === u.name);
+}
+
+const CONV_ONLY_MINE_KEY = 'ibpc_conv_only_mine';
+function loadConvOnlyMine() {
+  try { state.convOnlyMine = localStorage.getItem(CONV_ONLY_MINE_KEY) === '1'; } catch (e) { state.convOnlyMine = false; }
+  const cb = document.getElementById('convOnlyMine');
+  if (cb) cb.checked = state.convOnlyMine;
+}
+
 // 当前筛选下这条会话会不会出现在左侧列表里
 function convMatchesActiveFilter(conv) {
   if (!conv) return false;
+  if (state.convOnlyMine && !convIsMine(conv)) return false;
   if (state.convFilter === 'general') return isGeneralConv(conv);
   if (state.convFilter === 'current') {
     if (!state.selectedTaskId) return false;
@@ -2710,6 +2927,7 @@ function filterAndRenderConversations() {
     state.conversations = state.allConversations.filter(isGeneralConv);
   }
 
+  if (state.convOnlyMine) state.conversations = state.conversations.filter(convIsMine);
   state.conversations = sortConvsDesc(state.conversations);
 
   if (el.convListCountBadge) {

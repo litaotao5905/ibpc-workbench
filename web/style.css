@@ -321,7 +321,7 @@ input[type="checkbox"] { width: 14px; height: 14px; margin: 0; accent-color: var
 .app-container { display: flex; height: 100vh; overflow: hidden; }
 
 .app-sidebar {
-  width: 64px;
+  width: 96px;
   flex-shrink: 0;
   display: flex;
   flex-direction: column;
@@ -371,9 +371,10 @@ input[type="checkbox"] { width: 14px; height: 14px; margin: 0; accent-color: var
   display: flex;
   align-items: center;
   justify-content: center;
-  gap: 0;
-  width: 44px;
-  height: 44px;
+  gap: 4px;
+  width: 80px;
+  height: 58px;
+  flex-direction: column;
   padding: 0;
   border: 0;
   border-radius: 12px;
@@ -387,7 +388,7 @@ input[type="checkbox"] { width: 14px; height: 14px; margin: 0; accent-color: var
 .nav-item.active { background: var(--primary-bg); color: var(--primary); font-weight: 500; box-shadow: inset 0 0 0 1px rgba(51,112,255,.18); }
 .nav-icon { display: inline-flex; width: 22px; height: 22px; align-items: center; justify-content: center; }
 .nav-icon svg { width: 20px; height: 20px; }
-.nav-label { display: none; }
+.nav-label { display: block; font-size: 12px; line-height: 16px; white-space: nowrap; }
 
 /* 彩色导航图标（飞书蓝系点缀） */
 .nav-item[data-view="tasks"] .nav-icon { color: #3370FF; }
@@ -1787,7 +1788,7 @@ input[type="checkbox"] { width: 14px; height: 14px; margin: 0; accent-color: var
   .detail-panel-header { padding: 0 12px; }
 }
 @media (max-width: 1280px) {
-  .app-sidebar { width: 64px; }
+  .app-sidebar { width: 96px; }
   .search-box { width: 220px; }
   .chat-conv-meta-bar { flex-wrap: wrap; gap: 4px 16px; }
   .msg-body { max-width: 84%; }
@@ -2028,3 +2029,32 @@ body.is-admin .member-only { display: none !important; }
 .col-cfg-kind { color: var(--text-2); font-size: 12px; min-width: 96px; }
 .col-cfg-move { display: flex; gap: 4px; }
 .col-cfg-actions { display: flex; gap: 8px; margin-top: 16px; }
+
+/* 侧栏菜单已显示名称，不再需要悬停气泡 */
+.app-sidebar .nav-item[data-tooltip]::before,
+.app-sidebar .nav-item[data-tooltip]::after { display: none; }
+
+/* 会话页：仅查看本人会话 */
+.conv-only-mine { display: flex; align-items: center; gap: 6px; font-size: 13px; color: var(--text-2); cursor: pointer; user-select: none; }
+.conv-only-mine input { margin: 0; }
+
+/* 列显示：可编辑开关 */
+.col-cfg-edit { display: flex; align-items: center; gap: 4px; font-size: 12px; color: var(--text-2); cursor: pointer; min-width: 170px; }
+.col-cfg-edit.is-disabled { opacity: .45; cursor: not-allowed; }
+.col-cfg-edit-tip { color: var(--primary); }
+.col-cfg-edit-na { min-width: 170px; }
+
+/* 列表单元格行内编辑与同步图标 */
+.cell-editable { position: relative; }
+.cell-edit-btn { position: absolute; right: 4px; top: 50%; transform: translateY(-50%); display: none; border: 0; background: var(--surface); color: var(--text-2); border-radius: 6px; padding: 2px 5px; cursor: pointer; box-shadow: 0 1px 3px rgba(0,0,0,.15); font-size: 12px; line-height: 1; }
+.cell-editable:hover .cell-edit-btn { display: inline-flex; }
+.cell-edit-btn:hover { color: var(--primary); }
+.cell-edit-input { width: 100%; min-width: 90px; box-sizing: border-box; padding: 4px 6px; border: 1px solid var(--primary); border-radius: 6px; font: inherit; background: var(--surface); color: var(--text); }
+.th-sync, .td-sync { width: 56px; text-align: center; }
+.sync-ico { display: inline-flex; align-items: center; justify-content: center; width: 26px; height: 26px; border: 0; background: transparent; border-radius: 50%; padding: 0; cursor: default; }
+.sync-ico.sync-ok { color: #00B42A; }
+.sync-ico.sync-queued, .sync-ico.sync-syncing { color: #3370FF; }
+.sync-ico.sync-failed { color: #F53F3F; cursor: pointer; background: rgba(245,63,63,.1); }
+.sync-ico.sync-failed:hover { background: rgba(245,63,63,.2); }
+.sync-spin { animation: sync-rot 1s linear infinite; }
+@keyframes sync-rot { to { transform: rotate(360deg); } }

@@ -44,6 +44,8 @@ type StoreData struct {
 	// ListColumnsSet=false 表示从未配置过，页面按默认列显示。
 	ListColumns    []string `json:"list_columns,omitempty"`
 	ListColumnsSet bool     `json:"list_columns_set,omitempty"`
+	// ListColumnsEditable 列表中可直接编辑的字段（须同时在 ListColumns 里）；可编辑=修改后同步回写多维表格，二者绑定
+	ListColumnsEditable []string `json:"list_columns_editable,omitempty"`
 	// DevDoc 旧版全局单条记录：只在加载时读出并作废（见 discardLegacyDevDocLocked），不再写入
 	DevDoc *model.DevDocRecord `json:"dev_doc,omitempty"`
 }
@@ -460,11 +462,55 @@ func (s *Store) GetListColumns() ([]string, bool) {
 
 // SaveListColumns 保存开发清单列表的显示列
 func (s *Store) SaveListColumns(cols []string) error {
+	return s.SaveListColumnsConfig(cols, s.GetListColumnsEditable())
+}
+
+// GetListColumnsEditable 返回列表中可编辑（并回写多维表格）的字段名
+func (s *Store) GetListColumnsEditable() []string {
+	s.mu.RLock()
+	defer s.mu.RUnlock()
+	return slices.Clone(s.data.ListColumnsEditable)
+}
+
+// SaveListColumnsConfig 同时保存显示列与其中的可编辑列
+func (s *Store) SaveListColumnsConfig(cols, editable []string) error {
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	s.data.ListColumns = slices.Clone(cols)
 	s.data.ListColumnsSet = true
+	s.data.ListColumnsEditable = slices.Clone(editable)
 	return s.save()
+}
+
+// SetTaskField 只改本地任务的一个动态字段值（value=nil 表示清空），mutate 可选，在改完字段后修正任务的归一化字段；返回任务副本
+func (s *Store) SetTaskField(taskID, field string, value interface{}, mutate func(*model.Task)) (*model.Task, error) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	task, ok := s.data.Tasks[taskID]
+	if !ok {
+		return nil, fmt.Errorf("任务不存在: %s", taskID)
+	}
+	updated := cloneTask(task)
+	if updated.Fields == nil {
+		updated.Fields = make(map[string]interface{})
+	}
+	if value == nil {
+		delete(updated.Fields, field)
+	} else {
+		updated.Fields[field] = value
+	}
+	if mutate != nil {
+		mutate(updated) // 由原生字段重新推导标题/优先级/日期等归一化字段
+	}
+	updated.UpdatedAt = time.Now()
+	s.data.Tasks[taskID] = updated
+	if err := s.save(); err != nil {
+		s.data.Tasks[taskID] = task
+		return nil, err
+	}
+	cp := cloneTask(updated)
+	cp.ConversationCount = s.countConversationsLocked(updated)
+	return cp, nil
 }
 
 func (s *Store) SaveBitableFields(fields []model.BitableField) error {

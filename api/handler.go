@@ -153,6 +153,7 @@ func (h *Handler) RegisterRoutes(mux *http.ServeMux) {
 		{"/api/tasks/", h.handleTaskByID, false},
 		{"/api/tasks-sync", h.handleSyncBitable, false},
 		{"/api/tasks-reorder", h.handleReorderTasks, false},
+		{"/api/cell-sync", h.handleCellSync, false},
 		{"/api/bitable/fields", h.handleBitableFields, false},
 		{"/api/list-columns", h.handleListColumns, false},
 		{"/api/bitable/tables", h.handleBitableTables, false},
@@ -559,27 +560,28 @@ func (h *Handler) handleListColumns(w http.ResponseWriter, r *http.Request) {
 		cols, set := h.svc.ListColumns()
 		h.json(w, http.StatusOK, map[string]interface{}{
 			"code": 0,
-			"data": map[string]interface{}{"columns": cols, "configured": set},
+			"data": map[string]interface{}{"columns": cols, "configured": set, "editable": h.svc.ListColumnsEditable()},
 		})
 	case http.MethodPut:
 		if _, ok := h.requireAdmin(w, r); !ok {
 			return
 		}
 		var req struct {
-			Columns []string `json:"columns"`
+			Columns  []string `json:"columns"`
+			Editable []string `json:"editable"`
 		}
 		if err := json.NewDecoder(r.Body).Decode(&req); err != nil {
 			h.error(w, http.StatusBadRequest, "参数解析失败: "+err.Error())
 			return
 		}
-		cols, err := h.svc.SaveListColumns(req.Columns)
+		cols, editable, err := h.svc.SaveListColumnsConfig(req.Columns, req.Editable)
 		if err != nil {
 			h.error(w, http.StatusInternalServerError, "保存失败: "+err.Error())
 			return
 		}
 		h.json(w, http.StatusOK, map[string]interface{}{
 			"code": 0, "msg": "列配置已保存",
-			"data": map[string]interface{}{"columns": cols, "configured": true},
+			"data": map[string]interface{}{"columns": cols, "configured": true, "editable": editable},
 		})
 	default:
 		h.error(w, http.StatusMethodNotAllowed, "Method not allowed")
@@ -634,6 +636,12 @@ func (h *Handler) handleTaskByID(w http.ResponseWriter, r *http.Request) {
 	case "status":
 		// 路由: /api/tasks/{id}/status
 		h.handleTaskStatus(w, r, taskID)
+	case "cell":
+		// 路由: /api/tasks/{id}/cell  PUT {field, value}：修改列表里的可编辑单元格（后台回写多维表格）
+		h.handleTaskCell(w, r, taskID)
+	case "cell-retry":
+		// 路由: /api/tasks/{id}/cell-retry  POST {field?}：重试回写失败的单元格
+		h.handleTaskCellRetry(w, r, taskID)
 	case "conversations":
 		// 路由: /api/tasks/{id}/conversations
 		h.handleTaskConversations(w, r, taskID)
@@ -1252,4 +1260,72 @@ func (h *Handler) devDocInfo(r *http.Request) map[string]interface{} {
 		}
 	}
 	return info
+}
+
+// cellErrStatus 单元格编辑错误对应的 HTTP 状态
+func cellErrStatus(err error) int {
+	switch {
+	case errors.Is(err, service.ErrCellForbidden):
+		return http.StatusForbidden
+	case errors.Is(err, service.ErrCellNotEditable):
+		return http.StatusBadRequest
+	}
+	return http.StatusBadRequest
+}
+
+func (h *Handler) handleTaskCell(w http.ResponseWriter, r *http.Request, taskID string) {
+	if r.Method != http.MethodPut {
+		h.error(w, http.StatusMethodNotAllowed, "Method not allowed")
+		return
+	}
+	u := userFrom(r)
+	if u == nil {
+		h.error(w, http.StatusUnauthorized, "请先登录")
+		return
+	}
+	var req struct {
+		Field string `json:"field"`
+		Value string `json:"value"`
+	}
+	if err := json.NewDecoder(r.Body).Decode(&req); err != nil {
+		h.error(w, http.StatusBadRequest, "参数解析失败: "+err.Error())
+		return
+	}
+	updated, err := h.svc.EditTaskCell(service.ActorFromUser(u), u.Role == model.RoleAdmin, taskID, req.Field, req.Value)
+	if err != nil {
+		h.error(w, cellErrStatus(err), err.Error())
+		return
+	}
+	h.json(w, http.StatusOK, map[string]interface{}{"code": 0, "msg": "已修改，正在同步到多维表格", "data": updated})
+}
+
+func (h *Handler) handleTaskCellRetry(w http.ResponseWriter, r *http.Request, taskID string) {
+	if r.Method != http.MethodPost {
+		h.error(w, http.StatusMethodNotAllowed, "Method not allowed")
+		return
+	}
+	u := userFrom(r)
+	if u == nil {
+		h.error(w, http.StatusUnauthorized, "请先登录")
+		return
+	}
+	var req struct {
+		Field string `json:"field"`
+	}
+	_ = json.NewDecoder(r.Body).Decode(&req)
+	n, err := h.svc.RetryTaskCells(service.ActorFromUser(u), u.Role == model.RoleAdmin, taskID, req.Field)
+	if err != nil {
+		h.error(w, cellErrStatus(err), err.Error())
+		return
+	}
+	h.json(w, http.StatusOK, map[string]interface{}{"code": 0, "msg": "已重新排队同步", "data": map[string]interface{}{"retried": n}})
+}
+
+// handleCellSync 各开发项里单元格的回写状态（页面画行尾同步图标用）
+func (h *Handler) handleCellSync(w http.ResponseWriter, r *http.Request) {
+	if r.Method != http.MethodGet {
+		h.error(w, http.StatusMethodNotAllowed, "Method not allowed")
+		return
+	}
+	h.json(w, http.StatusOK, map[string]interface{}{"code": 0, "data": h.svc.CellSyncStates()})
 }

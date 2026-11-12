@@ -730,6 +730,36 @@ func (b *BitableService) UpdateRecordSelect(recordID, fieldName, option string) 
 	return b.putRecordFields(appToken, realTableID, recordID, map[string]interface{}{field.FieldName: value})
 }
 
+// RefreshNormalized 本地改了原生字段后，按原生字段重新推导任务的标题、说明、优先级、日期、模块（与同步时同一套规则），
+// 其余属性（编号、负责人、状态、排序等）保持不变。
+func (b *BitableService) RefreshNormalized(t *model.Task, m config.FieldMapping) {
+	fresh := b.mapRecordToTask(bitableRecordItem{RecordID: t.BitableRecordID, Fields: t.Fields}, m)
+	t.Title = fresh.Title
+	t.Description = fresh.Description
+	t.Priority = fresh.Priority
+	t.StartDate = fresh.StartDate
+	t.Deadline = fresh.Deadline
+	t.Module = fresh.Module
+}
+
+// UpdateRecordValue 把已转换好类型的值写到记录的某个字段（文本 string、数字 float64、日期毫秒时间戳 int64、
+// 单选选项名 string；nil=清空）。类型转换与选项校验由调用方完成。
+func (b *BitableService) UpdateRecordValue(recordID, fieldName string, value interface{}) error {
+	if strings.TrimSpace(recordID) == "" {
+		return fmt.Errorf("无法回写多维表格：缺少 record_id")
+	}
+	appToken := b.cfg.Bitable.AppToken
+	tableID := b.cfg.Bitable.TableID
+	if appToken == "" || tableID == "" {
+		return fmt.Errorf("多维表格 app_token 或 table_id 未配置")
+	}
+	realTableID, err := b.resolveTableID(appToken, tableID)
+	if err != nil {
+		return fmt.Errorf("解析数据表失败: %w", err)
+	}
+	return b.putRecordFields(appToken, realTableID, recordID, map[string]interface{}{fieldName: value})
+}
+
 // putRecordFields 更新一条记录的指定字段
 func (b *BitableService) putRecordFields(appToken, tableID, recordID string, fields map[string]interface{}) error {
 	path := fmt.Sprintf("/open-apis/bitable/v1/apps/%s/tables/%s/records/%s", url.PathEscape(appToken), url.PathEscape(tableID), url.PathEscape(recordID))

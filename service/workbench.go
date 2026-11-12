@@ -105,6 +105,13 @@ type WorkbenchService struct {
 	sortWB         *sortWriteback
 	sortWriteFn    func(field string, values map[string]float64) error
 
+	// 列表单元格编辑回写（见 cellsync.go）；cellWriteFn 非空时替代真实回写（测试用）
+	cellMu      sync.Mutex
+	cellWriteMu sync.Mutex
+	cells       map[string]*cellEntry
+	cellWriteFn func(recordID, field string, value interface{}) error
+	fieldsFn    func() []model.BitableField // 非空时替代 GetBitableFields（测试用）
+
 	// actorMu 串行化「当前飞书个人令牌」的切换。多用户各自的 user_access_token 存在 store 里，
 	// 请求与后台续期在这把锁内把 client 切到对应用户，避免并发覆盖。
 	actorMu sync.Mutex
@@ -314,6 +321,8 @@ func (s *WorkbenchService) SyncFromBitable(onlyMine bool, forceRefresh bool) (in
 
 	// 拖动排序还没回写到多维表格的值，以本地为准（避免同步把刚拖好的顺序拉回去）
 	s.applyPendingSortOrders(remoteTasks)
+	// 列表里改过的单元格还没回写成功（排队/回写中/失败待重试）的，以工作台为准
+	s.applyPendingCells(remoteTasks)
 
 	// 新增的行「排序」为空：插到所在功能菜单组末尾并回写多维表格（只在全量同步时做，避免按人过滤时误判分组末尾）
 	if !onlyMine {
@@ -358,6 +367,57 @@ func (s *WorkbenchService) SyncFromBitableAfter(onlyMine, forceRefresh bool, req
 
 // ListColumns 开发清单列表显示的字段（全员共用）；第二个返回值为是否配置过
 func (s *WorkbenchService) ListColumns() ([]string, bool) { return s.store.GetListColumns() }
+
+// ListColumnsEditable 列表中可编辑（修改后回写多维表格）的字段
+func (s *WorkbenchService) ListColumnsEditable() []string { return s.store.GetListColumnsEditable() }
+
+// SaveListColumnsConfig 保存显示列与其中的可编辑列：可编辑列必须在显示列里，且字段类型只能是文本/数字/日期/单选，
+// 状态、排序、编号字段不允许（状态有专门的下拉，排序走拖动）。返回实际保存的两份列表。
+func (s *WorkbenchService) SaveListColumnsConfig(cols, editable []string) ([]string, []string, error) {
+	cols = dedupeNames(cols)
+	inCols := map[string]bool{}
+	for _, c := range cols {
+		inCols[c] = true
+	}
+	byName := map[string]model.BitableField{}
+	for _, f := range s.bitableFields() {
+		byName[f.FieldName] = f
+	}
+	snap := s.cfg.Snapshot()
+	okEdit := make([]string, 0, len(editable))
+	for _, name := range dedupeNames(editable) {
+		f, found := byName[name]
+		if !inCols[name] || !found || !editableFieldType(f, &snap) {
+			continue
+		}
+		okEdit = append(okEdit, name)
+	}
+	if err := s.store.SaveListColumnsConfig(cols, okEdit); err != nil {
+		return nil, nil, err
+	}
+	return cols, okEdit, nil
+}
+
+func (s *WorkbenchService) bitableFields() []model.BitableField {
+	if s.fieldsFn != nil {
+		return s.fieldsFn()
+	}
+	return s.GetBitableFields()
+}
+
+func dedupeNames(in []string) []string {
+	seen := map[string]bool{}
+	out := make([]string, 0, len(in))
+	for _, c := range in {
+		c = strings.TrimSpace(c)
+		if c == "" || seen[c] {
+			continue
+		}
+		seen[c] = true
+		out = append(out, c)
+	}
+	return out
+}
 
 // SaveListColumns 保存开发清单列表显示的字段：去空白、去重，保持顺序
 func (s *WorkbenchService) SaveListColumns(cols []string) ([]string, error) {

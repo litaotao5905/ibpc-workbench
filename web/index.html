@@ -31,6 +31,15 @@
       </div>
 
       <nav class="sidebar-menu">
+        <button class="nav-item" data-view="conversations" data-tooltip="开发会话" aria-label="开发会话">
+          <span class="nav-icon" aria-hidden="true">
+            <svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round">
+              <path d="M21 15a2 2 0 0 1-2 2H7l-4 4V5a2 2 0 0 1 2-2h14a2 2 0 0 1 2 2z"></path>
+              <path d="M8 9h8M8 13h5"></path>
+            </svg>
+          </span>
+          <span class="nav-label">开发会话</span>
+        </button>
         <button class="nav-item active" data-view="tasks" data-tooltip="开发清单" aria-label="开发清单">
           <span class="nav-icon" aria-hidden="true">
             <svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round">
@@ -40,15 +49,6 @@
             </svg>
           </span>
           <span class="nav-label">开发清单</span>
-        </button>
-        <button class="nav-item" data-view="conversations" data-tooltip="开发会话" aria-label="开发会话">
-          <span class="nav-icon" aria-hidden="true">
-            <svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round">
-              <path d="M21 15a2 2 0 0 1-2 2H7l-4 4V5a2 2 0 0 1 2-2h14a2 2 0 0 1 2 2z"></path>
-              <path d="M8 9h8M8 13h5"></path>
-            </svg>
-          </span>
-          <span class="nav-label">开发会话</span>
         </button>
         <button class="nav-item" data-view="settings" data-tooltip="个人配置" aria-label="个人配置">
           <span class="nav-icon" aria-hidden="true">
@@ -200,6 +200,9 @@
                 <button class="conv-tab-btn" data-filter="current" id="tabFilterCurrent">当前项</button>
                 <button class="conv-tab-btn" data-filter="general" id="tabFilterGeneral">通用问答</button>
               </div>
+              <label class="conv-only-mine" title="勾选后，只显示本人发起的会话">
+                <input type="checkbox" id="convOnlyMine"> <span>仅查看本人会话</span>
+              </label>
             </div>
 
             <div class="conv-list-header">
@@ -583,7 +586,7 @@
 
             <!-- 列显示（仅管理员，全员共用一份） -->
             <div class="pane admin-only" id="settingsPaneColumns">
-              <p class="section-intro">开发清单显示哪些列、什么顺序，取自多维表格的全部字段，全员共用一份。「编号」「操作」固定，其余列都可自行勾选与排序；换了多维表格后，这里会自动列出新表的字段。</p>
+              <p class="section-intro">开发清单显示哪些列、什么顺序，取自多维表格的全部字段，全员共用一份。「编号」「操作」固定，其余列都可自行勾选与排序；换了多维表格后，这里会自动列出新表的字段。文本、数字、日期、单选类字段可勾选「可编辑」：<b>设为可编辑的字段，在列表里修改后会同步回写多维表格</b>（管理员可改所有开发项，其他人只能改自己负责的；单选只能选已有选项）。「开发状态」已有专用下拉，人员、多选、勾选类字段暂不支持编辑。每行末尾的同步图标显示回写状态，失败时点图标重试。</p>
               <div class="col-cfg-list" id="colCfgList"></div>
               <div class="col-cfg-actions">
                 <button type="button" class="btn btn-primary" id="btnSaveColumns">保存列配置</button>
