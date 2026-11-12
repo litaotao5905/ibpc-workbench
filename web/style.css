@@ -986,7 +986,7 @@ input[type="checkbox"] { width: 14px; height: 14px; margin: 0; accent-color: var
 .msg-sentinel { height: 1px; margin: 0; pointer-events: none; }
 
 .msg-row { display: flex; align-items: flex-start; gap: 10px; margin-bottom: 20px; }
-.msg-user { flex-direction: row-reverse; }
+.msg-user { flex-direction: row; } /* 头像统一在左侧 */
 .msg-row.is-queued { opacity: .75; }
 .msg-avatar-img,
 .msg-avatar { width: 32px; height: 32px; border-radius: 50%; flex-shrink: 0; object-fit: cover; }
@@ -1001,9 +1001,9 @@ input[type="checkbox"] { width: 14px; height: 14px; margin: 0; accent-color: var
 }
 .msg-avatar.avatar-bot { background: var(--warning-bg); color: var(--warning); }
 .msg-body { display: flex; flex-direction: column; min-width: 0; max-width: min(720px, 76%); }
-.msg-user .msg-body { align-items: flex-end; }
+.msg-user .msg-body { align-items: flex-start; }
 .msg-meta { display: flex; gap: 8px; margin-bottom: 4px; font-size: var(--fs-small); color: var(--text-3); }
-.msg-user .msg-meta { flex-direction: row-reverse; }
+.msg-user .msg-meta { flex-direction: row; }
 
 .msg-bubble {
   position: relative;
@@ -1016,7 +1016,7 @@ input[type="checkbox"] { width: 14px; height: 14px; margin: 0; accent-color: var
   max-width: 100%;
 }
 .msg-bot .msg-bubble { background: var(--surface); border: 1px solid var(--border); border-top-left-radius: 4px; }
-.msg-user .msg-bubble { background: var(--primary-bg-hover); border-top-right-radius: 4px; }
+.msg-user .msg-bubble { background: var(--primary-bg-hover); border-top-left-radius: 4px; }
 
 .msg-bubble-toolbar {
   position: absolute;
