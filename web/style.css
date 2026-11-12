@@ -2106,3 +2106,15 @@ body.is-admin .member-only { display: none !important; }
 .reply-wait-dots i { width:5px; height:5px; border-radius:50%; background:var(--primary); opacity:.25; animation:rwdot 1.2s infinite; }
 .reply-wait-dots i:nth-child(2){ animation-delay:.2s } .reply-wait-dots i:nth-child(3){ animation-delay:.4s }
 @keyframes rwdot { 0%,80%,100%{opacity:.25} 40%{opacity:1} }
+
+/* 会话置顶 + 标题编辑 */
+.thread-pin { border: none; background: transparent; color: var(--text-3); cursor: pointer; padding: 2px; border-radius: 4px; line-height: 0; flex-shrink: 0; opacity: 0; transition: opacity .12s; margin-top: 3px; }
+.thread-item:hover .thread-pin, .thread-pin.on { opacity: 1; }
+.thread-pin:hover { background: var(--bg-hover); color: var(--primary); }
+.thread-pin.on { color: var(--primary); }
+.thread-pin.on svg { fill: currentColor; }
+.thread-item.is-pinned { background: color-mix(in srgb, var(--primary-bg) 45%, transparent); }
+.thread-item.is-pinned.active { background: var(--primary-bg); }
+.chat-topic-title { cursor: text; }
+.chat-topic-title:hover { background: var(--bg-hover); border-radius: 4px; }
+.chat-topic-title-input { width: min(420px, 100%); font: inherit; font-weight: 600; padding: 1px 6px; border: 1px solid var(--primary); border-radius: 4px; outline: none; background: var(--surface, #fff); color: var(--text); }

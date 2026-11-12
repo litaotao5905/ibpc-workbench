@@ -233,6 +233,7 @@ type Conversation struct {
 	TaskRowDirty  bool     `json:"task_row_dirty,omitempty"`
 
 	Title         string    `json:"title"`                    // 会话主题
+	CustomTitle   string    `json:"custom_title,omitempty"`   // 用户自定义标题（只读视图字段，由映射表填充；空=用默认标题）
 	RootMessageID string    `json:"root_message_id"`          // 飞书群内该话题帖子根消息ID
 	ThreadID      string    `json:"thread_id,omitempty"`      // 飞书群内话题 Thread ID (omt_...)
 	ChatID        string    `json:"chat_id"`                  // 飞书群聊 ID

@@ -326,6 +326,7 @@ const el = {
 
 // 线性图标（stroke 1.75，与 index.html 保持一致）
 const ICONS = {
+  pin: '<svg class="i" width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round"><path d="M12 17v5"/><path d="M9 3h6l-1 6 3 3v2H7v-2l3-3z"/></svg>',
   copy: '<svg class="i" width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round"><rect x="9" y="9" width="12" height="12" rx="2"/><path d="M5 15H4a2 2 0 0 1-2-2V4a2 2 0 0 1 2-2h9a2 2 0 0 1 2 2v1"/></svg>',
   check: '<svg class="i" width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round"><polyline points="20 6 9 17 4 12"/></svg>',
   refresh: '<svg class="i" width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round"><polyline points="23 4 23 10 17 10"/><polyline points="1 20 1 14 7 14"/><path d="M3.51 9a9 9 0 0 1 14.85-3.36L23 10M1 14l4.64 4.36A9 9 0 0 0 20.49 15"/></svg>',
@@ -636,6 +637,17 @@ function installDelegatedHandlers() {
     if (mdImg && !mdImg.closest('a') && isSafeUrl(mdImg.getAttribute('src'))) {
       e.preventDefault();
       openImageViewer(mdImg);
+      return;
+    }
+    const pinBtn = e.target.closest('[data-pin-conv]');
+    if (pinBtn) {
+      e.preventDefault();
+      e.stopPropagation();
+      toggleConvPin(pinBtn.dataset.pinConv);
+      return;
+    }
+    if (e.target.closest('#chatConvTitle') && !state.titleEditing) {
+      startTitleEdit();
       return;
     }
     const copyBtn = e.target.closest('[data-copy]');
@@ -960,6 +972,7 @@ async function init() {
     loadConfig(),
     loadFeishuAuthStatus(),
     fetchUserAvatars(),
+    loadConvPins(),
     loadBitableFields(),
     loadListColumns(),
     loadCellSync(),
@@ -2391,8 +2404,40 @@ function convActivityTime(c) {
   return new Date(c.last_message_at || c.updated_at || c.created_at || 0).getTime() || 0;
 }
 
+// 会话显示标题：用户自定义的优先，没改过就是默认标题
+function convTitleOf(c) {
+  return (c && (c.custom_title || c.title)) || '';
+}
+
+// 置顶（每人独立）：state.convPins = { convId: 置顶时间毫秒 }
 function sortConvsDesc(list) {
-  return [...list].sort((a, b) => convActivityTime(b) - convActivityTime(a));
+  const pins = state.convPins || {};
+  return [...list].sort((a, b) => {
+    const pa = pins[a.id] || 0;
+    const pb = pins[b.id] || 0;
+    if (!!pa !== !!pb) return pa ? -1 : 1;
+    if (pa && pb && pa !== pb) return pb - pa; // 后置顶的在前
+    return convActivityTime(b) - convActivityTime(a);
+  });
+}
+
+async function loadConvPins() {
+  try {
+    const { json } = await apiFetch('/api/conversation-pins');
+    if (json.code === 0 && json.data && typeof json.data === 'object') state.convPins = json.data;
+  } catch (e) { /* 置顶读取失败不影响使用 */ }
+}
+
+async function toggleConvPin(convId) {
+  const pinned = !(state.convPins && state.convPins[convId]);
+  try {
+    const { json } = await apiFetch(`/api/conversations/${encodeURIComponent(convId)}/pin`, { method: 'PUT', body: JSON.stringify({ pinned }) });
+    if (json.code !== 0) { showToast('置顶失败: ' + (json.msg || ''), 'error'); return; }
+    state.convPins = json.data || {};
+    filterAndRenderConversations();
+  } catch (err) {
+    showToast('置顶失败: ' + err.message, 'error');
+  }
 }
 
 // 会话绑定的开发项（多对多）：优先 task_ids，旧数据只有 task_id
@@ -2978,7 +3023,7 @@ function renderConversationsList(force = false) {
   const sig = JSON.stringify([
     state.convFilter, state.selectedConvId, state.selectedTaskId, state.tasks.length,
     Object.keys(state.userAvatars || {}).length, state.userAuth?.avatar_url || '',
-    state.conversations.map(c => [c.id, c.title, c.message_count, c.last_message_at, !!c.has_new, convBindSig(c)]),
+    state.conversations.map(c => [c.id, convTitleOf(c), (state.convPins || {})[c.id] || 0, c.message_count, c.last_message_at, !!c.has_new, convBindSig(c)]),
   ]);
   if (!force && sig === state.convListSig) return;
   if (!force && hasSelectionIn(el.convThreadsList)) return;
@@ -3007,6 +3052,7 @@ function renderConversationsList(force = false) {
     const timeStr = escapeHTML(formatTime(c.last_message_at || c.updated_at || c.created_at));
     // 新消息标记：后端低频检查（只比对话题最新一条消息）得出；当前打开的会话不显示
     const hasNew = !!c.has_new && c.id !== state.selectedConvId;
+    const pinned = !!(state.convPins && state.convPins[c.id]);
 
     // 话题归属人判定逻辑 (优先顺序):
     // 1. 如果绑定了开发任务 (c.task_id 或 c.task_code)，归属人即为该开发项的主责任人 (Assignee)
@@ -3087,7 +3133,7 @@ function renderConversationsList(force = false) {
       : '';
 
     return `
-      <div class="thread-item ${isActive}${hasNew ? ' has-new' : ''}" data-id="${escapeHTML(c.id)}" data-conv-id="${escapeHTML(c.id)}">
+      <div class="thread-item ${isActive}${hasNew ? ' has-new' : ''}${pinned ? ' is-pinned' : ''}" data-id="${escapeHTML(c.id)}" data-conv-id="${escapeHTML(c.id)}">
         <div class="thread-avatar-box">
           ${avatarHTML}
         </div>
@@ -3095,7 +3141,8 @@ function renderConversationsList(force = false) {
           <div class="thread-row-top">
             <div class="thread-title-wrap">
               ${unreadDotHTML}
-              <span class="thread-title" title="${escapeHTML(c.title)}">${escapeHTML(c.title)}</span>
+              <span class="thread-title" title="${escapeHTML(convTitleOf(c))}">${escapeHTML(convTitleOf(c))}</span>
+              <button type="button" class="thread-pin${pinned ? ' on' : ''}" data-pin-conv="${escapeHTML(c.id)}" title="${pinned ? '取消置顶' : '置顶'}">${ICONS.pin}</button>
             </div>
           </div>
           <div class="thread-row-mid">
@@ -3172,8 +3219,10 @@ async function selectConversation(convId, opts = {}) {
 
   if (conv) {
     if (el.chatConvTitle) {
-      el.chatConvTitle.textContent = conv.title;
-      el.chatConvTitle.title = conv.title || '';
+      if (!state.titleEditing) {
+        el.chatConvTitle.textContent = convTitleOf(conv);
+        el.chatConvTitle.title = '点击修改标题';
+      }
     }
 
     // 自动将顶部任务切换器与右侧详情面板同步至会话关联的任务（按 task_id，退回按开发编号匹配）
@@ -3279,8 +3328,8 @@ function renderTaskDetailSidebar() {
   const taskConvs = convsOfTask(task);
   const taskTopicsHTML = taskConvs.length > 0
     ? taskConvs.map(c => `
-        <div class="detail-topic-pill ${c.id === state.selectedConvId ? 'active' : ''}" data-conv-id="${escapeHTML(c.id)}" title="${escapeHTML(c.title)}">
-          <span class="topic-title">${escapeHTML(c.title)}</span>
+        <div class="detail-topic-pill ${c.id === state.selectedConvId ? 'active' : ''}" data-conv-id="${escapeHTML(c.id)}" title="${escapeHTML(convTitleOf(c))}">
+          <span class="topic-title">${escapeHTML(convTitleOf(c))}</span>
           <span class="topic-count">${Number(c.message_count) || 0} 条</span>
         </div>
       `).join('')
@@ -3866,6 +3915,56 @@ function renderEmptyConversation() {
   `;
 }
 
+// ---- 会话标题自定义（点击标题进入编辑，≤20 字，回车/失焦保存，Esc 取消）----
+function startTitleEdit() {
+  const conv = currentConv();
+  if (!conv || !el.chatConvTitle) return;
+  state.titleEditing = true;
+  const h = el.chatConvTitle;
+  const input = document.createElement('input');
+  input.type = 'text';
+  input.className = 'chat-topic-title-input';
+  input.maxLength = 20;
+  input.value = convTitleOf(conv);
+  input.placeholder = conv.title || '会话标题';
+  h.textContent = '';
+  h.appendChild(input);
+  input.focus();
+  input.select();
+  let done = false;
+  const finish = async (save) => {
+    if (done) return;
+    done = true;
+    state.titleEditing = false;
+    const next = input.value.trim();
+    const before = conv.custom_title || '';
+    // 与默认标题相同 = 没自定义（清除映射）
+    const store = next === (conv.title || '') ? '' : next;
+    if (save && store !== before) {
+      try {
+        const { json } = await apiFetch(`/api/conversations/${encodeURIComponent(conv.id)}/title`, { method: 'PUT', body: JSON.stringify({ title: store }) });
+        if (json.code === 0) {
+          const t = (json.data && json.data.custom_title) || '';
+          [state.allConversations, state.conversations].forEach(list => (list || []).forEach(c => { if (c.id === conv.id) c.custom_title = t; }));
+          conv.custom_title = t;
+        } else {
+          showToast('修改标题失败: ' + (json.msg || ''), 'error');
+        }
+      } catch (err) {
+        showToast('修改标题失败: ' + err.message, 'error');
+      }
+    }
+    h.textContent = convTitleOf(conv);
+    h.title = '点击修改标题';
+    filterAndRenderConversations();
+  };
+  input.addEventListener('keydown', (ev) => {
+    if (ev.key === 'Enter') { ev.preventDefault(); finish(true); }
+    else if (ev.key === 'Escape') { ev.preventDefault(); finish(false); }
+  });
+  input.addEventListener('blur', () => finish(true));
+}
+
 // 发送消息与排队机制
 async function sendMessage() {
   const content = el.chatInput.value.trim();
@@ -3890,8 +3989,9 @@ async function sendMessage() {
     status: 'queued'
   }, extra);
   // 加入发送排队队列：先文字，再逐个附件
-  if (content) state.sendQueue.push(mk({ content }));
-  files.forEach(f => state.sendQueue.push(mk({ content: '📎 ' + f.name, file: f })));
+  // 文字 + 附件合并成一条消息（没写文字就不带文字，不替用户补话）
+  const shown = [content, ...files.map(f => '📎 ' + f.name)].filter(Boolean).join('\n');
+  state.sendQueue.push(mk(files.length ? { content: shown, text: content, files } : { content, text: content }));
   renderMessages();
   el.messageStream.scrollTop = el.messageStream.scrollHeight;
 
@@ -3939,7 +4039,7 @@ setInterval(() => { if (state.waitReply) { checkWaitReply(state.waitReply.convId
 
 // ---- 聊天附件（方案一：上传到飞书并以话题回复发出）----
 const ATTACH_MAX_IMAGE = 10 * 1024 * 1024;
-const ATTACH_MAX_FILE = 30 * 1024 * 1024;
+const ATTACH_MAX_FILE = 20 * 1024 * 1024;
 let pendingFiles = [];
 
 function isImageFile(f) {
@@ -3951,7 +4051,7 @@ function addPendingFiles(list) {
     if (!f || !f.size) { showToast(`「${f ? f.name : '文件'}」为空文件，已忽略`, 'info'); return; }
     const img = isImageFile(f);
     const limit = img ? ATTACH_MAX_IMAGE : ATTACH_MAX_FILE;
-    if (f.size > limit) { showToast(`「${f.name}」超过飞书限制（${img ? '图片 10MB' : '文件 30MB'}）`, 'error'); return; }
+    if (f.size > limit) { showToast(`「${f.name}」超过飞书限制（${img ? '图片 10MB' : '文件 20MB'}）`, 'error'); return; }
     pendingFiles.push(f);
   });
   renderAttachChips();
@@ -4003,13 +4103,10 @@ function initAttachments() {
 
 // 发送失败：内容回填输入框（输入框为空且仍在该会话时）
 function restoreFailedContent(item) {
-  if (item.file) {
-    if (state.selectedConvId === item.convId) { pendingFiles.push(item.file); renderAttachChips(); }
-    return;
-  }
-  if (state.selectedConvId === item.convId && el.chatInput && !el.chatInput.value.trim()) {
-    el.chatInput.value = item.content;
-  }
+  if (state.selectedConvId !== item.convId) return;
+  if (Array.isArray(item.files) && item.files.length) { pendingFiles.push(...item.files); renderAttachChips(); }
+  const txt = item.files ? (item.text || '') : item.content;
+  if (txt && el.chatInput && !el.chatInput.value.trim()) el.chatInput.value = txt;
 }
 
 function friendlySendError(msg) {
@@ -4039,10 +4136,11 @@ async function processSendQueue() {
     try {
       let reqUrl = `/api/conversations/${encodeURIComponent(current.convId)}/messages`;
       let reqOpts = { method: 'POST', timeout: 60000, body: JSON.stringify({ content: current.content }) };
-      if (current.file) {
+      if (current.files && current.files.length) {
         const fd = new FormData();
-        fd.append('file', current.file, current.file.name);
-        reqUrl = `/api/conversations/${encodeURIComponent(current.convId)}/attachments`;
+        fd.append('content', current.text || '');
+        current.files.forEach(f => fd.append('file', f, f.name));
+        reqUrl = `/api/conversations/${encodeURIComponent(current.convId)}/send`;
         reqOpts = { method: 'POST', timeout: 180000, body: fd };
       }
       const { status, json } = await apiFetch(reqUrl, reqOpts);
@@ -4056,7 +4154,7 @@ async function processSendQueue() {
         // 未授权 / 授权失效：后续排队消息同样会失败，一并退回
         const rest = state.sendQueue.filter(q => q.convId === current.convId);
         state.sendQueue = state.sendQueue.filter(q => q.convId !== current.convId);
-        restoreFailedContent({ ...current, content: [current.content, ...rest.map(q => q.content)].join('\n\n') });
+        restoreFailedContent({ ...current, text: [current.text, ...rest.map(q => q.text)].filter(Boolean).join('\n\n'), content: [current.content, ...rest.map(q => q.content)].join('\n\n') });
         if (state.selectedConvId === current.convId) renderMessages();
       } else {
         showToast('发送失败: ' + friendlySendError(json.msg), 'error');

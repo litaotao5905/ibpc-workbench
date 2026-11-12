@@ -161,6 +161,7 @@ func (h *Handler) RegisterRoutes(mux *http.ServeMux) {
 		{"/api/bitable/status-options", h.handleStatusOptions, false},
 		{"/api/tasks-dispatch", h.handleDispatchTask, false},
 		{"/api/conversations", h.handleConversationsList, false},
+		{"/api/conversation-pins", h.handleConversationPins, false},
 		{"/api/conversations/", h.handleConversations, false},
 
 		// 飞书个人身份授权（绑定令牌需已登录；回调本身公开，用 state 区分登录与绑定）
@@ -235,7 +236,7 @@ func originAllowed(origin, reqHost string) bool {
 func (h *Handler) guard(next http.HandlerFunc, public bool) http.HandlerFunc {
 	return func(w http.ResponseWriter, r *http.Request) {
 		// 附件上传：multipart、体积上限由处理函数按飞书限制自行控制，读写超时放宽到 3 分钟
-		isUpload := r.Method == http.MethodPost && strings.HasPrefix(r.URL.Path, "/api/conversations/") && strings.HasSuffix(r.URL.Path, "/attachments")
+		isUpload := r.Method == http.MethodPost && strings.HasPrefix(r.URL.Path, "/api/conversations/") && strings.HasSuffix(r.URL.Path, "/send")
 		if isUpload {
 			rc := http.NewResponseController(w)
 			_ = rc.SetReadDeadline(time.Now().Add(syncWriteTimeout))
@@ -907,9 +908,17 @@ func (h *Handler) handleConversations(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
-	// 附件上传：POST /api/conversations/{id}/attachments（multipart，字段 file）
-	if len(parts) == 2 && parts[1] == "attachments" {
-		h.handleConversationAttachment(w, r, convID)
+	// 文字+附件合并发送：POST /api/conversations/{id}/send（multipart）
+	if len(parts) == 2 && parts[1] == "send" {
+		h.handleConversationSend(w, r, convID)
+		return
+	}
+	if len(parts) == 2 && parts[1] == "title" {
+		h.handleConversationTitle(w, r, convID)
+		return
+	}
+	if len(parts) == 2 && parts[1] == "pin" {
+		h.handleConversationPin(w, r, convID)
 		return
 	}
 
@@ -1348,8 +1357,9 @@ func (h *Handler) handleCellSync(w http.ResponseWriter, r *http.Request) {
 	h.json(w, http.StatusOK, map[string]interface{}{"code": 0, "data": h.svc.CellSyncStates()})
 }
 
-// handleConversationAttachment 上传图片/文件并以本人身份作为话题回复发送（图片 ≤10MB，文件 ≤30MB，与飞书一致）
-func (h *Handler) handleConversationAttachment(w http.ResponseWriter, r *http.Request, convID string) {
+// handleConversationSend 文字 + 附件合并发送（multipart：content 文本字段、file 可多个）。
+// 图片 ≤10MB，文件 ≤20MB；总量上限 100MB。
+func (h *Handler) handleConversationSend(w http.ResponseWriter, r *http.Request, convID string) {
 	if r.Method != http.MethodPost {
 		h.error(w, http.StatusMethodNotAllowed, "Method not allowed")
 		return
@@ -1358,26 +1368,90 @@ func (h *Handler) handleConversationAttachment(w http.ResponseWriter, r *http.Re
 		h.error(w, http.StatusNotFound, "会话不存在")
 		return
 	}
-	r.Body = http.MaxBytesReader(w, r.Body, feishu.MaxUploadFileBytes+(1<<20))
-	file, hdr, err := r.FormFile("file")
-	if err != nil {
-		h.error(w, http.StatusBadRequest, "读取上传文件失败（文件可能超过 30MB）: "+err.Error())
+	const maxTotal = 100 << 20
+	r.Body = http.MaxBytesReader(w, r.Body, maxTotal)
+	if err := r.ParseMultipartForm(32 << 20); err != nil {
+		h.error(w, http.StatusBadRequest, "读取上传内容失败（总量可能超过 100MB）: "+err.Error())
 		return
 	}
-	defer file.Close()
-	data, err := io.ReadAll(io.LimitReader(file, feishu.MaxUploadFileBytes+1))
-	if err != nil {
-		h.error(w, http.StatusBadRequest, "读取上传文件失败: "+err.Error())
-		return
+	if r.MultipartForm != nil {
+		defer r.MultipartForm.RemoveAll()
 	}
-	msg, err := h.svc.SendAttachment(service.ActorFromUser(userFrom(r)), convID, hdr.Filename, data)
+	var files []service.UploadFile
+	if r.MultipartForm != nil {
+		for _, hdr := range r.MultipartForm.File["file"] {
+			f, err := hdr.Open()
+			if err != nil {
+				h.error(w, http.StatusBadRequest, "读取上传文件失败: "+err.Error())
+				return
+			}
+			data, err := io.ReadAll(io.LimitReader(f, feishu.MaxUploadFileBytes+1))
+			f.Close()
+			if err != nil {
+				h.error(w, http.StatusBadRequest, "读取上传文件失败: "+err.Error())
+				return
+			}
+			files = append(files, service.UploadFile{Name: hdr.Filename, Data: data})
+		}
+	}
+	userMsg, botMsg, err := h.svc.SendMixed(service.ActorFromUser(userFrom(r)), convID, r.FormValue("content"), files)
 	if err != nil {
 		if errors.Is(err, feishu.ErrUploadTooLarge) {
 			h.error(w, http.StatusRequestEntityTooLarge, err.Error())
 			return
 		}
-		h.serviceError(w, http.StatusInternalServerError, "发送附件失败: ", err)
+		h.serviceError(w, http.StatusInternalServerError, "发送消息失败: ", err)
 		return
 	}
-	h.json(w, http.StatusOK, map[string]interface{}{"code": 0, "data": map[string]interface{}{"user_msg": msg}})
+	h.json(w, http.StatusOK, map[string]interface{}{"code": 0, "data": map[string]interface{}{"user_msg": userMsg, "bot_msg": botMsg}})
+}
+
+// handleConversationTitle PUT /api/conversations/{id}/title {title}：设置自定义标题（空=恢复默认）
+func (h *Handler) handleConversationTitle(w http.ResponseWriter, r *http.Request, convID string) {
+	if r.Method != http.MethodPut {
+		h.error(w, http.StatusMethodNotAllowed, "Method not allowed")
+		return
+	}
+	var req struct {
+		Title string `json:"title"`
+	}
+	if err := json.NewDecoder(r.Body).Decode(&req); err != nil {
+		h.error(w, http.StatusBadRequest, "参数解析失败: "+err.Error())
+		return
+	}
+	t, err := h.svc.SetConversationTitle(convID, req.Title)
+	if err != nil {
+		h.error(w, http.StatusBadRequest, err.Error())
+		return
+	}
+	h.json(w, http.StatusOK, map[string]interface{}{"code": 0, "data": map[string]string{"custom_title": t}})
+}
+
+// handleConversationPin PUT /api/conversations/{id}/pin {pinned}：置顶/取消（每人独立）
+func (h *Handler) handleConversationPin(w http.ResponseWriter, r *http.Request, convID string) {
+	if r.Method != http.MethodPut {
+		h.error(w, http.StatusMethodNotAllowed, "Method not allowed")
+		return
+	}
+	var req struct {
+		Pinned bool `json:"pinned"`
+	}
+	if err := json.NewDecoder(r.Body).Decode(&req); err != nil {
+		h.error(w, http.StatusBadRequest, "参数解析失败: "+err.Error())
+		return
+	}
+	if err := h.svc.SetConversationPin(service.ActorFromUser(userFrom(r)), convID, req.Pinned); err != nil {
+		h.error(w, http.StatusBadRequest, err.Error())
+		return
+	}
+	h.json(w, http.StatusOK, map[string]interface{}{"code": 0, "data": h.svc.GetConversationPins(service.ActorFromUser(userFrom(r)))})
+}
+
+// handleConversationPins GET /api/conversation-pins：当前用户的置顶表
+func (h *Handler) handleConversationPins(w http.ResponseWriter, r *http.Request) {
+	if r.Method != http.MethodGet {
+		h.error(w, http.StatusMethodNotAllowed, "Method not allowed")
+		return
+	}
+	h.json(w, http.StatusOK, map[string]interface{}{"code": 0, "data": h.svc.GetConversationPins(service.ActorFromUser(userFrom(r)))})
 }

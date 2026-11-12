@@ -1575,16 +1575,108 @@ func (s *WorkbenchService) SendMessage(actor Actor, convID string, req model.Sen
 	return userMsg, botMsg, nil
 }
 
-// SendAttachment 把图片/文件以本人身份发到会话对应的飞书话题（mock/离线模式仅本地回显）
-func (s *WorkbenchService) SendAttachment(actor Actor, convID, filename string, data []byte) (*model.Message, error) {
+// UploadFile 待发送的附件
+type UploadFile struct {
+	Name string
+	Data []byte
+}
+
+// SendMixed 文字 + 附件合并成一条飞书 post 消息发到会话话题：
+// 图片传 IM 图片接口内嵌在消息里；其它文件上传到发送人自己云盘的「呆呆鸟附件缓存」文件夹，把链接放进消息。
+// 没有文字就不带文字（不替用户补任何话）。无附件时等同普通文字消息。
+func (s *WorkbenchService) SendMixed(actor Actor, convID, text string, files []UploadFile) (*model.Message, *model.Message, error) {
+	text = strings.TrimSpace(text)
+	if len(files) == 0 {
+		if text == "" {
+			return nil, nil, fmt.Errorf("发送内容不能为空")
+		}
+		return s.SendMessage(actor, convID, model.SendMessageReq{Content: text})
+	}
 	if err := s.requireActor(actor); err != nil {
-		return nil, err
+		return nil, nil, err
 	}
 	conv := s.store.GetConversationByID(convID)
 	if conv == nil {
-		return nil, fmt.Errorf("会话不存在: %s", convID)
+		return nil, nil, fmt.Errorf("会话不存在: %s", convID)
+	}
+	// 先整体校验大小，避免传到一半才失败
+	for i := range files {
+		files[i].Name = filepath.Base(files[i].Name)
+		f := files[i]
+		if len(f.Data) == 0 {
+			return nil, nil, fmt.Errorf("「%s」是空文件", f.Name)
+		}
+		if feishu.IsImageUpload(f.Name) {
+			if len(f.Data) > feishu.MaxUploadImageBytes {
+				return nil, nil, fmt.Errorf("%w：图片「%s」不能超过 10MB", feishu.ErrUploadTooLarge, f.Name)
+			}
+		} else if len(f.Data) > feishu.MaxUploadFileBytes {
+			return nil, nil, fmt.Errorf("%w：文件「%s」不能超过 20MB", feishu.ErrUploadTooLarge, f.Name)
+		}
 	}
 	snap := s.cfg.Snapshot()
+	isLocalOrMock := snap.Server.Mock ||
+		strings.HasPrefix(conv.RootMessageID, "om_mock_") ||
+		strings.HasPrefix(conv.RootMessageID, "om_seed_") ||
+		strings.HasPrefix(conv.RootMessageID, "om_test_") ||
+		strings.HasPrefix(conv.ID, "conv_test_") ||
+		conv.RootMessageID == ""
+	if isLocalOrMock {
+		var sb strings.Builder
+		sb.WriteString(text)
+		for _, f := range files {
+			if sb.Len() > 0 {
+				sb.WriteString("\n")
+			}
+			sb.WriteString("📎 " + f.Name + "（离线模式：未发送到飞书）")
+		}
+		return s.SendMessage(actor, convID, model.SendMessageReq{Content: sb.String()})
+	}
+
+	var items []feishu.PostItem
+	if text != "" {
+		items = append(items, feishu.PostItem{Text: text})
+	}
+	var imgKeys []string
+	type link struct{ name, url string }
+	var links []link
+	for _, f := range files {
+		if feishu.IsImageUpload(f.Name) {
+			key, err := s.imService.UploadIMImage(f.Name, f.Data)
+			if err != nil {
+				return nil, nil, err
+			}
+			imgKeys = append(imgKeys, key)
+			items = append(items, feishu.PostItem{ImageKey: key})
+			continue
+		}
+		u, err := s.uploadToDriveCache(actor.OpenID, f)
+		if err != nil {
+			return nil, nil, err
+		}
+		links = append(links, link{f.Name, u})
+		items = append(items, feishu.PostItem{LinkText: f.Name, LinkURL: u})
+	}
+	msgID, err := s.imService.SendThreadPost(conv.RootMessageID, items)
+	if err != nil {
+		if errors.Is(err, feishu.ErrUserAuthRequired) || errors.Is(err, feishu.ErrUserAuthExpired) {
+			return nil, nil, fmt.Errorf("发送消息到飞书群话题失败: %w", err)
+		}
+		if strings.Contains(err.Error(), "99992354") {
+			return nil, nil, fmt.Errorf("%w（根消息 %s）", ErrRemoteMessageNotFound, conv.RootMessageID)
+		}
+		return nil, nil, fmt.Errorf("发送消息到飞书群话题失败: %w", err)
+	}
+	var parts []string
+	if text != "" {
+		parts = append(parts, text)
+	}
+	for _, k := range imgKeys {
+		parts = append(parts, feishu.ImageEchoMarkdown(msgID, k))
+	}
+	for _, l := range links {
+		parts = append(parts, "📎 ["+l.name+"]("+l.url+")")
+	}
 	now := time.Now()
 	userMsg := &model.Message{
 		ID:             fmt.Sprintf("msg_%d", now.UnixNano()),
@@ -1594,45 +1686,73 @@ func (s *WorkbenchService) SendAttachment(actor Actor, convID, filename string, 
 		SenderName:     actor.displayName(),
 		SenderAvatar:   s.actorAvatar(actor),
 		MsgType:        "text",
+		Content:        strings.Join(parts, "\n\n"),
+		FeishuMsgID:    msgID,
 		CreatedAt:      now,
 	}
-	isLocalOrMock := snap.Server.Mock ||
-		strings.HasPrefix(conv.RootMessageID, "om_mock_") ||
-		strings.HasPrefix(conv.RootMessageID, "om_seed_") ||
-		strings.HasPrefix(conv.RootMessageID, "om_test_") ||
-		strings.HasPrefix(conv.ID, "conv_test_") ||
-		conv.RootMessageID == ""
-	base := filepath.Base(filename)
-	if isLocalOrMock {
-		if len(data) == 0 {
-			return nil, fmt.Errorf("文件内容为空")
-		}
-		limit := feishu.MaxUploadFileBytes
-		if feishu.IsImageUpload(base) {
-			limit = feishu.MaxUploadImageBytes
-		}
-		if len(data) > limit {
-			return nil, fmt.Errorf("%w", feishu.ErrUploadTooLarge)
-		}
-		userMsg.Content = "📎 " + base + "（离线模式：未发送到飞书）"
-	} else {
-		msgID, key, isImg, err := s.imService.SendThreadAttachment(conv.RootMessageID, base, data)
-		if err != nil {
-			if errors.Is(err, feishu.ErrUserAuthRequired) || errors.Is(err, feishu.ErrUserAuthExpired) {
-				return nil, fmt.Errorf("发送附件到飞书群话题失败: %w", err)
-			}
-			if strings.Contains(err.Error(), "99992354") {
-				return nil, fmt.Errorf("%w（根消息 %s）", ErrRemoteMessageNotFound, conv.RootMessageID)
-			}
-			return nil, err
-		}
-		userMsg.FeishuMsgID = msgID
-		userMsg.Content = feishu.AttachmentMarkdown(isImg, msgID, key, base)
-	}
 	if err := s.store.AddMessage(userMsg); err != nil {
-		return nil, err
+		return nil, nil, err
 	}
-	return userMsg, nil
+	return userMsg, nil, nil
+}
+
+// uploadToDriveCache 把文件传到发送人云盘的缓存文件夹（不存在则创建；文件夹被删则重建一次）并返回链接
+func (s *WorkbenchService) uploadToDriveCache(openID string, f UploadFile) (string, error) {
+	folder := s.store.GetDriveCacheFolder(openID)
+	create := func() (string, error) {
+		tok, err := s.imService.CreateDriveFolder(feishu.DriveCacheFolderName)
+		if err != nil {
+			return "", err
+		}
+		if err := s.store.SetDriveCacheFolder(openID, tok); err != nil {
+			log.Printf("⚠️ 保存云盘缓存文件夹失败: %v", err)
+		}
+		return tok, nil
+	}
+	var err error
+	if folder == "" {
+		if folder, err = create(); err != nil {
+			return "", err
+		}
+	}
+	tok, err := s.imService.UploadDriveFile(folder, f.Name, f.Data)
+	if err != nil && !errors.Is(err, feishu.ErrDrivePermission) && !errors.Is(err, feishu.ErrUploadTooLarge) &&
+		!errors.Is(err, feishu.ErrUserAuthRequired) && !errors.Is(err, feishu.ErrUserAuthExpired) {
+		// 多半是文件夹被用户删了：重建后再试一次
+		if folder, err = create(); err != nil {
+			return "", err
+		}
+		tok, err = s.imService.UploadDriveFile(folder, f.Name, f.Data)
+	}
+	if err != nil {
+		return "", err
+	}
+	return s.imService.DriveFileURL(tok)
+}
+
+// SetConversationTitle 设置会话自定义标题（≤20 字；空=恢复默认）
+func (s *WorkbenchService) SetConversationTitle(convID, title string) (string, error) {
+	title = strings.TrimSpace(title)
+	if len([]rune(title)) > 20 {
+		return "", fmt.Errorf("标题不能超过 20 个字")
+	}
+	if err := s.store.SetConvTitle(convID, title); err != nil {
+		return "", err
+	}
+	return title, nil
+}
+
+// SetConversationPin 置顶 / 取消置顶（每人独立）
+func (s *WorkbenchService) SetConversationPin(actor Actor, convID string, pinned bool) error {
+	if actor.OpenID == "" {
+		return ErrNoActor
+	}
+	return s.store.SetConvPin(actor.OpenID, convID, pinned)
+}
+
+// GetConversationPins 某人的置顶表：conversation_id → 置顶时间(毫秒)
+func (s *WorkbenchService) GetConversationPins(actor Actor) map[string]int64 {
+	return s.store.GetConvPins(actor.OpenID)
 }
 
 func mapStatusText(status model.TaskStatus) string {

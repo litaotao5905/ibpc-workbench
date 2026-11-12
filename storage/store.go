@@ -46,6 +46,12 @@ type StoreData struct {
 	ListColumnsSet bool     `json:"list_columns_set,omitempty"`
 	// ListColumnsEditable 列表中可直接编辑的字段（须同时在 ListColumns 里）；可编辑=修改后同步回写多维表格，二者绑定
 	ListColumnsEditable []string `json:"list_columns_editable,omitempty"`
+	// ConvTitles 会话自定义标题映射：conversation_id → 标题（≤20 字）；没有记录=沿用默认标题
+	ConvTitles map[string]string `json:"conv_titles,omitempty"`
+	// ConvPins 每个人自己的置顶：open_id → conversation_id → 置顶时间（Unix 毫秒）
+	ConvPins map[string]map[string]int64 `json:"conv_pins,omitempty"`
+	// DriveCacheFolders 每个人的云盘附件缓存文件夹 token：open_id → folder token
+	DriveCacheFolders map[string]string `json:"drive_cache_folders,omitempty"`
 	// DevDoc 旧版全局单条记录：只在加载时读出并作废（见 discardLegacyDevDocLocked），不再写入
 	DevDoc *model.DevDocRecord `json:"dev_doc,omitempty"`
 }
@@ -859,6 +865,7 @@ func mapStatusToChinese(s model.TaskStatus) string {
 // convViewLocked 生成会话的只读副本（补齐消息数与发起人头像），不修改共享数据。调用方须持有读锁或写锁。
 func (s *Store) convViewLocked(c *model.Conversation) *model.Conversation {
 	cp := cloneConversation(c)
+	cp.CustomTitle = s.data.ConvTitles[c.ID]
 	if n := len(s.data.Messages[c.ID]); n > 0 {
 		cp.MessageCount = n
 	}
@@ -1571,4 +1578,87 @@ func (s *Store) enrichConversation(c *model.Conversation) {
 			c.CreatorAvatar = s.getUserAvatarLocked("李涛涛")
 		}
 	}
+}
+
+// SetConvTitle 设置会话自定义标题；空串=清除（恢复默认标题）。
+func (s *Store) SetConvTitle(convID, title string) error {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	if s.data.Conversations[convID] == nil {
+		return fmt.Errorf("会话不存在: %s", convID)
+	}
+	if title == "" {
+		if _, ok := s.data.ConvTitles[convID]; !ok {
+			return nil
+		}
+		delete(s.data.ConvTitles, convID)
+		return s.save()
+	}
+	if s.data.ConvTitles == nil {
+		s.data.ConvTitles = map[string]string{}
+	}
+	s.data.ConvTitles[convID] = title
+	return s.save()
+}
+
+// SetConvPin 置顶 / 取消置顶（每人独立）。重复置顶不改变原置顶时间。
+func (s *Store) SetConvPin(openID, convID string, pinned bool) error {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	if s.data.Conversations[convID] == nil {
+		return fmt.Errorf("会话不存在: %s", convID)
+	}
+	m := s.data.ConvPins[openID]
+	if pinned {
+		if _, ok := m[convID]; ok {
+			return nil
+		}
+		if s.data.ConvPins == nil {
+			s.data.ConvPins = map[string]map[string]int64{}
+		}
+		if m == nil {
+			m = map[string]int64{}
+			s.data.ConvPins[openID] = m
+		}
+		m[convID] = time.Now().UnixMilli()
+		return s.save()
+	}
+	if _, ok := m[convID]; !ok {
+		return nil
+	}
+	delete(m, convID)
+	if len(m) == 0 {
+		delete(s.data.ConvPins, openID)
+	}
+	return s.save()
+}
+
+// GetConvPins 返回某人的置顶表（拷贝），已不存在的会话会被剔除。
+func (s *Store) GetConvPins(openID string) map[string]int64 {
+	s.mu.RLock()
+	defer s.mu.RUnlock()
+	out := map[string]int64{}
+	for id, t := range s.data.ConvPins[openID] {
+		if s.data.Conversations[id] != nil {
+			out[id] = t
+		}
+	}
+	return out
+}
+
+// GetDriveCacheFolder / SetDriveCacheFolder 个人云盘附件缓存文件夹 token
+func (s *Store) GetDriveCacheFolder(openID string) string {
+	s.mu.RLock()
+	defer s.mu.RUnlock()
+	return s.data.DriveCacheFolders[openID]
+}
+
+func (s *Store) SetDriveCacheFolder(openID, token string) error {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	if s.data.DriveCacheFolders == nil {
+		s.data.DriveCacheFolders = map[string]string{}
+	}
+	s.data.DriveCacheFolders[openID] = token
+	return s.save()
 }

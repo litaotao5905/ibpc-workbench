@@ -240,7 +240,7 @@
               <div class="chat-conv-meta-bar">
                 <div class="chat-topic-row">
                   <span class="chat-task-tag" id="chatTaskCode" title="当前关联开发项编号">DEV-003</span>
-                  <h3 class="chat-topic-title" id="chatConvTitle">请在左侧选择会话</h3>
+                  <h3 class="chat-topic-title" id="chatConvTitle" title="点击修改标题">请在左侧选择会话</h3>
                   <div class="topic-bind" id="topicBindBar" hidden>
                     <button type="button" class="topic-bind-chip" id="topicBindChip" aria-haspopup="dialog" aria-expanded="false" title="本话题绑定">
                       <span id="topicBindCurrent">未绑定</span>
@@ -280,7 +280,7 @@
                   <div class="attach-chips" id="attachChips" hidden></div>
                   <textarea id="chatInput" rows="1" placeholder="输入研发协同讨论或指令（Enter 发送，Shift+Enter 换行）"></textarea>
                   <div class="input-bottom-row">
-                    <button type="button" id="btnAttach" class="btn-attach" title="添加附件（也可拖拽或粘贴截图；图片≤10MB，文件≤30MB）">
+                    <button type="button" id="btnAttach" class="btn-attach" title="添加附件（也可拖拽或粘贴截图；图片≤10MB，文件≤20MB，文件会存到你的飞书云盘并把链接发到话题）">
                       <svg class="i" width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round"><path d="M21.44 11.05l-9.19 9.19a6 6 0 0 1-8.49-8.49l9.19-9.19a4 4 0 0 1 5.66 5.66l-9.2 9.19a2 2 0 0 1-2.83-2.83l8.49-8.48"/></svg>
                     </button>
                     <input type="file" id="attachInput" multiple hidden>
