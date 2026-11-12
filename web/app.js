@@ -1021,6 +1021,8 @@ async function init() {
   // 开发清单先画本地缓存，再拉服务端缓存。字段、状态选项、头像不再挡在列表前面（它们以前每次都要等飞书）。
   hydrateTasksFromCache();
   const tasksPromise = loadTasks();
+  // 会话列表不依赖开发清单：与开发清单并行请求，省掉一个串行往返（渲染与选中仍等开发清单加载完）
+  const convPrefetch = apiFetch('/api/conversations').catch(() => null);
   const extras = Promise.allSettled([
     loadConfig(),
     loadFeishuAuthStatus(),
@@ -1037,7 +1039,7 @@ async function init() {
     if (state.currentView === 'tasks' && !taskTableEditing()) renderTasksTable();
   });
   loadDevDoc();
-  await loadAllConversations();
+  await loadAllConversations(convPrefetch);
   // 失效的开发项 / 会话已经在加载时丢掉了，把核对后的位置写回去。
   state.pendingConvRestore = false;
   if (restored) persistUIState();
@@ -3087,9 +3089,10 @@ function convMatchesActiveFilter(conv) {
 }
 
 // 加载全量群话题会话列表
-async function loadAllConversations() {
+async function loadAllConversations(prefetched) {
   try {
-    const { json } = await apiFetch('/api/conversations');
+    const res = (prefetched && await prefetched) || await apiFetch('/api/conversations');
+    const { json } = res;
     if (json.code === 0 && Array.isArray(json.data)) {
       state.allConversations = json.data.map(c => (c.id === state.selectedConvId ? { ...c, has_new: false } : c));
       filterAndRenderConversations();

@@ -2,7 +2,9 @@ package main
 
 import (
 	"context"
+	"crypto/sha256"
 	"embed"
+	"encoding/hex"
 	"errors"
 	"flag"
 	"io/fs"
@@ -90,7 +92,7 @@ func main() {
 	if err != nil {
 		log.Fatalf("❌ 读取内嵌前端资源失败: %v", err)
 	}
-	fileServer := http.FileServer(http.FS(subFS))
+	fileServer := withStaticETag(http.FileServer(http.FS(subFS)), subFS)
 	mux.Handle("/", handler.ProtectStatic(fileServer))
 
 	server := &http.Server{
@@ -183,4 +185,40 @@ func openBrowser(url string) {
 	}
 
 	_ = exec.Command(cmd, args...).Start()
+}
+
+// withStaticETag 给内嵌静态资源加 ETag（内容哈希）+ Cache-Control: no-cache。
+// embed.FS 没有修改时间，http.FileServer 不会产生任何缓存校验头，浏览器每次刷新都要重新下载 app.js / style.css 等全部文件；
+// 加上 ETag 后，内容没变时刷新只返回 304，发版（内容变了）时下一次访问自动取新版本，不会读到旧脚本。
+func withStaticETag(next http.Handler, fsys fs.FS) http.Handler {
+	etags := map[string]string{}
+	_ = fs.WalkDir(fsys, ".", func(p string, d fs.DirEntry, err error) error {
+		if err != nil || d.IsDir() {
+			return nil
+		}
+		b, rerr := fs.ReadFile(fsys, p)
+		if rerr != nil {
+			return nil
+		}
+		sum := sha256.Sum256(b)
+		etags["/"+p] = `"` + hex.EncodeToString(sum[:8]) + `"`
+		return nil
+	})
+	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.Method == http.MethodGet || r.Method == http.MethodHead {
+			p := r.URL.Path
+			if p == "/" {
+				p = "/index.html"
+			}
+			if et, ok := etags[p]; ok {
+				w.Header().Set("ETag", et)
+				w.Header().Set("Cache-Control", "no-cache")
+				if inm := r.Header.Get("If-None-Match"); inm != "" && inm == et {
+					w.WriteHeader(http.StatusNotModified)
+					return
+				}
+			}
+		}
+		next.ServeHTTP(w, r)
+	})
 }
