@@ -52,6 +52,8 @@ type StoreData struct {
 	ConvPins map[string]map[string]int64 `json:"conv_pins,omitempty"`
 	// DriveCacheFolders 每个人的云盘附件缓存文件夹 token：open_id → folder token
 	DriveCacheFolders map[string]string `json:"drive_cache_folders,omitempty"`
+	// WorkspaceLinks 工作区关联：open_id → 范围(conv:<会话ID> / task:<开发项ID>) → 关联列表
+	WorkspaceLinks map[string]map[string][]model.WorkspaceLink `json:"workspace_links,omitempty"`
 	// DevDoc 旧版全局单条记录：只在加载时读出并作废（见 discardLegacyDevDocLocked），不再写入
 	DevDoc *model.DevDocRecord `json:"dev_doc,omitempty"`
 }
@@ -1661,4 +1663,49 @@ func (s *Store) SetDriveCacheFolder(openID, token string) error {
 	}
 	s.data.DriveCacheFolders[openID] = token
 	return s.save()
+}
+
+// GetWorkspaceLinks 某人在某范围下的关联（拷贝）
+func (s *Store) GetWorkspaceLinks(openID, scope string) []model.WorkspaceLink {
+	s.mu.RLock()
+	defer s.mu.RUnlock()
+	return append([]model.WorkspaceLink(nil), s.data.WorkspaceLinks[openID][scope]...)
+}
+
+// AddWorkspaceLink 追加关联；同一来源/空间/token 已存在则返回已有的那条（不重复加）
+func (s *Store) AddWorkspaceLink(openID, scope string, l model.WorkspaceLink) (model.WorkspaceLink, error) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	for _, e := range s.data.WorkspaceLinks[openID][scope] {
+		if e.Source == l.Source && e.Kind == l.Kind && e.Token == l.Token && e.SpaceID == l.SpaceID {
+			return e, nil
+		}
+	}
+	if s.data.WorkspaceLinks == nil {
+		s.data.WorkspaceLinks = map[string]map[string][]model.WorkspaceLink{}
+	}
+	if s.data.WorkspaceLinks[openID] == nil {
+		s.data.WorkspaceLinks[openID] = map[string][]model.WorkspaceLink{}
+	}
+	l.ID = fmt.Sprintf("wl_%d", time.Now().UnixNano())
+	l.AddedAt = time.Now()
+	s.data.WorkspaceLinks[openID][scope] = append(s.data.WorkspaceLinks[openID][scope], l)
+	return l, s.save()
+}
+
+// RemoveWorkspaceLink 取消关联（只删自己的）
+func (s *Store) RemoveWorkspaceLink(openID, scope, id string) error {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	list := s.data.WorkspaceLinks[openID][scope]
+	for i, e := range list {
+		if e.ID == id {
+			s.data.WorkspaceLinks[openID][scope] = append(list[:i:i], list[i+1:]...)
+			if len(s.data.WorkspaceLinks[openID][scope]) == 0 {
+				delete(s.data.WorkspaceLinks[openID], scope)
+			}
+			return s.save()
+		}
+	}
+	return nil
 }

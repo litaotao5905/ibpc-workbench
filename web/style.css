@@ -2122,3 +2122,41 @@ body.is-admin .member-only { display: none !important; }
 /* 飞书链接显示为文档名 */
 a.flink { text-decoration: none; border-bottom: 1px dashed currentColor; }
 a.flink-pending { opacity: .7; }
+
+/* 右侧面板页签 + 工作区 */
+.detail-tabs { display: flex; gap: 4px; padding: 6px 12px 0; border-bottom: 1px solid var(--border); flex-shrink: 0; }
+.detail-tab { border: none; background: transparent; padding: 6px 10px; font-size: 13px; color: var(--text-3); cursor: pointer; border-bottom: 2px solid transparent; margin-bottom: -1px; }
+.detail-tab:hover { color: var(--text); }
+.detail-tab.active { color: var(--primary); border-bottom-color: var(--primary); font-weight: 600; }
+.ws-panel[hidden], .detail-panel-body[hidden] { display: none; }
+.ws-section { padding: 10px 0; border-bottom: 1px solid var(--border); }
+.ws-section:last-child { border-bottom: 0; }
+.ws-section-head { display: flex; align-items: center; justify-content: space-between; margin-bottom: 4px; }
+.ws-section-title { font-size: 13px; font-weight: 600; }
+.ws-add { border: 1px solid var(--border); background: var(--surface); color: var(--primary); border-radius: 6px; font-size: 12px; padding: 2px 8px; cursor: pointer; }
+.ws-add:hover { background: var(--primary-bg); }
+.ws-row { display: flex; align-items: center; gap: 4px; min-height: 28px; padding-right: 4px; border-radius: 4px; font-size: 13px; }
+.ws-row:hover { background: var(--bg-hover); }
+.ws-arrow { width: 14px; flex-shrink: 0; text-align: center; color: var(--text-3); cursor: pointer; user-select: none; font-size: 11px; }
+.ws-arrow-empty { cursor: default; }
+.ws-ico { flex-shrink: 0; }
+.ws-name { flex: 1; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; color: var(--text); text-decoration: none; }
+a.ws-name:hover { color: var(--primary); text-decoration: underline; }
+.ws-act { flex-shrink: 0; border: none; background: transparent; color: var(--primary); font-size: 12px; cursor: pointer; padding: 0 4px; opacity: 0; }
+.ws-row:hover .ws-act { opacity: 1; }
+.ws-del { color: var(--text-3); font-size: 14px; }
+.ws-del:hover { color: var(--danger); }
+.ws-hint { font-size: 12px; color: var(--text-3); padding: 6px 6px; }
+.ws-err { color: var(--danger); }
+.ws-more { color: var(--primary); cursor: pointer; }
+.ws-picker-mask { position: fixed; inset: 0; background: rgba(0,0,0,.35); z-index: 2000; display: flex; align-items: center; justify-content: center; }
+.ws-picker-mask[hidden] { display: none; }
+.ws-picker { width: min(520px, 92vw); height: min(560px, 80vh); background: var(--surface, #fff); border-radius: 10px; display: flex; flex-direction: column; box-shadow: 0 10px 40px rgba(0,0,0,.2); }
+.ws-picker-head { display: flex; justify-content: space-between; align-items: center; padding: 12px 16px; font-weight: 600; border-bottom: 1px solid var(--border); }
+.ws-close { border: none; background: transparent; font-size: 20px; cursor: pointer; color: var(--text-3); }
+.ws-picker-tabs { display: flex; gap: 4px; padding: 8px 12px 0; }
+.ws-picker-tabs button { border: none; background: transparent; padding: 6px 12px; cursor: pointer; border-bottom: 2px solid transparent; color: var(--text-3); }
+.ws-picker-tabs button.active { color: var(--primary); border-bottom-color: var(--primary); font-weight: 600; }
+.ws-picker-body { flex: 1; min-height: 0; overflow-y: auto; padding: 6px 8px; }
+.ws-picker-body .ws-act { opacity: 1; }
+.ws-picker-foot { padding: 8px 16px; font-size: 12px; color: var(--text-3); border-top: 1px solid var(--border); }

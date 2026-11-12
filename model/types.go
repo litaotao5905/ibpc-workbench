@@ -436,3 +436,16 @@ func (c *Conversation) Clone() *Conversation {
 	cp.TaskRowLinks = slices.Clone(c.TaskRowLinks)
 	return &cp
 }
+
+// WorkspaceLink 某人在某个会话/开发项下关联的一个飞书文件夹/文件/知识库节点（每人独立）
+type WorkspaceLink struct {
+	ID      string    `json:"id"`
+	Source  string    `json:"source"`             // drive | wiki
+	Kind    string    `json:"kind"`               // folder | file | space | node
+	Token   string    `json:"token"`              // 云盘 token；知识库为 node_token（space 时为空）
+	SpaceID string    `json:"space_id,omitempty"` // 知识库空间 ID
+	ObjType string    `json:"obj_type,omitempty"` // 知识库节点对应的文档类型
+	Name    string    `json:"name"`
+	URL     string    `json:"url,omitempty"`
+	AddedAt time.Time `json:"added_at"`
+}

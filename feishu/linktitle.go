@@ -41,6 +41,9 @@ func ParseFeishuLink(raw string) (FeishuLink, bool) {
 	return FeishuLink{}, false
 }
 
+// ValidLinkToken 飞书 token 格式校验
+func ValidLinkToken(t string) bool { return validLinkToken(t) }
+
 func validLinkToken(t string) bool {
 	if len(t) < 8 || len(t) > 64 {
 		return false

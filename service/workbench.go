@@ -1741,6 +1741,128 @@ func (s *WorkbenchService) ResolveLinkTitles(actor Actor, urls []string) map[str
 	return s.imService.ResolveLinkTitles(actor.OpenID, urls)
 }
 
+// ---- 工作区（每人独立关联飞书文件夹/文件/知识库节点）----
+
+func (s *WorkbenchService) validWorkspaceScope(scope string) error {
+	switch {
+	case strings.HasPrefix(scope, "conv:"):
+		if s.store.GetConversationByID(strings.TrimPrefix(scope, "conv:")) != nil {
+			return nil
+		}
+	case strings.HasPrefix(scope, "task:"):
+		if s.store.GetTaskByID(strings.TrimPrefix(scope, "task:")) != nil {
+			return nil
+		}
+	}
+	return fmt.Errorf("关联范围无效: %s", scope)
+}
+
+// GetWorkspaceLinks 我在某会话/开发项下关联的内容
+func (s *WorkbenchService) GetWorkspaceLinks(actor Actor, scope string) ([]model.WorkspaceLink, error) {
+	if actor.OpenID == "" {
+		return nil, ErrNoActor
+	}
+	if err := s.validWorkspaceScope(scope); err != nil {
+		return nil, err
+	}
+	return s.store.GetWorkspaceLinks(actor.OpenID, scope), nil
+}
+
+// AddWorkspaceLink 关联一个飞书对象（名称与类型以前端选择时看到的为准，只做格式校验）
+func (s *WorkbenchService) AddWorkspaceLink(actor Actor, scope string, l model.WorkspaceLink) (model.WorkspaceLink, error) {
+	if actor.OpenID == "" {
+		return l, ErrNoActor
+	}
+	if err := s.validWorkspaceScope(scope); err != nil {
+		return l, err
+	}
+	l.Name = strings.TrimSpace(l.Name)
+	if l.Source != "drive" && l.Source != "wiki" {
+		return l, fmt.Errorf("来源无效")
+	}
+	switch l.Kind {
+	case "folder", "file":
+		if l.Source != "drive" || !feishu.ValidLinkToken(l.Token) {
+			return l, fmt.Errorf("云盘对象标识无效")
+		}
+	case "space":
+		if l.Source != "wiki" || l.SpaceID == "" {
+			return l, fmt.Errorf("知识库空间标识无效")
+		}
+	case "node":
+		if l.Source != "wiki" || l.SpaceID == "" || !feishu.ValidLinkToken(l.Token) {
+			return l, fmt.Errorf("知识库节点标识无效")
+		}
+	default:
+		return l, fmt.Errorf("类型无效")
+	}
+	if l.Name == "" {
+		return l, fmt.Errorf("名称不能为空")
+	}
+	if !strings.HasPrefix(l.URL, "https://") {
+		l.URL = ""
+	}
+	return s.store.AddWorkspaceLink(actor.OpenID, scope, l)
+}
+
+// RemoveWorkspaceLink 取消关联
+func (s *WorkbenchService) RemoveWorkspaceLink(actor Actor, scope, id string) error {
+	if actor.OpenID == "" {
+		return ErrNoActor
+	}
+	if err := s.validWorkspaceScope(scope); err != nil {
+		return err
+	}
+	return s.store.RemoveWorkspaceLink(actor.OpenID, scope, id)
+}
+
+// BrowseWorkspace 列一层目录。source=drive：parent 为文件夹 token（空=根）；
+// source=wiki：space 为空=列空间，space 非空=列该空间下 parent 的子节点。
+func (s *WorkbenchService) BrowseWorkspace(actor Actor, source, space, parent, page string) ([]feishu.WSNode, string, error) {
+	if err := s.requireActor(actor); err != nil {
+		return nil, "", err
+	}
+	snap := s.cfg.Snapshot()
+	if snap.Server.Mock || s.imService == nil {
+		return mockBrowse(source, space, parent), "", nil
+	}
+	switch source {
+	case "drive":
+		return s.imService.BrowseDrive(parent, page)
+	case "wiki":
+		if space == "" {
+			return s.imService.BrowseWikiSpaces(page)
+		}
+		return s.imService.BrowseWikiNodes(space, parent, page)
+	}
+	return nil, "", fmt.Errorf("来源无效")
+}
+
+// mockBrowse 离线/演示模式下的假目录（只用于界面自测，不连飞书）
+func mockBrowse(source, space, parent string) []feishu.WSNode {
+	switch {
+	case source == "drive" && parent == "":
+		return []feishu.WSNode{
+			{Name: "网页呆呆鸟", Source: "drive", Kind: "folder", Token: "mockfolder0001", Expandable: true},
+			{Name: "需求说明.docx", Source: "drive", Kind: "file", Token: "mockfile00001", ObjType: "docx", URL: "https://example.feishu.cn/docx/mockfile00001"},
+		}
+	case source == "drive" && parent == "mockfolder0001":
+		return []feishu.WSNode{
+			{Name: "子文件夹", Source: "drive", Kind: "folder", Token: "mockfolder0002", Expandable: true},
+			{Name: "会议纪要.docx", Source: "drive", Kind: "file", Token: "mockfile00002", ObjType: "docx", URL: "https://example.feishu.cn/docx/mockfile00002"},
+		}
+	case source == "drive" && parent == "mockfolder0002":
+		return []feishu.WSNode{{Name: "截图.png", Source: "drive", Kind: "file", Token: "mockfile00003", ObjType: "file", URL: "https://example.feishu.cn/file/mockfile00003"}}
+	case source == "wiki" && space == "":
+		return []feishu.WSNode{{Name: "百胜 iBPC 项目", Source: "wiki", Kind: "space", SpaceID: "mockspace01", Expandable: true}}
+	case source == "wiki" && parent == "":
+		return []feishu.WSNode{{Name: "01 项目管理", Source: "wiki", Kind: "node", Token: "mocknode00001", SpaceID: space, ObjType: "docx", Expandable: true, URL: "https://example.feishu.cn/wiki/mocknode00001"}}
+	case source == "wiki":
+		return []feishu.WSNode{{Name: "项目计划", Source: "wiki", Kind: "node", Token: "mocknode00002", SpaceID: space, ObjType: "docx", URL: "https://example.feishu.cn/wiki/mocknode00002"}}
+	}
+	return nil
+}
+
 // SetConversationTitle 设置会话自定义标题（≤20 字；空=恢复默认）
 func (s *WorkbenchService) SetConversationTitle(convID, title string) (string, error) {
 	title = strings.TrimSpace(title)

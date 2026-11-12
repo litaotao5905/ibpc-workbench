@@ -1009,6 +1009,7 @@ async function init() {
   setupMarkedRenderer();
   installImageFallback();
   installDelegatedHandlers();
+  installWorkspaceHandlers();
   bindEvents();
   if (el.messageStream) new MutationObserver(() => { if (el.messageStream.querySelector('a.flink-pending')) scheduleLinkTitles(); }).observe(el.messageStream, { childList: true, subtree: true });
   const authed = await loadSession();
@@ -3324,6 +3325,7 @@ async function selectConversation(convId, opts = {}) {
 
   if (opts.persist !== false) persistUIState();
 
+  if (WS.tab === 'workspace') renderWorkspace();
   await loadConversationMessages(convId, false);
   renderConversationsList();
   renderTopicBinding();
@@ -3339,6 +3341,7 @@ window.selectConversation = selectConversation;
 // 渲染会话页面列 4: 最右侧开发项详情信息面板
 function renderTaskDetailSidebar() {
   if (!el.detailPanelBody) return;
+  if (WS.tab === 'workspace') renderWorkspace();
 
   const task = state.selectedTask;
   if (!task) {
@@ -3984,6 +3987,234 @@ function renderEmptyConversation() {
       </button>
     </div>
   `;
+}
+
+
+// ================= 工作区：每人在每个会话 / 开发项下关联自己的飞书文件夹、文件、知识库节点 =================
+const WS = { kids: {}, open: {}, links: {}, nodes: {}, picker: null, tab: 'detail', errMsg: '' };
+
+function wsIcon(n) {
+  if (n.kind === 'space') return '📚';
+  if (n.kind === 'folder') return '📁';
+  const t = n.obj_type || '';
+  if (t === 'sheet') return '📊';
+  if (t === 'bitable') return '🗂';
+  if (t === 'file') return '📎';
+  return '📄';
+}
+function wsNodeKey(ctx, n) { return [ctx, n.source, n.space_id || '', n.kind === 'root' ? 'root' : (n.token || '')].join('|'); }
+function wsScopes() {
+  const out = [];
+  if (state.selectedConvId) out.push({ scope: 'conv:' + state.selectedConvId, title: '本会话' });
+  const t = state.selectedTask;
+  if (t && t.id) out.push({ scope: 'task:' + t.id, title: '开发项 ' + (t.code || '') });
+  return out;
+}
+
+function applyDetailTab(tab) {
+  if (tab) WS.tab = tab;
+  const ws = WS.tab === 'workspace';
+  document.querySelectorAll('#detailTabs .detail-tab').forEach(b => b.classList.toggle('active', b.dataset.dtab === WS.tab));
+  if (el.detailPanelBody) el.detailPanelBody.hidden = ws;
+  const panel = document.getElementById('workspacePanel');
+  if (panel) panel.hidden = !ws;
+  if (ws) renderWorkspace();
+}
+
+async function wsLoadLinks(scope) {
+  try {
+    const { json } = await apiFetch('/api/workspace/links?scope=' + encodeURIComponent(scope));
+    WS.links[scope] = json.code === 0 ? (json.data || []) : [];
+  } catch (e) { WS.links[scope] = []; }
+}
+
+// 取某节点的下一层（首页或更多）；结果存在 WS.kids[key]
+async function wsLoadKids(key, n, more) {
+  const cur = WS.kids[key] || { items: [], next: '' };
+  if (cur.loading) return;
+  WS.kids[key] = { ...cur, loading: true, err: '' };
+  wsRefresh();
+  const q = new URLSearchParams({ source: n.source });
+  if (n.source === 'wiki') {
+    if (n.kind === 'root') { q.set('space', ''); q.set('parent', ''); }
+    else if (n.kind === 'space') { q.set('space', n.space_id); q.set('parent', ''); }
+    else { q.set('space', n.space_id); q.set('parent', n.token); }
+  } else {
+    q.set('parent', n.token || '');
+  }
+  if (more && cur.next) q.set('page', cur.next);
+  try {
+    const { json } = await apiFetch('/api/workspace/browse?' + q.toString());
+    if (json.code === 0) {
+      const items = (json.data || []);
+      items.forEach(c => { WS.nodes[wsNodeKey(key.split('|')[0], c)] = c; });
+      WS.kids[key] = { items: (more ? cur.items : []).concat(items), next: json.next_page || '', loaded: true };
+    } else {
+      WS.kids[key] = { items: cur.items, next: '', loaded: true, err: json.msg || '读取失败', needScope: !!json.need_scope };
+    }
+  } catch (e) {
+    WS.kids[key] = { items: cur.items, next: '', loaded: true, err: '读取失败：' + e.message };
+  }
+  wsRefresh();
+}
+
+function wsRefresh() {
+  if (WS.tab === 'workspace') renderWorkspace();
+  if (WS.picker) renderWsPicker();
+}
+
+// ctx：同一棵树的前缀（scope 或 picker），保证展开状态互不影响
+function wsRowsHTML(ctx, nodes, depth, opts) {
+  return nodes.map(n => {
+    const key = wsNodeKey(ctx, n);
+    WS.nodes[key] = n;
+    const open = !!WS.open[key];
+    const arrow = n.expandable
+      ? `<span class="ws-arrow" data-ws-toggle="${escapeHTML(key)}">${open ? '▾' : '▸'}</span>`
+      : '<span class="ws-arrow ws-arrow-empty"></span>';
+    const label = n.url
+      ? `<a class="ws-name" href="${escapeHTML(n.url)}" target="_blank" rel="noopener noreferrer" title="${escapeHTML(n.name)}">${escapeHTML(n.name)}</a>`
+      : `<span class="ws-name" title="${escapeHTML(n.name)}">${escapeHTML(n.name)}</span>`;
+    const act = opts.pick
+      ? `<button type="button" class="ws-act" data-ws-pick="${escapeHTML(key)}">选择</button>`
+      : (opts.removeId ? `<button type="button" class="ws-act ws-del" data-ws-del="${escapeHTML(opts.removeId)}" data-ws-del-scope="${escapeHTML(opts.scope)}" title="取消关联">×</button>` : '');
+    let html = `<div class="ws-row" style="padding-left:${6 + depth * 14}px" data-ws-node="${escapeHTML(key)}">${arrow}<span class="ws-ico">${wsIcon(n)}</span>${label}${act}</div>`;
+    if (open && n.expandable) {
+      const k = WS.kids[key];
+      if (!k || k.loading && !k.items.length) html += `<div class="ws-hint" style="padding-left:${24 + depth * 14}px">加载中…</div>`;
+      else {
+        if (k.err) html += `<div class="ws-hint ws-err" style="padding-left:${24 + depth * 14}px">${escapeHTML(k.err)}</div>`;
+        else if (!k.items.length) html += `<div class="ws-hint" style="padding-left:${24 + depth * 14}px">（空）</div>`;
+        html += wsRowsHTML(ctx, k.items, depth + 1, { pick: opts.pick });
+        if (k.next) html += `<div class="ws-hint ws-more" style="padding-left:${24 + depth * 14}px" data-ws-more="${escapeHTML(key)}">${k.loading ? '加载中…' : '加载更多…'}</div>`;
+      }
+    }
+    return html;
+  }).join('');
+}
+
+function renderWorkspace() {
+  const panel = document.getElementById('workspacePanel');
+  if (!panel) return;
+  const scopes = wsScopes();
+  if (!scopes.length) { panel.innerHTML = '<div class="ws-hint">请先选择一个会话</div>'; return; }
+  panel.innerHTML = scopes.map(sc => {
+    if (WS.links[sc.scope] === undefined) { WS.links[sc.scope] = null; wsLoadLinks(sc.scope).then(wsRefresh); }
+    const list = WS.links[sc.scope] || [];
+    const body = WS.links[sc.scope] === null
+      ? '<div class="ws-hint">加载中…</div>'
+      : (list.length ? list.map(l => {
+        const n = { name: l.name, source: l.source, kind: l.kind, token: l.token, space_id: l.space_id, obj_type: l.obj_type, url: l.url, expandable: l.kind === 'folder' || l.kind === 'space' || (l.kind === 'node') };
+        const html = wsRowsHTML(sc.scope + '#' + l.id, [n], 0, { removeId: l.id, scope: sc.scope });
+        return html;
+      }).join('') : '<div class="ws-hint">还没有关联。点「＋ 关联」选择飞书里的文件夹、文件或知识库。</div>');
+    return `<div class="ws-section"><div class="ws-section-head"><span class="ws-section-title">${escapeHTML(sc.title)}</span><button type="button" class="ws-add" data-ws-add="${escapeHTML(sc.scope)}">＋ 关联</button></div>${body}</div>`;
+  }).join('');
+}
+
+// ---- 选择框 ----
+function openWsPicker(scope) {
+  WS.picker = { scope, src: 'drive' };
+  let box = document.getElementById('wsPicker');
+  if (!box) {
+    box = document.createElement('div');
+    box.id = 'wsPicker';
+    box.className = 'ws-picker-mask';
+    document.body.appendChild(box);
+  }
+  box.hidden = false;
+  renderWsPicker();
+  wsEnsurePickerRoot();
+}
+function closeWsPicker() {
+  WS.picker = null;
+  const box = document.getElementById('wsPicker');
+  if (box) box.hidden = true;
+}
+function wsPickerRootNode(src) {
+  return src === 'drive'
+    ? { source: 'drive', kind: 'folder', token: '', name: '我的空间' }
+    : { source: 'wiki', kind: 'root', token: '', name: '知识库' };
+}
+function wsEnsurePickerRoot() {
+  const root = wsPickerRootNode(WS.picker.src);
+  const key = wsNodeKey('picker', root);
+  if (!WS.kids[key]) wsLoadKids(key, root, false);
+}
+function renderWsPicker() {
+  const box = document.getElementById('wsPicker');
+  if (!box || !WS.picker) return;
+  const src = WS.picker.src;
+  const root = wsPickerRootNode(src);
+  const key = wsNodeKey('picker', root);
+  const k = WS.kids[key];
+  let body;
+  if (!k || (k.loading && !k.items.length)) body = '<div class="ws-hint">加载中…</div>';
+  else if (k.err) body = `<div class="ws-hint ws-err">${escapeHTML(k.err)}</div>`;
+  else if (!k.items.length) body = '<div class="ws-hint">（空）</div>';
+  else body = wsRowsHTML('picker', k.items, 0, { pick: true }) + (k.next ? `<div class="ws-hint ws-more" data-ws-more="${escapeHTML(key)}">加载更多…</div>` : '');
+  const scroll = box.querySelector('.ws-picker-body');
+  const top = scroll ? scroll.scrollTop : 0;
+  box.innerHTML = `<div class="ws-picker" role="dialog" aria-label="选择要关联的飞书内容">
+    <div class="ws-picker-head"><span>选择要关联的飞书内容</span><button type="button" class="ws-close" data-ws-close="1">×</button></div>
+    <div class="ws-picker-tabs">
+      <button type="button" class="${src === 'drive' ? 'active' : ''}" data-ws-src="drive">云盘</button>
+      <button type="button" class="${src === 'wiki' ? 'active' : ''}" data-ws-src="wiki">知识库</button>
+    </div>
+    <div class="ws-picker-body">${body}</div>
+    <div class="ws-picker-foot">展开逐层查找；文件夹、文件、知识库空间或节点都可以点「选择」</div>
+  </div>`;
+  const nb = box.querySelector('.ws-picker-body');
+  if (nb) nb.scrollTop = top;
+}
+
+async function wsPick(key) {
+  const n = WS.nodes[key];
+  if (!n || !WS.picker) return;
+  const scope = WS.picker.scope;
+  try {
+    const { json } = await apiFetch('/api/workspace/links', { method: 'POST', body: JSON.stringify({ scope, link: { source: n.source, kind: n.kind, token: n.token || '', space_id: n.space_id || '', obj_type: n.obj_type || '', name: n.name, url: n.url || '' } }) });
+    if (json.code !== 0) { showToast('关联失败: ' + (json.msg || ''), 'error'); return; }
+    closeWsPicker();
+    await wsLoadLinks(scope);
+    wsRefresh();
+  } catch (e) { showToast('关联失败: ' + e.message, 'error'); }
+}
+
+function installWorkspaceHandlers() {
+  document.addEventListener('click', async (e) => {
+    const tab = e.target.closest('[data-dtab]');
+    if (tab) { applyDetailTab(tab.dataset.dtab); return; }
+    const add = e.target.closest('[data-ws-add]');
+    if (add) { openWsPicker(add.dataset.wsAdd); return; }
+    if (e.target.closest('[data-ws-close]') || e.target.classList.contains('ws-picker-mask')) { closeWsPicker(); return; }
+    const src = e.target.closest('[data-ws-src]');
+    if (src && WS.picker) { WS.picker.src = src.dataset.wsSrc; renderWsPicker(); wsEnsurePickerRoot(); return; }
+    const pick = e.target.closest('[data-ws-pick]');
+    if (pick) { wsPick(pick.dataset.wsPick); return; }
+    const del = e.target.closest('[data-ws-del]');
+    if (del) {
+      const scope = del.dataset.wsDelScope;
+      try {
+        const { json } = await apiFetch('/api/workspace/links/remove', { method: 'POST', body: JSON.stringify({ scope, id: del.dataset.wsDel }) });
+        if (json.code !== 0) showToast('取消关联失败: ' + (json.msg || ''), 'error');
+      } catch (err) { showToast('取消关联失败: ' + err.message, 'error'); }
+      await wsLoadLinks(scope);
+      wsRefresh();
+      return;
+    }
+    const more = e.target.closest('[data-ws-more]');
+    if (more) { const key = more.dataset.wsMore; const n = WS.nodes[key] || (WS.picker ? wsPickerRootNode(WS.picker.src) : null); if (n) wsLoadKids(key, n, true); return; }
+    const tg = e.target.closest('[data-ws-toggle]');
+    if (tg) {
+      const key = tg.dataset.wsToggle;
+      const n = WS.nodes[key];
+      if (!n) return;
+      WS.open[key] = !WS.open[key];
+      if (WS.open[key] && !WS.kids[key]) wsLoadKids(key, n, false);
+      else wsRefresh();
+    }
+  });
 }
 
 // ---- 会话标题自定义（点击标题进入编辑，≤20 字，回车/失焦保存，Esc 取消）----

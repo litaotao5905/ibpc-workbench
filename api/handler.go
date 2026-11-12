@@ -163,6 +163,9 @@ func (h *Handler) RegisterRoutes(mux *http.ServeMux) {
 		{"/api/conversations", h.handleConversationsList, false},
 		{"/api/conversation-pins", h.handleConversationPins, false},
 		{"/api/link-titles", h.handleLinkTitles, false},
+		{"/api/workspace/browse", h.handleWorkspaceBrowse, false},
+		{"/api/workspace/links", h.handleWorkspaceLinks, false},
+		{"/api/workspace/links/remove", h.handleWorkspaceLinkRemove, false},
 		{"/api/conversations/", h.handleConversations, false},
 
 		// 飞书个人身份授权（绑定令牌需已登录；回调本身公开，用 state 区分登录与绑定）
@@ -1471,4 +1474,75 @@ func (h *Handler) handleLinkTitles(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	h.json(w, http.StatusOK, map[string]interface{}{"code": 0, "data": h.svc.ResolveLinkTitles(service.ActorFromUser(userFrom(r)), req.URLs)})
+}
+
+// handleWorkspaceBrowse GET /api/workspace/browse?source=drive|wiki&space=&parent=&page=
+func (h *Handler) handleWorkspaceBrowse(w http.ResponseWriter, r *http.Request) {
+	if r.Method != http.MethodGet {
+		h.error(w, http.StatusMethodNotAllowed, "Method not allowed")
+		return
+	}
+	q := r.URL.Query()
+	nodes, next, err := h.svc.BrowseWorkspace(service.ActorFromUser(userFrom(r)), q.Get("source"), q.Get("space"), q.Get("parent"), q.Get("page"))
+	if err != nil {
+		if errors.Is(err, feishu.ErrDrivePermission) {
+			h.json(w, http.StatusOK, map[string]interface{}{"code": 1, "msg": err.Error(), "need_scope": true})
+			return
+		}
+		h.serviceError(w, http.StatusInternalServerError, "读取目录失败: ", err)
+		return
+	}
+	h.json(w, http.StatusOK, map[string]interface{}{"code": 0, "data": nodes, "next_page": next})
+}
+
+// handleWorkspaceLinks GET ?scope= 列出我的关联；POST {scope, link} 新增关联
+func (h *Handler) handleWorkspaceLinks(w http.ResponseWriter, r *http.Request) {
+	actor := service.ActorFromUser(userFrom(r))
+	switch r.Method {
+	case http.MethodGet:
+		list, err := h.svc.GetWorkspaceLinks(actor, r.URL.Query().Get("scope"))
+		if err != nil {
+			h.error(w, http.StatusBadRequest, err.Error())
+			return
+		}
+		h.json(w, http.StatusOK, map[string]interface{}{"code": 0, "data": list})
+	case http.MethodPost:
+		var req struct {
+			Scope string              `json:"scope"`
+			Link  model.WorkspaceLink `json:"link"`
+		}
+		if err := json.NewDecoder(r.Body).Decode(&req); err != nil {
+			h.error(w, http.StatusBadRequest, "参数解析失败: "+err.Error())
+			return
+		}
+		l, err := h.svc.AddWorkspaceLink(actor, req.Scope, req.Link)
+		if err != nil {
+			h.error(w, http.StatusBadRequest, err.Error())
+			return
+		}
+		h.json(w, http.StatusOK, map[string]interface{}{"code": 0, "data": l})
+	default:
+		h.error(w, http.StatusMethodNotAllowed, "Method not allowed")
+	}
+}
+
+// handleWorkspaceLinkRemove POST {scope, id}：取消关联
+func (h *Handler) handleWorkspaceLinkRemove(w http.ResponseWriter, r *http.Request) {
+	if r.Method != http.MethodPost {
+		h.error(w, http.StatusMethodNotAllowed, "Method not allowed")
+		return
+	}
+	var req struct {
+		Scope string `json:"scope"`
+		ID    string `json:"id"`
+	}
+	if err := json.NewDecoder(r.Body).Decode(&req); err != nil {
+		h.error(w, http.StatusBadRequest, "参数解析失败: "+err.Error())
+		return
+	}
+	if err := h.svc.RemoveWorkspaceLink(service.ActorFromUser(userFrom(r)), req.Scope, req.ID); err != nil {
+		h.error(w, http.StatusBadRequest, err.Error())
+		return
+	}
+	h.json(w, http.StatusOK, map[string]interface{}{"code": 0})
 }
