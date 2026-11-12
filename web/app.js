@@ -3,6 +3,7 @@
 // ========================================================
 
 const state = {
+  waitReply: null, // 等待呆呆鸟首次回复 {convId, since, startedAt}
   currentView: 'tasks', // 'tasks' | 'conversations' | 'settings'
   config: null,
   bitableFields: [],
@@ -755,7 +756,10 @@ function showCopiedFeedback(btn, label) {
 }
 
 // 轮询间隔：当前会话消息 5 秒；会话列表（新消息标记）30 秒
-const MSG_POLL_INTERVAL = 5000;
+const MSG_POLL_INTERVAL = 5000;      // 空闲时轮询当前会话
+const MSG_POLL_FAST_INTERVAL = 2000;  // 等待呆呆鸟首次回复时加快
+const MSG_POLL_TICK = 2000;           // 定时器基础节拍，实际间隔由 pollActiveConversation 判断
+const REPLY_WAIT_MAX_MS = 15 * 60 * 1000;
 const CONV_LIST_POLL_INTERVAL = 30000;
 // 开发清单本地缓存（按登录用户分开）。整页刷新先画这份，再对齐服务端缓存。
 const TASK_CACHE_KEY = 'ibpc.devlist.v1';
@@ -973,7 +977,7 @@ async function init() {
   if (restored) persistUIState();
 
   // 只对当前打开的会话每 5 秒拉一次消息（服务端先回本地缓存，再按最多 50 条增量同步飞书）；会话列表每 30 秒拉一次（后端低频检查其他会话的新消息并返回 has_new）
-  state.msgPollTimer = setInterval(pollActiveConversation, MSG_POLL_INTERVAL);
+  state.msgPollTimer = setInterval(pollActiveConversation, MSG_POLL_TICK);
   state.convListPollTimer = setInterval(pollConversationList, CONV_LIST_POLL_INTERVAL);
 
   // 监听 OAuth 授权完成消息
@@ -3429,6 +3433,7 @@ async function loadConversationMessages(convId, isPolling = false) {
 
   state.messages = msgs;
   state.messageCache[convId] = msgs;
+  checkWaitReply(convId, msgs);
   // 内容没变时 renderMessages 不会重画已有气泡，避免缓存画完又整页闪一次。
   if (!(isPolling && sig === state.msgRenderSig)) {
     renderMessages({ stickToBottom: !isPolling || isNearBottom });
@@ -3697,7 +3702,7 @@ function ensureMessageShell() {
     }
     stream.innerHTML = markedMissingBannerHTML()
       + '<div id="msgSentinel" class="msg-sentinel" aria-hidden="true"></div>'
-      + '<div id="msgList"></div><div id="msgQueue"></div>';
+      + '<div id="msgList"></div><div id="msgQueue"></div><div id="msgWait"></div>';
     list = stream.querySelector('#msgList');
     bindHistoryObserver(stream, stream.querySelector('#msgSentinel'));
   }
@@ -3894,6 +3899,44 @@ async function sendMessage() {
   processSendQueue();
 }
 
+// ---- 等待呆呆鸟首次回复的状态提示 ----
+// state.waitReply = { convId, since(ms，服务端消息时间) }；出现晚于 since 的非本人消息即视为已回复。
+function markWaitReply(convId, createdAt) {
+  let since = Date.parse(createdAt || '');
+  if (!since || isNaN(since)) since = Date.now();
+  state.waitReply = { convId, since, startedAt: Date.now() };
+  lastMsgPollAt = 0; // 让下一个节拍立刻拉一次
+  renderWaitCard();
+}
+
+function checkWaitReply(convId, msgs) {
+  const w = state.waitReply;
+  if (!w || w.convId !== convId) return;
+  const replied = (msgs || []).some(m => m.sender_type !== 'user' && Date.parse(m.created_at || '') >= w.since - 1000);
+  if (replied || Date.now() - w.startedAt > REPLY_WAIT_MAX_MS) {
+    state.waitReply = null;
+    renderWaitCard();
+  }
+}
+
+function renderWaitCard() {
+  const box = document.getElementById('msgWait');
+  if (!box) return;
+  const w = state.waitReply;
+  if (!w || w.convId !== state.selectedConvId) {
+    if (box.innerHTML) box.innerHTML = '';
+    return;
+  }
+  const sec = Math.max(0, Math.floor((Date.now() - w.startedAt) / 1000));
+  const t = sec < 60 ? `已等待 ${sec} 秒` : `已等待 ${Math.floor(sec / 60)} 分 ${sec % 60} 秒`;
+  const text = sec < 60 ? '已发送，等待呆呆鸟回复…' : '呆呆鸟还在处理中，请稍候…';
+  const html = `<div class="reply-wait"><span class="reply-wait-dots"><i></i><i></i><i></i></span><span>${text}</span><span class="reply-wait-t">${t}</span></div>`;
+  const first = !box.innerHTML;
+  box.innerHTML = html;
+  if (first && el.messageStream) el.messageStream.scrollTop = el.messageStream.scrollHeight;
+}
+setInterval(() => { if (state.waitReply) { checkWaitReply(state.waitReply.convId, state.messageCache[state.waitReply.convId]); renderWaitCard(); } }, 1000);
+
 // ---- 聊天附件（方案一：上传到飞书并以话题回复发出）----
 const ATTACH_MAX_IMAGE = 10 * 1024 * 1024;
 const ATTACH_MAX_FILE = 30 * 1024 * 1024;
@@ -4005,6 +4048,7 @@ async function processSendQueue() {
       const { status, json } = await apiFetch(reqUrl, reqOpts);
       state.sendQueue.shift(); // 无论成败均出队
       if (json.code === 0) {
+        markWaitReply(current.convId, json.data && json.data.user_msg && json.data.user_msg.created_at);
         if (state.selectedConvId === current.convId) {
           await loadConversationMessages(current.convId);
         }
@@ -4038,9 +4082,13 @@ async function processSendQueue() {
 
 // 每 5 秒只刷新当前打开的会话（切走的会话不再刷新内容；页面隐藏时暂停）
 let msgPollBusy = false;
+let lastMsgPollAt = 0;
 async function pollActiveConversation() {
   if (msgPollBusy || document.hidden) return;
   if (state.currentView !== 'conversations' || !state.selectedConvId) return;
+  const waiting = state.waitReply && state.waitReply.convId === state.selectedConvId;
+  if (Date.now() - lastMsgPollAt < (waiting ? MSG_POLL_FAST_INTERVAL : MSG_POLL_INTERVAL) - 150) return;
+  lastMsgPollAt = Date.now();
   msgPollBusy = true;
   try {
     await loadConversationMessages(state.selectedConvId, true);

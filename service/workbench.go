@@ -44,7 +44,7 @@ const (
 	topicSyncInterval = 60 * time.Second
 	// threadFetchInterval 单个会话同步飞书话题消息的节流间隔。
 	// 已有本地游标时只增量拉一页（最多 50 条）；冷缓存才在后台补全量。
-	threadFetchInterval = 4 * time.Second
+	threadFetchInterval = 2 * time.Second
 	// newCheckInterval 其他会话「有无新消息」低频检查间隔
 	newCheckInterval = 30 * time.Second
 	// newCheckMaxConvs 每轮最多检查的最近活跃会话数（按 LastMessageAt 倒序）
