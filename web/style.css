@@ -1245,6 +1245,7 @@ input[type="checkbox"] { width: 14px; height: 14px; margin: 0; accent-color: var
 /* 输入区 */
 .chat-input-panel { flex-shrink: 0; padding: 6px 24px 12px; }
 .input-form {
+  position: relative;
   border: 1px solid var(--border);
   border-radius: var(--radius-lg);
   background: var(--surface);
@@ -2194,3 +2195,13 @@ body.img-viewer-open { overflow: hidden; }
 #tasksTableHead th.th-sortable { cursor: pointer; user-select: none; white-space: nowrap; }
 #tasksTableHead th.th-sortable:hover { color: var(--primary, #2563eb); }
 #tasksTableHead th.th-sortable.is-sorted { color: var(--primary, #2563eb); }
+
+/* 输入框展开 */
+.btn-expand-input { position: absolute; top: 6px; right: 8px; z-index: 2; width: 26px; height: 26px; display: inline-flex; align-items: center; justify-content: center; border: 0; border-radius: 6px; background: transparent; color: var(--text-3); cursor: pointer; }
+.btn-expand-input:hover { background: var(--bg-hover); color: var(--primary); }
+.btn-expand-input .i-collapse { display: none; }
+.chat-input-panel.is-expanded .btn-expand-input .i-expand { display: none; }
+.chat-input-panel.is-expanded .btn-expand-input .i-collapse { display: inline; }
+.input-form textarea { padding-right: 40px; }
+.chat-input-panel.is-expanded .input-form textarea { max-height: none; }
+.chat-input-panel.is-expanded .message-stream { min-height: 0; }

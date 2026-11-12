@@ -1174,6 +1174,8 @@ function bindEvents() {
   el.btnSendMessage.addEventListener('click', sendMessage);
   initAttachments();
   el.chatInput.addEventListener('input', autoGrowChatInput);
+  document.getElementById('btnExpandInput')?.addEventListener('click', () => setInputExpanded(!state.inputExpanded));
+  el.chatInput.addEventListener('keydown', (e) => { if (e.key === 'Escape' && state.inputExpanded) { e.preventDefault(); setInputExpanded(false); } });
   window.addEventListener('resize', autoGrowChatInput);
   autoGrowChatInput();
   el.chatInput.addEventListener('keydown', (e) => {
@@ -3345,9 +3347,28 @@ function scheduleIncrementalRefresh(convId) {
 }
 
 // 输入框高度随内容自适应：最少一行，最高到屏幕 45%（超过后框内滚动），发送/清空后自动收回
+// 展开模式：输入框固定为较高的编辑区（约屏幕 55%），框内滚动；Esc、再点按钮或发送后收起
+function setInputExpanded(on) {
+  state.inputExpanded = !!on;
+  const panel = document.querySelector('.chat-input-panel');
+  if (panel) panel.classList.toggle('is-expanded', state.inputExpanded);
+  const btn = document.getElementById('btnExpandInput');
+  if (btn) {
+    btn.setAttribute('aria-pressed', String(state.inputExpanded));
+    btn.title = state.inputExpanded ? '收起输入框（Esc）' : '展开输入框（Esc 收起）';
+    btn.setAttribute('aria-label', btn.title);
+  }
+  autoGrowChatInput();
+  if (el.chatInput && !el.chatInput.disabled) el.chatInput.focus();
+}
 function autoGrowChatInput() {
   const ta = el.chatInput;
   if (!ta) return;
+  if (state.inputExpanded) {
+    ta.style.height = Math.max(200, Math.round(window.innerHeight * 0.55)) + 'px';
+    ta.style.overflowY = 'auto';
+    return;
+  }
   ta.style.height = 'auto';
   const max = Math.min(320, Math.round(window.innerHeight * 0.45));
   const h = Math.min(ta.scrollHeight, max);
@@ -4458,6 +4479,9 @@ async function sendMessage() {
   }
 
   el.chatInput.value = '';
+  state.inputExpanded = false;
+  document.querySelector('.chat-input-panel')?.classList.remove('is-expanded');
+  document.getElementById('btnExpandInput')?.setAttribute('aria-pressed', 'false');
   autoGrowChatInput();
   el.chatInput.focus();
   pendingFiles = [];
