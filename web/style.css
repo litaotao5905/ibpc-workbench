@@ -1258,8 +1258,9 @@ input[type="checkbox"] { width: 14px; height: 14px; margin: 0; accent-color: var
   background: transparent;
   padding: 8px 12px 2px;
   min-height: 36px;
-  max-height: 140px;
+  max-height: min(320px, 45vh);
   resize: none;
+  overflow-y: hidden;
   line-height: 1.5;
 }
 .input-bottom-row { display: flex; align-items: center; justify-content: space-between; padding: 6px 8px 8px 12px; }

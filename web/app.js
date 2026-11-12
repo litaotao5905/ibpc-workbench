@@ -1172,6 +1172,9 @@ function bindEvents() {
   // 聊天对话操作
   el.btnSendMessage.addEventListener('click', sendMessage);
   initAttachments();
+  el.chatInput.addEventListener('input', autoGrowChatInput);
+  window.addEventListener('resize', autoGrowChatInput);
+  autoGrowChatInput();
   el.chatInput.addEventListener('keydown', (e) => {
     if (e.key === 'Enter' && !e.shiftKey) {
       e.preventDefault();
@@ -3255,6 +3258,17 @@ function scheduleIncrementalRefresh(convId) {
   state.incrementalTimer2 = setTimeout(fire, 2200);
 }
 
+// 输入框高度随内容自适应：最少一行，最高到屏幕 45%（超过后框内滚动），发送/清空后自动收回
+function autoGrowChatInput() {
+  const ta = el.chatInput;
+  if (!ta) return;
+  ta.style.height = 'auto';
+  const max = Math.min(320, Math.round(window.innerHeight * 0.45));
+  const h = Math.min(ta.scrollHeight, max);
+  ta.style.height = h + 'px';
+  ta.style.overflowY = ta.scrollHeight > max ? 'auto' : 'hidden';
+}
+
 // ---- 输入框草稿：每个会话各一份（文字 + 待发附件），只存页面内存，关闭/刷新页面即丢 ----
 // state.draftConvId = 输入框此刻显示的是哪个会话的草稿
 function syncDraftTo(convId) {
@@ -3268,7 +3282,7 @@ function syncDraftTo(convId) {
     else delete state.drafts[owner];
   }
   const d = (next && state.drafts[next]) || { text: '', files: [], refs: [] };
-  if (el.chatInput) el.chatInput.value = d.text;
+  if (el.chatInput) { el.chatInput.value = d.text; autoGrowChatInput(); }
   pendingFiles = d.files.slice();
   pendingRefs = (d.refs || []).slice();
   renderAttachChips();
@@ -4358,6 +4372,7 @@ async function sendMessage() {
   }
 
   el.chatInput.value = '';
+  autoGrowChatInput();
   el.chatInput.focus();
   pendingFiles = [];
   pendingRefs = [];
@@ -4516,7 +4531,7 @@ function restoreFailedContent(item) {
     return;
   }
   if (files.length || refs.length) { pendingFiles.push(...files); pendingRefs.push(...refs); renderAttachChips(); }
-  if (txt && el.chatInput && !el.chatInput.value.trim()) el.chatInput.value = txt;
+  if (txt && el.chatInput && !el.chatInput.value.trim()) { el.chatInput.value = txt; autoGrowChatInput(); }
 }
 
 function friendlySendError(msg) {
