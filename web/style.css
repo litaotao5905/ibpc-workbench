@@ -2118,3 +2118,7 @@ body.is-admin .member-only { display: none !important; }
 .chat-topic-title { cursor: text; }
 .chat-topic-title:hover { background: var(--bg-hover); border-radius: 4px; }
 .chat-topic-title-input { width: min(420px, 100%); font: inherit; font-weight: 600; padding: 1px 6px; border: 1px solid var(--primary); border-radius: 4px; outline: none; background: var(--surface, #fff); color: var(--text); }
+
+/* 飞书链接显示为文档名 */
+a.flink { text-decoration: none; border-bottom: 1px dashed currentColor; }
+a.flink-pending { opacity: .7; }

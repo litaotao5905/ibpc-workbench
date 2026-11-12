@@ -162,6 +162,7 @@ func (h *Handler) RegisterRoutes(mux *http.ServeMux) {
 		{"/api/tasks-dispatch", h.handleDispatchTask, false},
 		{"/api/conversations", h.handleConversationsList, false},
 		{"/api/conversation-pins", h.handleConversationPins, false},
+		{"/api/link-titles", h.handleLinkTitles, false},
 		{"/api/conversations/", h.handleConversations, false},
 
 		// 飞书个人身份授权（绑定令牌需已登录；回调本身公开，用 state 区分登录与绑定）
@@ -1454,4 +1455,20 @@ func (h *Handler) handleConversationPins(w http.ResponseWriter, r *http.Request)
 		return
 	}
 	h.json(w, http.StatusOK, map[string]interface{}{"code": 0, "data": h.svc.GetConversationPins(service.ActorFromUser(userFrom(r)))})
+}
+
+// handleLinkTitles POST /api/link-titles {urls:[...]}：飞书链接 → 文档名（取不到的不返回）
+func (h *Handler) handleLinkTitles(w http.ResponseWriter, r *http.Request) {
+	if r.Method != http.MethodPost {
+		h.error(w, http.StatusMethodNotAllowed, "Method not allowed")
+		return
+	}
+	var req struct {
+		URLs []string `json:"urls"`
+	}
+	if err := json.NewDecoder(r.Body).Decode(&req); err != nil {
+		h.error(w, http.StatusBadRequest, "参数解析失败: "+err.Error())
+		return
+	}
+	h.json(w, http.StatusOK, map[string]interface{}{"code": 0, "data": h.svc.ResolveLinkTitles(service.ActorFromUser(userFrom(r)), req.URLs)})
 }

@@ -1730,6 +1730,17 @@ func (s *WorkbenchService) uploadToDriveCache(openID string, f UploadFile) (stri
 	return s.imService.DriveFileURL(tok)
 }
 
+// ResolveLinkTitles 批量取飞书链接的文档名（用发起人的身份查，每人独立缓存；最多 50 个）
+func (s *WorkbenchService) ResolveLinkTitles(actor Actor, urls []string) map[string]string {
+	if actor.OpenID == "" || len(urls) == 0 || s.imService == nil {
+		return map[string]string{}
+	}
+	if len(urls) > 50 {
+		urls = urls[:50]
+	}
+	return s.imService.ResolveLinkTitles(actor.OpenID, urls)
+}
+
 // SetConversationTitle 设置会话自定义标题（≤20 字；空=恢复默认）
 func (s *WorkbenchService) SetConversationTitle(convID, title string) (string, error) {
 	title = strings.TrimSpace(title)

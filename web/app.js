@@ -407,6 +407,49 @@ function tokenText(t) {
 }
 
 // 配置 marked：禁止原始 HTML、过滤危险链接/图片地址；兼容 v13+ token 对象签名与旧位置参数签名
+// ---- 飞书链接显示文档名 ----
+const FEISHU_LINK_RE = /^https?:\/\/[^/\s]+\.(feishu\.cn|larkoffice\.com|larksuite\.com)\/(docx|docs|doc|sheets|base|file|slides|mindnote|wiki|drive\/folder)\/[A-Za-z0-9_-]{8,64}/i;
+function isFeishuDocLink(href) { return FEISHU_LINK_RE.test(String(href || '').trim()); }
+function stripTags(h) { return String(h || '').replace(/<[^>]*>/g, ''); }
+
+let linkTitleTimer = 0;
+let linkTitleBusy = false;
+function scheduleLinkTitles() {
+  clearTimeout(linkTitleTimer);
+  linkTitleTimer = setTimeout(resolvePendingLinkTitles, 150);
+}
+async function resolvePendingLinkTitles() {
+  if (linkTitleBusy || !el.messageStream) return;
+  if (!state.linkTitles) state.linkTitles = {};
+  if (!state.linkTitleMiss) state.linkTitleMiss = {};
+  const nodes = Array.from(el.messageStream.querySelectorAll('a.flink[data-flink]'));
+  const need = new Set();
+  nodes.forEach(a => {
+    const u = a.dataset.flink;
+    if (state.linkTitles[u]) { a.textContent = '📄 ' + state.linkTitles[u]; a.classList.remove('flink-pending'); }
+    else if (state.linkTitleMiss[u]) { a.textContent = '📄 飞书链接'; a.classList.remove('flink-pending'); }
+    else need.add(u);
+  });
+  if (!need.size) return;
+  linkTitleBusy = true;
+  const urls = Array.from(need).slice(0, 50);
+  try {
+    const { json } = await apiFetch('/api/link-titles', { method: 'POST', body: JSON.stringify({ urls }) });
+    const got = (json.code === 0 && json.data) || {};
+    urls.forEach(u => { if (got[u]) state.linkTitles[u] = got[u]; else state.linkTitleMiss[u] = true; });
+  } catch (e) {
+    urls.forEach(u => { state.linkTitleMiss[u] = true; });
+  } finally {
+    linkTitleBusy = false;
+  }
+  // 回写到页面上已有的链接（消息区可能已经重绘，重新取一遍）
+  (el.messageStream ? el.messageStream.querySelectorAll('a.flink[data-flink]') : []).forEach(a => {
+    const u = a.dataset.flink;
+    if (state.linkTitles[u]) { a.textContent = '📄 ' + state.linkTitles[u]; a.classList.remove('flink-pending'); }
+    else if (state.linkTitleMiss[u]) { a.textContent = '📄 飞书链接'; a.classList.remove('flink-pending'); }
+  });
+}
+
 function setupMarkedRenderer() {
   if (typeof marked === 'undefined' || typeof marked.use !== 'function') {
     console.error('Markdown 渲染组件加载失败（/vendor/marked.min.js 未加载或版本不兼容），消息将以纯文本显示');
@@ -436,6 +479,12 @@ function setupMarkedRenderer() {
           return `<span class="md-unsafe-link">${inner}</span>`;
         }
         const titleAttr = ttl ? ` title="${escapeHTML(ttl)}"` : '';
+        // 飞书文档链接：文字本身就是网址时，改显示文档名（缓存里有就直接用，没有先显示占位、随后批量查）
+        if (isFeishuDocLink(href) && /^\s*https?:\/\//i.test(stripTags(inner))) {
+          const known = state.linkTitles && state.linkTitles[href];
+          const label = known ? escapeHTML(known) : '飞书文档';
+          return `<a class="flink${known ? '' : ' flink-pending'}" data-flink="${escapeHTML(href)}" href="${escapeHTML(href)}"${titleAttr || ` title="${escapeHTML(href)}"`} target="_blank" rel="noopener noreferrer">📄 ${label}</a>`;
+        }
         return `<a href="${escapeHTML(href)}"${titleAttr} target="_blank" rel="noopener noreferrer">${inner}</a>`;
       },
       image(tokenOrHref, title, text) {
@@ -961,6 +1010,7 @@ async function init() {
   installImageFallback();
   installDelegatedHandlers();
   bindEvents();
+  if (el.messageStream) new MutationObserver(() => { if (el.messageStream.querySelector('a.flink-pending')) scheduleLinkTitles(); }).observe(el.messageStream, { childList: true, subtree: true });
   const authed = await loadSession();
   if (!authed) return;
   const restored = restoreUIPlace();
@@ -2748,6 +2798,7 @@ function setChatInputEnabled(enabled, hint) {
 
 // 清空当前会话并显示空态（当前开发项尚无会话）
 function showNoConversationState() {
+  syncDraftTo('');
   state.selectedConvId = null;
   state.messages = [];
   state.msgRenderSig = '';
@@ -3202,9 +3253,29 @@ function scheduleIncrementalRefresh(convId) {
   state.incrementalTimer2 = setTimeout(fire, 2200);
 }
 
+// ---- 输入框草稿：每个会话各一份（文字 + 待发附件），只存页面内存，关闭/刷新页面即丢 ----
+// state.draftConvId = 输入框此刻显示的是哪个会话的草稿
+function syncDraftTo(convId) {
+  const owner = state.draftConvId || '';
+  const next = convId || '';
+  if (owner === next) return;
+  if (!state.drafts) state.drafts = {};
+  if (owner) {
+    const text = el.chatInput ? el.chatInput.value : '';
+    if (text || pendingFiles.length) state.drafts[owner] = { text, files: pendingFiles.slice() };
+    else delete state.drafts[owner];
+  }
+  const d = (next && state.drafts[next]) || { text: '', files: [] };
+  if (el.chatInput) el.chatInput.value = d.text;
+  pendingFiles = d.files.slice();
+  renderAttachChips();
+  state.draftConvId = next;
+}
+
 async function selectConversation(convId, opts = {}) {
   if (!convId) return;
   const switched = state.selectedConvId !== convId;
+  syncDraftTo(convId);
   state.selectedConvId = convId;
   if (switched) {
     clearTimeout(state.incrementalTimer);
@@ -3980,6 +4051,7 @@ async function sendMessage() {
   el.chatInput.focus();
   pendingFiles = [];
   renderAttachChips();
+  if (state.drafts) delete state.drafts[state.selectedConvId];
 
   const mk = (extra) => Object.assign({
     id: 'queue_' + Date.now() + '_' + Math.random().toString(36).substr(2, 4),
@@ -4103,9 +4175,18 @@ function initAttachments() {
 
 // 发送失败：内容回填输入框（输入框为空且仍在该会话时）
 function restoreFailedContent(item) {
-  if (state.selectedConvId !== item.convId) return;
-  if (Array.isArray(item.files) && item.files.length) { pendingFiles.push(...item.files); renderAttachChips(); }
   const txt = item.files ? (item.text || '') : item.content;
+  const files = Array.isArray(item.files) ? item.files : [];
+  if (state.selectedConvId !== item.convId) {
+    // 人已经切到别的会话：退回到原会话的草稿，不打扰当前输入
+    if (!state.drafts) state.drafts = {};
+    const d = state.drafts[item.convId] || { text: '', files: [] };
+    if (txt && !d.text.trim()) d.text = txt;
+    d.files = d.files.concat(files);
+    if (d.text || d.files.length) state.drafts[item.convId] = d;
+    return;
+  }
+  if (files.length) { pendingFiles.push(...files); renderAttachChips(); }
   if (txt && el.chatInput && !el.chatInput.value.trim()) el.chatInput.value = txt;
 }
 
