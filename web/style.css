@@ -2163,3 +2163,28 @@ a.ws-name:hover { color: var(--primary); text-decoration: underline; }
 
 .ws-row.ws-drop { background: var(--primary-bg); outline: 1px dashed var(--primary); }
 .attach-ref .nm { max-width: 160px; }
+
+/* 图片预览（弹层）：全屏遮罩 + 居中大图，Esc/点空白关闭，←→ 切换，点图切换原始大小 */
+.img-viewer { position: fixed; inset: 0; z-index: 3000; background: rgba(15, 18, 26, .88); display: flex; align-items: center; justify-content: center; }
+.img-viewer[hidden] { display: none; }
+body.img-viewer-open { overflow: hidden; }
+.img-viewer-toolbar { position: absolute; top: 0; left: 0; right: 0; height: 52px; display: flex; align-items: center; justify-content: flex-end; gap: 10px; padding: 0 16px; background: linear-gradient(to bottom, rgba(0,0,0,.45), transparent); z-index: 2; }
+.img-viewer-counter { margin-right: auto; color: #fff; font-size: 14px; font-variant-numeric: tabular-nums; }
+.img-viewer-btn { color: #fff; background: rgba(255,255,255,.14); border: 0; border-radius: 6px; padding: 6px 12px; font-size: 14px; line-height: 1; cursor: pointer; text-decoration: none; }
+.img-viewer-btn:hover { background: rgba(255,255,255,.28); }
+.img-viewer-close { font-size: 22px; padding: 4px 12px; }
+.img-viewer-stage { max-width: 92vw; max-height: calc(100vh - 110px); margin-top: 24px; display: flex; align-items: center; justify-content: center; overflow: auto; }
+.img-viewer-img { max-width: 92vw; max-height: calc(100vh - 110px); object-fit: contain; border-radius: 4px; background: #fff; cursor: zoom-in; box-shadow: 0 8px 40px rgba(0,0,0,.5); }
+.img-viewer.is-actual .img-viewer-stage { align-items: flex-start; justify-content: flex-start; }
+.img-viewer.is-actual .img-viewer-img { max-width: none; max-height: none; cursor: zoom-out; }
+.img-viewer-nav { position: absolute; top: 50%; transform: translateY(-50%); width: 44px; height: 64px; border: 0; border-radius: 8px; background: rgba(255,255,255,.14); color: #fff; font-size: 34px; line-height: 1; cursor: pointer; z-index: 2; }
+.img-viewer-nav:hover { background: rgba(255,255,255,.3); }
+.img-viewer-prev { left: 18px; }
+.img-viewer-next { right: 18px; }
+.img-viewer.is-single .img-viewer-nav { display: none; }
+.img-viewer.is-failed .img-viewer-img { min-width: 240px; min-height: 160px; }
+@media (max-width: 768px) {
+  .img-viewer-nav { width: 36px; height: 52px; font-size: 28px; }
+  .img-viewer-prev { left: 6px; }
+  .img-viewer-next { right: 6px; }
+}
