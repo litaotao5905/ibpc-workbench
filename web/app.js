@@ -3835,6 +3835,21 @@ function messageKey(m) {
   return m.id || m.feishu_msg_id || '';
 }
 
+// 呆呆鸟「Claude Code · 状态」状态卡：按状态给卡片标题条上色（运行结束=绿，运行中=蓝，运行出错=红，已停止=灰，排队=橙，等待后台任务=青，启动中/停止中=淡蓝/灰）
+const BOT_CARD_STATUS = [
+  ['运行结束', 'done'], ['运行出错', 'error'], ['运行中', 'running'], ['已停止', 'stopped'], ['停止中', 'stopping'],
+  ['已收到', 'queued'], ['排队', 'queued'], ['等待后台任务', 'waiting'], ['启动中', 'starting'],
+];
+function botCardKind(content) {
+  const m = /^\s*\*\*[^*\n]*Claude Code\s*[·•]\s*([^*\n]+?)\s*\*\*/.exec(sanitizeMessageContent(content || ''));
+  if (!m) return '';
+  const hit = BOT_CARD_STATUS.find(([k]) => m[1].includes(k));
+  return hit ? hit[1] : 'other';
+}
+function botCardHTML(html, kind) {
+  return html.replace(/^\s*<p>\s*<strong>([\s\S]*?)<\/strong>\s*<\/p>/, `<div class="bot-card-head card-${kind}">$1</div>`);
+}
+
 function messageRowHTML(m, idx) {
   const timeStr = escapeHTML(formatTime(m.created_at));
   if (m.sender_type === 'system') {
@@ -3882,6 +3897,8 @@ function messageRowHTML(m, idx) {
   }
   const botName = m.sender_name || '呆呆鸟';
   const botAvatar = m.sender_avatar || getUserAvatar('呆呆鸟');
+  const cardKind = botCardKind(m.content);
+  const bodyHTML = cardKind ? botCardHTML(formatMessageContent(m.content, 'bot'), cardKind) : formatMessageContent(m.content, 'bot');
   return `
     <div class="msg-row msg-bot">
       ${avatarImgHTML(botAvatar, botName, 'msg-avatar-img', 'msg-avatar avatar-bot', 'div', '呆')}
@@ -3890,7 +3907,7 @@ function messageRowHTML(m, idx) {
           <span>${escapeHTML(botName)}</span>
           <span>${timeStr}</span>
         </div>
-        <div class="msg-bubble">
+        <div class="msg-bubble${cardKind ? ' bot-card card-' + cardKind : ''}">
           <div class="msg-bubble-toolbar">
             <button class="btn-bubble-copy" type="button" data-copy="msg" data-msg-idx="${idx}" title="复制完整消息">
               ${ICONS.copy}<span>复制</span>
@@ -3898,7 +3915,7 @@ function messageRowHTML(m, idx) {
           </div>
           ${replyQuoteHTML(m)}
           ${thinkingHTML}
-          ${formatMessageContent(m.content, 'bot')}
+          ${bodyHTML}
         </div>
       </div>
     </div>

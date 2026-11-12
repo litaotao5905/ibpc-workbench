@@ -2205,3 +2205,16 @@ body.img-viewer-open { overflow: hidden; }
 .input-form textarea { padding-right: 40px; }
 .chat-input-panel.is-expanded .input-form textarea { max-height: none; }
 .chat-input-panel.is-expanded .message-stream { min-height: 0; }
+
+/* 呆呆鸟「Claude Code · 状态」状态卡：标题条按状态上色 */
+.msg-bubble.bot-card { overflow: hidden; padding-top: 0; }
+.bot-card-head { margin: 0 -14px 8px; padding: 8px 14px; font-weight: 600; border-left: 4px solid var(--card-c); background: var(--card-bg); color: var(--card-fg); }
+.card-done    { --card-c:#2EB85C; --card-bg:#DCF5E3; --card-fg:#146C34; }
+.card-running { --card-c:#3370FF; --card-bg:#E1EAFF; --card-fg:#1A4FCC; }
+.card-error   { --card-c:#F04438; --card-bg:#FDE2E2; --card-fg:#B42318; }
+.card-stopped { --card-c:#8F959E; --card-bg:#EEF0F2; --card-fg:#4E5560; }
+.card-stopping{ --card-c:#A8ADB5; --card-bg:#F2F3F5; --card-fg:#5F6670; }
+.card-queued  { --card-c:#FF8800; --card-bg:#FFF1DB; --card-fg:#B35F00; }
+.card-waiting { --card-c:#14A3A8; --card-bg:#D9F4F5; --card-fg:#0B6E72; }
+.card-starting{ --card-c:#6AA0FF; --card-bg:#EAF1FF; --card-fg:#2F5FC4; }
+.card-other   { --card-c:#8F959E; --card-bg:#F2F3F5; --card-fg:#4E5560; }
