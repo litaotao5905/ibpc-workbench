@@ -1279,11 +1279,12 @@ func (h *Handler) handleRotateDevDoc(w http.ResponseWriter, r *http.Request) {
 }
 
 func (h *Handler) devDocInfo(r *http.Request) map[string]interface{} {
-	docURL, createdAt, ok := h.svc.GetDevDocInfo(service.ActorFromUser(userFrom(r)).OpenID)
+	docURL, createdAt, fromHistory, ok := h.svc.GetDevDocDisplay(service.ActorFromUser(userFrom(r)).OpenID)
 	info := map[string]interface{}{
-		"exists":     ok,
-		"url":        "",
-		"created_at": nil,
+		"exists":       ok,
+		"url":          "",
+		"created_at":   nil,
+		"from_history": ok && fromHistory,
 	}
 	if ok {
 		info["url"] = docURL

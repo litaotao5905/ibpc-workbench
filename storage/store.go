@@ -40,6 +40,8 @@ type StoreData struct {
 	DevProfiles map[string]*model.DeveloperProfile `json:"dev_profiles,omitempty"`
 	// DevDocs 个人凭据私密云文档记录（凭据未变化时复用），key 为 open_id
 	DevDocs map[string]*model.DevDocRecord `json:"dev_docs,omitempty"`
+	// DevDocRevokedAt 每个人最近一次「重新生成/作废」私密文档的时间：此时间之前发起的会话里带的文档链接已作废，不再当作「最近一次附带」展示
+	DevDocRevokedAt map[string]time.Time `json:"dev_doc_revoked_at,omitempty"`
 	// ListColumns 开发清单列表显示哪些多维表格字段、什么顺序（全员共用一份，管理员维护）。
 	// ListColumnsSet=false 表示从未配置过，页面按默认列显示。
 	ListColumns    []string `json:"list_columns,omitempty"`

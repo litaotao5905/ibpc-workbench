@@ -5,6 +5,7 @@ import (
 	"log"
 	"maps"
 	"strings"
+	"time"
 
 	"ibpc-workbench/model"
 )
@@ -127,4 +128,40 @@ func (s *Store) discardLegacyDevDocLocked() bool {
 	log.Printf("⚠️ 旧版全局私密云文档记录已作废（文档里可能混有多人的开发机 / Git 凭据，请到飞书云空间手动删除）: %s", s.data.DevDoc.URL)
 	s.data.DevDoc = nil
 	return true
+}
+
+// MarkDevDocRevoked 记下某个用户作废私密文档的时间（此前会话里带的文档链接不再作为「最近一次附带」展示）
+func (s *Store) MarkDevDocRevoked(openID string) error {
+	openID = strings.TrimSpace(openID)
+	if openID == "" {
+		return errNoOpenID
+	}
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	if s.data.DevDocRevokedAt == nil {
+		s.data.DevDocRevokedAt = map[string]time.Time{}
+	}
+	s.data.DevDocRevokedAt[openID] = time.Now()
+	return s.save()
+}
+
+// LatestDevDocFromConversations 某个用户最近一次附带连接信息发起会话时用的私密文档（早期版本没有复用记录时的兜底）。
+// 只取该用户本人发起的、且在最近一次作废之后创建的会话；没有则 ok=false。
+func (s *Store) LatestDevDocFromConversations(openID string) (url string, createdAt time.Time, ok bool) {
+	openID = strings.TrimSpace(openID)
+	if openID == "" {
+		return "", time.Time{}, false
+	}
+	s.mu.RLock()
+	defer s.mu.RUnlock()
+	revoked := s.data.DevDocRevokedAt[openID]
+	for _, c := range s.data.Conversations {
+		if c.CreatorID != openID || strings.TrimSpace(c.DocURL) == "" || !c.CreatedAt.After(revoked) {
+			continue
+		}
+		if !ok || c.CreatedAt.After(createdAt) {
+			url, createdAt, ok = c.DocURL, c.CreatedAt, true
+		}
+	}
+	return url, createdAt, ok
 }

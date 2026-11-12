@@ -795,6 +795,17 @@ func (s *WorkbenchService) GetDevDocInfo(openID string) (url string, createdAt t
 	return rec.URL, rec.CreatedAt, true
 }
 
+// GetDevDocDisplay 页面展示用：优先本人当前保存的私密文档；没有记录时退回「最近一次附带连接信息发起的会话」所用文档（fromHistory=true）。
+func (s *WorkbenchService) GetDevDocDisplay(openID string) (url string, createdAt time.Time, fromHistory, ok bool) {
+	if u, t, found := s.GetDevDocInfo(openID); found {
+		return u, t, false, true
+	}
+	if u, t, found := s.store.LatestDevDocFromConversations(openID); found {
+		return u, t, true, true
+	}
+	return "", time.Time{}, false, false
+}
+
 // RotateDevDoc 作废登录人自己的私密云文档：清掉记录（下次附带凭据发起时重新生成），并尽力删除飞书上的旧文档
 // （旧文档里还留着旧凭据）。旧文档没能删掉时返回 warning（不算失败），由页面提示用户手动删除。只影响本人。
 func (s *WorkbenchService) RotateDevDoc(openID string) (warning string, err error) {
@@ -805,6 +816,9 @@ func (s *WorkbenchService) RotateDevDoc(openID string) (warning string, err erro
 	defer s.devDocMu.Unlock()
 	rec := s.store.GetDevDoc(openID)
 	if err := s.store.ClearDevDoc(openID); err != nil {
+		return "", err
+	}
+	if err := s.store.MarkDevDocRevoked(openID); err != nil {
 		return "", err
 	}
 	if rec == nil || rec.Token == "" || rec.Mock || s.deleteDevDoc == nil {
