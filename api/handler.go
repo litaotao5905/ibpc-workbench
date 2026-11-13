@@ -254,7 +254,9 @@ func (h *Handler) guard(next http.HandlerFunc, public bool) http.HandlerFunc {
 	return func(w http.ResponseWriter, r *http.Request) {
 		// 附件上传：multipart、体积上限由处理函数按飞书限制自行控制，读写超时放宽到 3 分钟
 		isUpload := r.Method == http.MethodPost && strings.HasPrefix(r.URL.Path, "/api/conversations/") && strings.HasSuffix(r.URL.Path, "/send")
-		if isUpload {
+		mediaType, _, _ := mime.ParseMediaType(r.Header.Get("Content-Type"))
+		isListUpload := r.Method == http.MethodPost && mediaType == "multipart/form-data" && isNewListRecordPath(r.URL.Path)
+		if isUpload || isListUpload {
 			rc := http.NewResponseController(w)
 			_ = rc.SetReadDeadline(time.Now().Add(syncWriteTimeout))
 			_ = rc.SetWriteDeadline(time.Now().Add(syncWriteTimeout))
@@ -267,7 +269,7 @@ func (h *Handler) guard(next http.HandlerFunc, public bool) http.HandlerFunc {
 				return
 			}
 			mt, _, err := mime.ParseMediaType(r.Header.Get("Content-Type"))
-			if isUpload {
+			if isUpload || isListUpload {
 				if err != nil || mt != "multipart/form-data" {
 					h.error(w, http.StatusUnsupportedMediaType, "Content-Type 必须为 multipart/form-data")
 					return

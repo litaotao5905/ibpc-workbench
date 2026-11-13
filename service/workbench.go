@@ -139,11 +139,12 @@ type WorkbenchService struct {
 	taskTableLastErr string
 
 	// 可配置清单同步（见 lists.go）；listFetchFn / listWriteFn / wikiResolveFn 非空时替代真实读写（测试用）
-	listInitOnce  sync.Once
-	listSync      *listSyncState
-	listFetchFn   func(def model.ListDef, openID string) ([]model.ListField, []model.ListRecord, error)
-	listWriteFn   func(appToken, tableID, recordID string, fields map[string]interface{}) error
-	wikiResolveFn func(node, openID string) (string, error)
+	listInitOnce          sync.Once
+	listAttachmentUploads map[string]*listAttachmentUpload // protected by actorMu
+	listSync              *listSyncState
+	listFetchFn           func(def model.ListDef, openID string) ([]model.ListField, []model.ListRecord, error)
+	listWriteFn           func(appToken, tableID, recordID string, fields map[string]interface{}) error
+	wikiResolveFn         func(node, openID string) (string, error)
 }
 
 func NewWorkbenchService(cfg *config.AppConfig, store *storage.Store) *WorkbenchService {

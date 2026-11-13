@@ -214,3 +214,30 @@ func (s *IMService) SendThreadPost(rootMessageID string, items []PostItem) (stri
 func ImageEchoMarkdown(msgID, key string) string {
 	return bindResourceMsgID(imageMarkdown(key), msgID)
 }
+
+// UploadBitableAttachment uploads media into the base that will receive the record.
+func (b *BitableService) UploadBitableAttachment(appToken, filename string, data []byte, image bool) (string, error) {
+	parentType := "bitable_file"
+	if image {
+		parentType = "bitable_image"
+	}
+	filename = filepath.Base(filename)
+	fields := map[string]string{
+		"file_name": filename, "parent_type": parentType, "parent_node": appToken, "size": strconv.Itoa(len(data)),
+	}
+	raw, err := b.client.DoUserMultipart("/open-apis/drive/v1/medias/upload_all", fields, "file", filename, data)
+	if err != nil {
+		return "", err
+	}
+	dataJSON, err := parseEnvelope(raw, "上传多维表格附件")
+	if err != nil {
+		return "", err
+	}
+	var result struct {
+		FileToken string `json:"file_token"`
+	}
+	if json.Unmarshal(dataJSON, &result) != nil || result.FileToken == "" {
+		return "", fmt.Errorf("上传多维表格附件失败：响应缺少 file_token")
+	}
+	return result.FileToken, nil
+}

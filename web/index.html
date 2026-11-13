@@ -859,6 +859,16 @@
         <div class="form-group gl-ai-assist">
           <label for="glAssistText">AI 智能填单</label>
           <textarea id="glAssistText" rows="3" maxlength="8000" placeholder="粘贴需求或问题描述"></textarea>
+          <div id="glAssistAttachments" hidden>
+            <div id="glAssistDrop" class="gl-attach-drop" tabindex="0">
+              <input type="file" id="glAssistFiles" multiple hidden>
+              <button type="button" class="btn btn-secondary btn-sm" id="glAssistBrowse">添加附件</button>
+              <span>粘贴截图或拖入附件，最多 5 个，共 20 MB</span>
+            </div>
+            <div id="glAssistPreviews" class="gl-attachment-previews"></div>
+            <label id="glAttachmentFieldLabel" for="glAttachmentField" hidden>保存到飞书附件字段</label>
+            <select id="glAttachmentField" hidden></select>
+          </div>
           <button type="button" class="btn btn-secondary btn-sm" id="glAssistRun">识别并填入</button>
           <p id="glAssistStatus" role="status"></p>
         </div>

@@ -2582,3 +2582,12 @@ img.cell-thumb:hover { transform: scale(1.06); box-shadow: 0 4px 12px rgba(16, 2
 .file-preview-sheet :is(th, td) { border: 1px solid #cbd5e1; padding: 5px 9px; min-width: 36px; }
 .file-preview-sheet th { background: #eef2f7; color: #233247; }
 .file-preview-sheet thead th { position: sticky; top: 0; }
+
+.gl-attach-drop { display: flex; align-items: center; flex-wrap: wrap; gap: 8px; padding: 10px; border: 1px dashed var(--border); border-radius: 8px; color: var(--text-2); }
+.gl-attach-drop.is-dragover { background: var(--bg-hover, #edf3ff); border-color: var(--primary, #2563eb); }
+.gl-attachment-previews { display: grid; gap: 6px; }
+.gl-attachment-previews:not(:empty) { padding: 8px 0; }
+.gl-attachment-preview { display: flex; align-items: center; gap: 8px; min-width: 0; }
+.gl-attachment-preview img { width: 44px; height: 36px; object-fit: contain; border-radius: 4px; border: 1px solid var(--border); }
+.gl-attachment-preview span { flex: 1; min-width: 0; overflow-wrap: anywhere; }
+#glAssistAttachments { margin: 8px 0; }

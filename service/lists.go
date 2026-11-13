@@ -547,6 +547,9 @@ func (s *WorkbenchService) UpdateListRecord(defID, recordID string, values map[s
 	if err != nil {
 		return nil, err
 	}
+	if len(remote) == 0 {
+		return nil, fmt.Errorf("%w：请填写至少一个可编辑字段", ErrListRecordInput)
+	}
 	write := s.listWriteFn
 	if write == nil {
 		if s.bitableService == nil {

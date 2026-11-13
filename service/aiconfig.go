@@ -25,8 +25,36 @@ const (
 
 // ChatMessage OpenAI 兼容的对话消息
 type ChatMessage struct {
-	Role    string `json:"role"`
-	Content string `json:"content"`
+	Role    string            `json:"role"`
+	Content string            `json:"content"`
+	Parts   []chatContentPart `json:"-"`
+}
+
+type chatContentPart struct {
+	Type     string         `json:"type"`
+	Text     string         `json:"text,omitempty"`
+	ImageURL *chatImageURL  `json:"image_url,omitempty"`
+	File     *chatInputFile `json:"file,omitempty"`
+}
+
+type chatImageURL struct {
+	URL string `json:"url"`
+}
+
+type chatInputFile struct {
+	Filename string `json:"filename"`
+	FileData string `json:"file_data"`
+}
+
+func (m ChatMessage) MarshalJSON() ([]byte, error) {
+	var content any = m.Content
+	if len(m.Parts) > 0 {
+		content = m.Parts
+	}
+	return json.Marshal(struct {
+		Role    string `json:"role"`
+		Content any    `json:"content"`
+	}{m.Role, content})
 }
 
 // AIChatOptions 单次调用参数（零值=沿用配置）
@@ -222,7 +250,10 @@ func (s *WorkbenchService) aiChat(ctx context.Context, messages []ChatMessage, o
 	if opts.MaxTokens > 0 {
 		body["max_tokens"] = opts.MaxTokens
 	}
-	buf, _ := json.Marshal(body)
+	buf, err := json.Marshal(body)
+	if err != nil {
+		return "", 0, err
+	}
 	ctx, cancel := context.WithTimeout(ctx, time.Duration(aiTimeout(cfg))*time.Second)
 	defer cancel()
 	req, err := http.NewRequestWithContext(ctx, http.MethodPost, chatEndpoint(cfg.BaseURL), bytes.NewReader(buf))

@@ -1,7 +1,10 @@
 package api
 
 import (
+	"bytes"
 	"encoding/json"
+	"fmt"
+	"mime/multipart"
 	"net/http"
 	"net/http/httptest"
 	"strings"
@@ -104,5 +107,137 @@ func TestListRecordCreateAndAIAssist(t *testing.T) {
 		if w := do(mux, http.MethodPost, path+endpoint, `{}`, nil); w.Code != http.StatusForbidden {
 			t.Fatalf("read-only list: %d %s", w.Code, w.Body.String())
 		}
+	}
+}
+
+func TestListRecordAttachmentDraftAndSave(t *testing.T) {
+	const clientToken = "2030be93-b8fa-4d3b-90e2-bec1aa7c5912"
+	png := []byte("\x89PNG\r\n\x1a\n\x00\x00\x00\rIHDR")
+	pdf := []byte("%PDF-1.7\nexample")
+	var assists, uploads, creates atomic.Int32
+	remote := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("Content-Type", "application/json")
+		switch r.URL.Path {
+		case "/chat/completions":
+			assists.Add(1)
+			var body struct {
+				Messages []struct{ Content json.RawMessage }
+			}
+			if err := json.NewDecoder(r.Body).Decode(&body); err != nil || len(body.Messages) != 2 {
+				t.Errorf("invalid model request: %v", err)
+				break
+			}
+			var parts []map[string]any
+			if err := json.Unmarshal(body.Messages[1].Content, &parts); err != nil || len(parts) != 4 {
+				t.Errorf("expected schema, image, PDF and text parts: %s (%v)", body.Messages[1].Content, err)
+				break
+			}
+			if parts[1]["type"] != "image_url" || parts[2]["type"] != "file" || parts[3]["type"] != "text" ||
+				!strings.Contains(string(body.Messages[1].Content), "data:image/png;base64,") ||
+				!strings.Contains(string(body.Messages[1].Content), "console failure") {
+				t.Errorf("invalid attachment content: %s", body.Messages[1].Content)
+			}
+			_, _ = w.Write([]byte(`{"choices":[{"message":{"content":"{\"标题\":\"登录异常\"}"}}]}`))
+		case "/open-apis/drive/v1/medias/upload_all":
+			if err := r.ParseMultipartForm(1 << 20); err != nil {
+				t.Errorf("invalid remote upload: %v", err)
+				break
+			}
+			defer r.MultipartForm.RemoveAll()
+			n := uploads.Add(1)
+			want := "bitable_file"
+			if n == 1 {
+				want = "bitable_image"
+			}
+			if r.FormValue("parent_node") != "base123" || r.FormValue("parent_type") != want ||
+				r.Header.Get("Authorization") != "Bearer mock-personal" {
+				t.Errorf("unexpected attachment target or identity: %v", r.MultipartForm.Value)
+			}
+			_ = json.NewEncoder(w).Encode(map[string]any{"code": 0, "data": map[string]any{"file_token": fmt.Sprintf("box_%d", n)}})
+		case "/open-apis/bitable/v1/apps/base123/tables/tbl123/records":
+			creates.Add(1)
+			var req struct{ Fields map[string]json.RawMessage }
+			if err := json.NewDecoder(r.Body).Decode(&req); err != nil || r.URL.Query().Get("client_token") != clientToken ||
+				string(req.Fields["截图"]) != `[{"file_token":"box_1"},{"file_token":"box_2"},{"file_token":"box_3"}]` {
+				t.Errorf("invalid saved record: %+v %v", req, err)
+			}
+			_, _ = w.Write([]byte(`{"code":0,"data":{"record":{"record_id":"rec_created","fields":{"标题":"登录异常"}}}}`))
+		default:
+			http.NotFound(w, r)
+		}
+	}))
+	defer remote.Close()
+	dir := t.TempDir()
+	cfg := &config.AppConfig{Server: config.ServerConfig{DataDir: dir}, Feishu: config.FeishuConfig{BaseURL: remote.URL}}
+	store, err := storage.NewStore(dir)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := store.SaveUserAuth(&model.FeishuUserAuth{OpenID: model.SeedAdminOpenID, AccessToken: "mock-personal"}); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := store.SaveAIConfig(model.AIConfig{BaseURL: remote.URL, APIKey: "test", Model: "vision"}); err != nil {
+		t.Fatal(err)
+	}
+	list, err := store.CreateListDef(model.ListDef{Name: "Bug", Editable: true, AppToken: "base123", TableID: "tbl123"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := store.SaveListData(list.ID, []model.ListField{{Name: "标题", Type: 1}, {Name: "截图", Type: 17}}, nil, time.Now()); err != nil {
+		t.Fatal(err)
+	}
+	h := NewHandler(cfg, service.NewWorkbenchService(cfg, store))
+	grantTestAdmin(h, nil)
+	mux := http.NewServeMux()
+	h.RegisterRoutes(mux)
+
+	post := func(action string, values map[string]string) *httptest.ResponseRecorder {
+		t.Helper()
+		var body bytes.Buffer
+		writer := multipart.NewWriter(&body)
+		for key, value := range values {
+			if err := writer.WriteField(key, value); err != nil {
+				t.Fatal(err)
+			}
+		}
+		for _, file := range []struct {
+			name string
+			data []byte
+		}{
+			{"login.png", png}, {"PRD.pdf", pdf}, {"log.txt", []byte("console failure")},
+		} {
+			part, err := writer.CreateFormFile("attachments", file.name)
+			if err != nil {
+				t.Fatal(err)
+			}
+			if _, err := part.Write(file.data); err != nil {
+				t.Fatal(err)
+			}
+		}
+		if err := writer.Close(); err != nil {
+			t.Fatal(err)
+		}
+		req := httptest.NewRequest(http.MethodPost, "/api/lists/"+list.ID+"/"+action, &body)
+		req.Header.Set("Content-Type", writer.FormDataContentType())
+		w := httptest.NewRecorder()
+		mux.ServeHTTP(w, req)
+		return w
+	}
+	draft := post("ai-assist", nil)
+	if draft.Code != http.StatusOK || getPath(t, draft, "data", "fields", "标题") != "登录异常" || assists.Load() != 1 || uploads.Load() != 0 {
+		t.Fatalf("unexpected draft: %d %s", draft.Code, draft.Body.String())
+	}
+	fields := map[string]string{"fields": `{"标题":"登录异常"}`, "client_token": clientToken, "attachment_field": "标题"}
+	if bad := post("records", fields); bad.Code != http.StatusBadRequest || uploads.Load() != 0 {
+		t.Fatalf("invalid field should fail before uploading: %d %s", bad.Code, bad.Body.String())
+	}
+	fields["attachment_field"] = "截图"
+	for range 2 {
+		if w := post("records", fields); w.Code != http.StatusCreated {
+			t.Fatalf("create with files: %d %s", w.Code, w.Body.String())
+		}
+	}
+	if uploads.Load() != 3 || creates.Load() != 2 || len(store.GetListCache(list.ID).Records) != 1 {
+		t.Fatalf("retry should reuse uploads and cache one record, got %d uploads and %d create calls", uploads.Load(), creates.Load())
 	}
 }
