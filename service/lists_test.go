@@ -117,3 +117,91 @@ func TestLists_CreateListWithWikiLinkDoesNotDeadlockWhileActorLockHeld(t *testin
 		t.Fatal("在已持有 actorMu 的情况下用知识库链接新增清单发生死锁")
 	}
 }
+
+func TestLists_UpdateListRecordWritesEditableFieldsOnly(t *testing.T) {
+	svc, store := newMockService(t)
+	def, err := store.CreateListDef(model.ListDef{Name: "问题清单", AppToken: "bascnX", TableID: "tblX", Editable: true, TitleField: "标题"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	fields := []model.ListField{
+		{Name: "标题", Type: 1, Primary: true},
+		{Name: "工时", Type: 2},
+		{Name: "状态", Type: 3, Options: []string{"待处理", "已处理"}},
+		{Name: "日期", Type: 5},
+		{Name: "标签", Type: 4, Options: []string{"甲", "乙"}},
+		{Name: "创建时间", Type: 1001, ReadOnly: true},
+	}
+	records := []model.ListRecord{{RecordID: "rec1", Fields: map[string]string{"标题": "旧标题", "状态": "待处理"}}}
+	if err := store.SaveListData(def.ID, fields, records, time.Now()); err != nil {
+		t.Fatal(err)
+	}
+	var gotApp, gotTbl, gotRec string
+	var gotFields map[string]interface{}
+	svc.listWriteFn = func(appToken, tableID, recordID string, f map[string]interface{}) error {
+		gotApp, gotTbl, gotRec, gotFields = appToken, tableID, recordID, f
+		return nil
+	}
+	rec, err := svc.UpdateListRecord(def.ID, "rec1", map[string]string{"标题": "新标题", "工时": "3.5", "状态": "已处理", "日期": "2026-11-13"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if gotApp != "bascnX" || gotTbl != "tblX" || gotRec != "rec1" {
+		t.Fatalf("回写目标不对: %s %s %s", gotApp, gotTbl, gotRec)
+	}
+	if len(gotFields) != 4 || gotFields["标题"] != "新标题" || gotFields["工时"] != 3.5 || gotFields["状态"] != "已处理" {
+		t.Fatalf("回写内容不对: %+v", gotFields)
+	}
+	if _, ok := gotFields["日期"].(int64); !ok {
+		t.Fatalf("日期应转毫秒时间戳: %#v", gotFields["日期"])
+	}
+	if rec.Fields["标题"] != "新标题" || rec.Fields["工时"] != "3.5" || rec.Fields["日期"] != "2026-11-13" {
+		t.Fatalf("返回记录不对: %+v", rec.Fields)
+	}
+	if c := store.GetListCache(def.ID); c.Records[0].Fields["标题"] != "新标题" || c.Records[0].Fields["日期"] != "2026-11-13" {
+		t.Fatalf("本地缓存没更新: %+v", c.Records[0].Fields)
+	}
+	// 只读 / 不支持的字段类型拒绝
+	if _, err := svc.UpdateListRecord(def.ID, "rec1", map[string]string{"创建时间": "2026-11-13"}); err == nil {
+		t.Fatal("只读字段应拒绝")
+	}
+	if _, err := svc.UpdateListRecord(def.ID, "rec1", map[string]string{"标签": "甲"}); err == nil {
+		t.Fatal("多选字段应拒绝")
+	}
+	// 选项不存在时不新增选项
+	if _, err := svc.UpdateListRecord(def.ID, "rec1", map[string]string{"状态": "不存在的选项"}); err == nil {
+		t.Fatal("非法选项应拒绝")
+	}
+	// 写入失败时本地缓存不能改
+	svc.listWriteFn = func(appToken, tableID, recordID string, f map[string]interface{}) error {
+		return errors.New("无权限")
+	}
+	if _, err := svc.UpdateListRecord(def.ID, "rec1", map[string]string{"标题": "失败标题"}); err == nil {
+		t.Fatal("写入失败应报错")
+	}
+	if c := store.GetListCache(def.ID); c.Records[0].Fields["标题"] != "新标题" {
+		t.Fatalf("写入失败不应改本地缓存: %+v", c.Records[0].Fields)
+	}
+}
+
+func TestLists_UpdateListRecordRejectsWhenEditableOff(t *testing.T) {
+	svc, store := newMockService(t)
+	def, err := store.CreateListDef(model.ListDef{Name: "只读清单", AppToken: "bascnX", TableID: "tblX"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := store.SaveListData(def.ID, []model.ListField{{Name: "标题", Type: 1}}, []model.ListRecord{{RecordID: "rec1"}}, time.Now()); err != nil {
+		t.Fatal(err)
+	}
+	called := false
+	svc.listWriteFn = func(appToken, tableID, recordID string, f map[string]interface{}) error {
+		called = true
+		return nil
+	}
+	if _, err := svc.UpdateListRecord(def.ID, "rec1", map[string]string{"标题": "x"}); !errors.Is(err, ErrListNotEditable) {
+		t.Fatalf("应返回 ErrListNotEditable，实际 %v", err)
+	}
+	if called {
+		t.Fatal("未开启编辑时不应写回")
+	}
+}

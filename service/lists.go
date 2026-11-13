@@ -5,6 +5,7 @@ import (
 	"errors"
 	"fmt"
 	"log"
+	"strconv"
 	"strings"
 	"sync"
 	"time"
@@ -436,4 +437,119 @@ func MultiItemTitle(first string, n int) string {
 		r = r[:room]
 	}
 	return string(r) + suffix
+}
+
+// ---------- 可配置清单的记录编辑（写回对应多维表格） ----------
+
+// ErrListNotEditable 清单没有开启「允许编辑」
+var ErrListNotEditable = errors.New("该清单未开启编辑")
+
+// ListFieldEditable 清单字段能否在页面编辑：文本 / 数字 / 日期 / 单选，且不是多维表格里的只读字段
+// （创建时间、创建人、公式等由飞书生成，写不进去）。
+func ListFieldEditable(f model.ListField) bool {
+	if f.ReadOnly {
+		return false
+	}
+	switch f.Type {
+	case 1, 2, 3, 5:
+		return true
+	}
+	switch f.UIType {
+	case "Text", "Number", "SingleSelect", "DateTime":
+		return true
+	}
+	return false
+}
+
+func listFieldAsBitable(f model.ListField) model.BitableField {
+	return model.BitableField{FieldName: f.Name, Type: f.Type, UIType: f.UIType, Options: f.Options}
+}
+
+// listDisplayValue 把转换后的写回值转成清单缓存里展示用的文本
+func listDisplayValue(v interface{}) string {
+	switch x := v.(type) {
+	case nil:
+		return ""
+	case string:
+		return x
+	case float64:
+		return strconv.FormatFloat(x, 'f', -1, 64)
+	case int64:
+		return time.UnixMilli(x).In(cellTZ).Format("2006-01-02")
+	}
+	return fmt.Sprint(v)
+}
+
+// UpdateListRecord 修改清单里一条记录的若干字段：先写回飞书多维表格，成功后更新本地缓存并落盘。
+// 只有清单开启了「允许编辑」、且字段是文本 / 数字 / 日期 / 单选时才允许改。
+// 调用方须持有 actorMu（HTTP 中间件已按登录用户装载个人令牌）。
+func (s *WorkbenchService) UpdateListRecord(defID, recordID string, values map[string]string) (*model.ListRecord, error) {
+	def := s.store.GetListDef(defID)
+	if def == nil {
+		return nil, ErrListNotFound
+	}
+	if !def.Editable {
+		return nil, ErrListNotEditable
+	}
+	cache := s.store.GetListCache(defID)
+	if cache == nil {
+		return nil, fmt.Errorf("清单还没有同步过，无法编辑")
+	}
+	idx := -1
+	for i, r := range cache.Records {
+		if r.RecordID == recordID {
+			idx = i
+			break
+		}
+	}
+	if idx < 0 {
+		return nil, fmt.Errorf("记录不存在: %s", recordID)
+	}
+	meta := make(map[string]model.ListField, len(cache.Fields))
+	for _, f := range cache.Fields {
+		meta[f.Name] = f
+	}
+	remote := make(map[string]interface{}, len(values))
+	local := make(map[string]string, len(values))
+	for name, raw := range values {
+		f, ok := meta[name]
+		if !ok {
+			return nil, fmt.Errorf("字段不存在: %s", name)
+		}
+		if !ListFieldEditable(f) {
+			return nil, fmt.Errorf("【%s】不支持在工作台里编辑", name)
+		}
+		lv, rv, err := convertCellValue(listFieldAsBitable(f), raw)
+		if err != nil {
+			return nil, err
+		}
+		remote[name] = rv
+		local[name] = listDisplayValue(lv)
+	}
+	if len(remote) == 0 {
+		return nil, fmt.Errorf("没有要修改的字段")
+	}
+	write := s.listWriteFn
+	if write == nil {
+		if s.bitableService == nil {
+			return nil, fmt.Errorf("未配置飞书应用，无法回写多维表格")
+		}
+		write = s.bitableService.UpdateRecordFieldsIn
+	}
+	if err := write(def.AppToken, def.TableID, recordID, remote); err != nil {
+		return nil, err
+	}
+	rec := cache.Records[idx]
+	if rec.Fields == nil {
+		rec.Fields = make(map[string]string)
+	}
+	for k, v := range local {
+		rec.Fields[k] = v
+	}
+	cache.Records[idx] = rec
+	if err := s.store.SaveListData(defID, cache.Fields, cache.Records, cache.LastSyncedAt); err != nil {
+		log.Printf("⚠️ 清单「%s」编辑后保存本地缓存失败: %v", def.Name, err)
+	}
+	out := rec
+	return &out, nil
 }

@@ -753,6 +753,25 @@ func (b *BitableService) UpdateRecordValue(recordID, fieldName string, value int
 	return b.putRecordFields(appToken, realTableID, recordID, map[string]interface{}{fieldName: value})
 }
 
+// UpdateRecordFieldsIn 把多个字段一次写到指定多维表格的记录（app_token / table_id 由调用方给出）。
+// 可配置清单每张对应一张多维表格，不能只认配置里「开发清单」那张表，故单独提供带表标识的版本。
+func (b *BitableService) UpdateRecordFieldsIn(appToken, tableID, recordID string, fields map[string]interface{}) error {
+	if strings.TrimSpace(recordID) == "" {
+		return fmt.Errorf("无法回写多维表格：缺少 record_id")
+	}
+	if strings.TrimSpace(appToken) == "" || strings.TrimSpace(tableID) == "" {
+		return fmt.Errorf("多维表格 app_token 或 table_id 未配置")
+	}
+	if len(fields) == 0 {
+		return fmt.Errorf("没有要写入的字段")
+	}
+	realTableID, err := b.resolveTableID(appToken, tableID)
+	if err != nil {
+		return fmt.Errorf("解析数据表失败: %w", err)
+	}
+	return b.putRecordFields(appToken, realTableID, recordID, fields)
+}
+
 // putRecordFields 更新一条记录的指定字段
 func (b *BitableService) putRecordFields(appToken, tableID, recordID string, fields map[string]interface{}) error {
 	path := fmt.Sprintf("/open-apis/bitable/v1/apps/%s/tables/%s/records/%s", url.PathEscape(appToken), url.PathEscape(tableID), url.PathEscape(recordID))

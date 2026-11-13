@@ -2295,6 +2295,7 @@ function renderTasksTable() {
     const who = getFilterName();
     const hint = state.filterScope === 'mine' ? `当前以“${who || '本人'}”过滤，可切换至「全部任务」查看所有开发项` : '';
     el.tasksTableBody.innerHTML = `<tr class="table-empty-row"><td colspan="8"><div class="empty-state">${ICONS.inbox}<div class="empty-title">暂无符合条件的开发项</div><div class="empty-desc">${escapeHTML(hint || '可调整搜索关键词或状态筛选')}</div></div></td></tr>`;
+    syncDevSelBar();
     return;
   }
 
@@ -2341,7 +2342,9 @@ function syncDevSelBar() {
   if (!bar) return;
   // 选中项可能已不存在（同步后被删）
   state.devSel.forEach(id => { if (!(state.tasks || []).some(t => t.id === id)) state.devSel.delete(id); });
-  bar.hidden = state.devSel.size === 0;
+  bar.hidden = false;
+  const clear = document.getElementById('devSelClear');
+  if (clear) clear.hidden = state.devSel.size === 0;
   const b = document.getElementById('devSelDispatch');
   if (b) b.textContent = `发起会话（${state.devSel.size}）`;
 }
@@ -2373,7 +2376,8 @@ function bindDevSelection() {
     (state.lastTree?.rows || []).forEach((r, i) => order.set(r.task.id, -100000 + i));
     const tasks = [...state.devSel].map(id => (state.tasks || []).find(t => t.id === id)).filter(Boolean)
       .sort((a, b) => order.get(a.id) - order.get(b.id));
-    if (tasks.length) openDispatchModal({ items: tasks.map(devItemOf) });
+    if (!tasks.length) { showToast('请先选择会话', 'info'); return; }
+    openDispatchModal({ items: tasks.map(devItemOf) });
   });
   document.getElementById('devSelClear')?.addEventListener('click', clearDevSel);
 }
@@ -6486,8 +6490,8 @@ function glRender() {
   }
   body.innerHTML = rows.map(({ r }, n) => `<tr data-rec="${escapeHTML(r.record_id)}">${dispatch ? `<td class="td-sel"><input type="checkbox" data-gl-sel="${escapeHTML(r.record_id)}"${gl.sel.has(r.record_id) ? ' checked' : ''}></td>` : ''}<td class="gl-seq">${n + 1}</td>${fields.map(f => {
     const v = r.fields?.[f.name] ?? '';
-    return `<td class="gl-cell" title="${escapeHTML(v)}" style="${glFieldColStyle(f)}">${escapeHTML(v)}</td>`;
-  }).join('')}<td class="th-action">${(convMap.get(r.record_id) || []).length ? `<span class="gl-conv-badge" data-gl-convs="${escapeHTML(r.record_id)}" title="关联会话，点击查看">${ICONS.chat}${convMap.get(r.record_id).length}</span>` : ''}${dispatch ? `<button type="button" class="btn btn-secondary btn-sm" data-gl-dispatch="${escapeHTML(r.record_id)}">发起会话</button>` : ''}</td></tr>`).join('');
+    return `<td class="gl-cell" data-fulltext="${escapeHTML(v)}" style="${glFieldColStyle(f)}">${escapeHTML(v)}</td>`;
+  }).join('')}<td class="th-action">${(convMap.get(r.record_id) || []).length ? `<span class="gl-conv-badge" data-gl-convs="${escapeHTML(r.record_id)}" title="关联会话，点击查看">${ICONS.chat}${convMap.get(r.record_id).length}</span>` : ''}${def?.editable ? `<button type="button" class="btn btn-secondary btn-sm" data-gl-edit="${escapeHTML(r.record_id)}">编辑</button>` : ''}${dispatch ? `<button type="button" class="btn btn-secondary btn-sm" data-gl-dispatch="${escapeHTML(r.record_id)}">发起会话</button>` : ''}</td></tr>`).join('');
 }
 
 function glRenderColPick() {
@@ -6498,6 +6502,140 @@ function glRenderColPick() {
   box.innerHTML = fields.length
     ? fields.map(f => `<label><input type="checkbox" data-gl-col="${escapeHTML(f.name)}"${vis.has(f.name) ? ' checked' : ''}> ${escapeHTML(f.name)}</label>`).join('') + '<button type="button" class="btn btn-secondary btn-sm" data-gl-col-reset>恢复全部</button>'
     : '<div class="gl-empty">同步后才有字段</div>';
+}
+
+// ---------- 单元格悬停提示：内容被列宽截断时才浮出完整内容 ----------
+let cellTipEl = null;
+function cellTipNode() {
+  if (!cellTipEl) {
+    cellTipEl = document.createElement('div');
+    cellTipEl.className = 'cell-tip';
+    cellTipEl.hidden = true;
+    document.body.appendChild(cellTipEl);
+  }
+  return cellTipEl;
+}
+function hideCellTip() { if (cellTipEl) cellTipEl.hidden = true; }
+document.addEventListener('mouseover', (e) => {
+  const cell = e.target.closest('[data-fulltext]');
+  if (!cell) { hideCellTip(); return; }
+  // 没被截断就不用提示，避免满屏气泡
+  if (cell.scrollWidth <= cell.clientWidth + 1) { hideCellTip(); return; }
+  const text = cell.dataset.fulltext || '';
+  if (!text) { hideCellTip(); return; }
+  const tip = cellTipNode();
+  tip.textContent = text;
+  tip.hidden = false;
+  const r = cell.getBoundingClientRect();
+  const tw = tip.offsetWidth, th = tip.offsetHeight;
+  let left = Math.min(r.left, window.innerWidth - tw - 12);
+  let top = r.bottom + 6;
+  if (top + th > window.innerHeight - 8) top = Math.max(8, r.top - th - 6);
+  tip.style.left = `${Math.max(8, left)}px`;
+  tip.style.top = `${top}px`;
+});
+document.addEventListener('mouseout', (e) => { if (e.target.closest('[data-fulltext]')) hideCellTip(); });
+window.addEventListener('scroll', hideCellTip, true);
+
+// ---------- 可配置清单：编辑记录（右侧抽屉，保存即回写对应多维表格） ----------
+const glEditState = { recordId: '', initial: {} };
+
+function glEditFieldKind(f) {
+  const t = Number(f.type);
+  if (t === 2 || f.ui_type === 'Number') return 'number';
+  if (t === 5 || f.ui_type === 'DateTime') return 'date';
+  if (t === 3 || f.ui_type === 'SingleSelect') return 'select';
+  return 'text';
+}
+
+// 与后端 ListFieldEditable 保持一致：只允许文本 / 数字 / 日期 / 单选，且排除飞书侧只读字段
+function glEditableFields() {
+  return (gl.data?.fields || []).filter(f => {
+    if (f.read_only) return false;
+    if ([1, 2, 3, 5].includes(Number(f.type))) return true;
+    return ['Text', 'Number', 'SingleSelect', 'DateTime'].includes(f.ui_type);
+  });
+}
+
+function glRecordById(id) { return (gl.data?.records || []).find(r => r.record_id === id) || null; }
+
+function glOpenEdit(recordId) {
+  const def = glDef(gl.id), rec = glRecordById(recordId);
+  if (!def || !rec) return;
+  if (!def.editable) {
+    showToast('该清单未开启编辑，请管理员在「菜单管理」里勾选「允许编辑」', 'info');
+    return;
+  }
+  const fields = glEditableFields();
+  if (!fields.length) {
+    showToast('这张清单没有可编辑的字段（文本 / 数字 / 日期 / 单选才能改）', 'info');
+    return;
+  }
+  glEditState.recordId = recordId;
+  glEditState.initial = {};
+  const title = rec.fields?.[glTitleField(def, gl.data.fields || [])] || def.name;
+  document.getElementById('glEditTitle').textContent = `编辑：${title}`;
+  document.getElementById('glEditBody').innerHTML = fields.map(f => {
+    const kind = glEditFieldKind(f);
+    const cur = rec.fields?.[f.name] ?? '';
+    glEditState.initial[f.name] = cur;
+    let input;
+    if (kind === 'select') {
+      const opts = [''].concat(f.options || []);
+      if (cur && !opts.includes(cur)) opts.push(cur);
+      input = `<select data-gledit-name="${escapeHTML(f.name)}">${opts.map(o => `<option value="${escapeHTML(o)}"${o === cur ? ' selected' : ''}>${o ? escapeHTML(o) : '（清空）'}</option>`).join('')}</select>`;
+    } else if (kind === 'text') {
+      input = `<textarea data-gledit-name="${escapeHTML(f.name)}" rows="${cur.length > 40 || cur.includes('\n') ? 4 : 2}">${escapeHTML(cur)}</textarea>`;
+    } else {
+      input = `<input data-gledit-name="${escapeHTML(f.name)}" type="${kind === 'number' ? 'number' : 'date'}" ${kind === 'number' ? 'step="any"' : ''} value="${escapeHTML(cur)}">`;
+    }
+    return `<div class="form-group"><label>${escapeHTML(f.name)}<span class="edit-kind">${FIELD_KIND_LABEL[kind] || ''}</span></label>${input}</div>`;
+  }).join('');
+  document.getElementById('glEditMask').style.display = 'block';
+  const dr = document.getElementById('glEditDrawer');
+  dr.setAttribute('aria-hidden', 'false');
+  requestAnimationFrame(() => dr.classList.add('open'));
+  dr.querySelector('[data-gledit-name]')?.focus();
+}
+
+function glCloseEdit() {
+  const dr = document.getElementById('glEditDrawer');
+  if (!dr) return;
+  dr.classList.remove('open');
+  dr.setAttribute('aria-hidden', 'true');
+  document.getElementById('glEditMask').style.display = 'none';
+  glEditState.recordId = '';
+}
+
+async function glSaveEdit() {
+  const recordId = glEditState.recordId;
+  if (!recordId) return;
+  const fields = {};
+  document.querySelectorAll('#glEditBody [data-gledit-name]').forEach(inp => {
+    const name = inp.dataset.gleditName;
+    if (inp.value !== glEditState.initial[name]) fields[name] = inp.value;
+  });
+  if (!Object.keys(fields).length) { glCloseEdit(); return; }
+  const btn = document.getElementById('glEditSave');
+  btn.disabled = true;
+  btn.textContent = '保存中...';
+  try {
+    const { json } = await apiFetch(`/api/lists/${encodeURIComponent(gl.id)}/records/${encodeURIComponent(recordId)}`, {
+      method: 'POST', timeout: 20000, body: JSON.stringify({ fields }),
+    });
+    if (json.code !== 0) { showToast(json.msg || '保存失败', 'error'); return; }
+    const target = glRecordById(recordId);
+    const updated = json.data?.record;
+    if (target && updated && updated.fields) target.fields = updated.fields;
+    glRender();
+    showToast('已保存并回写多维表格', 'success');
+    glCloseEdit();
+  } catch (e) {
+    showToast('网络异常: ' + e.message, 'error');
+  } finally {
+    btn.disabled = false;
+    btn.textContent = '保存';
+  }
 }
 
 // 该清单每条记录关联的会话（来自全量会话缓存）
@@ -6514,7 +6652,10 @@ function glConvMap(listId) {
 function glSyncSelBar() {
   const bar = document.getElementById('glSelBar');
   if (!bar) return;
-  bar.hidden = gl.sel.size === 0;
+  // 常显「发起会话」：一条都没勾时点它要给出提示，而不是按钮凭空消失
+  bar.hidden = false;
+  const clear = document.getElementById('glSelClear');
+  if (clear) clear.hidden = gl.sel.size === 0;
   const b = document.getElementById('glSelDispatch');
   if (b) b.textContent = `发起会话（${gl.sel.size}）`;
 }
@@ -6522,6 +6663,7 @@ function glSyncSelBar() {
 function glDispatchSelected() {
   const def = glDef(gl.id);
   if (!def || !gl.data) return;
+  if (gl.sel.size === 0) { showToast('请先选择会话', 'info'); return; }
   const tf = glTitleField(def, gl.data.fields || []);
   const items = (gl.data.records || []).filter(r => gl.sel.has(r.record_id))
     .map(r => ({ list_id: def.id, record_id: r.record_id, title: (tf && r.fields?.[tf]) || def.name }));
@@ -6576,11 +6718,17 @@ function bindGenericLists() {
     glRender();
   });
   document.getElementById('glBody')?.addEventListener('click', (e) => {
+    const eb = e.target.closest('[data-gl-edit]');
+    if (eb) { glOpenEdit(eb.dataset.glEdit); return; }
     const b = e.target.closest('[data-gl-dispatch]');
     if (b) glDispatch(b.dataset.glDispatch);
     const badge = e.target.closest('[data-gl-convs]');
     if (badge) glShowConvPop(badge, badge.dataset.glConvs);
   });
+  document.getElementById('glEditClose')?.addEventListener('click', glCloseEdit);
+  document.getElementById('glEditCancel')?.addEventListener('click', glCloseEdit);
+  document.getElementById('glEditMask')?.addEventListener('click', glCloseEdit);
+  document.getElementById('glEditSave')?.addEventListener('click', glSaveEdit);
   document.getElementById('glBody')?.addEventListener('change', (e) => {
     const cb = e.target.closest('[data-gl-sel]');
     if (!cb) return;

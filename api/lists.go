@@ -70,6 +70,35 @@ func (h *Handler) handleListByID(w http.ResponseWriter, r *http.Request) {
 		h.error(w, http.StatusNotFound, "清单不存在")
 		return
 	}
+	// /api/lists/{id}/records/{recordId}：修改清单里一条记录并回写多维表格
+	if strings.HasPrefix(action, "records/") {
+		if r.Method != http.MethodPost {
+			h.error(w, http.StatusMethodNotAllowed, "Method not allowed")
+			return
+		}
+		recordID := strings.TrimPrefix(action, "records/")
+		var req struct {
+			Fields map[string]string `json:"fields"`
+		}
+		if err := json.NewDecoder(r.Body).Decode(&req); err != nil {
+			h.error(w, http.StatusBadRequest, "参数解析失败: "+err.Error())
+			return
+		}
+		rec, err := h.svc.UpdateListRecord(id, recordID, req.Fields)
+		if err != nil {
+			switch {
+			case errors.Is(err, service.ErrListNotFound):
+				h.error(w, http.StatusNotFound, err.Error())
+			case errors.Is(err, service.ErrListNotEditable):
+				h.error(w, http.StatusForbidden, err.Error())
+			default:
+				h.error(w, http.StatusBadRequest, err.Error())
+			}
+			return
+		}
+		h.json(w, http.StatusOK, map[string]interface{}{"code": 0, "msg": "已保存并回写多维表格", "data": map[string]interface{}{"record": rec}})
+		return
+	}
 	switch action {
 	case "":
 		h.handleListDef(w, r, id)

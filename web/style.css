@@ -2234,6 +2234,35 @@ body.img-viewer-open { overflow: hidden; }
 .gl-table th.th-action, .gl-table td.th-action { text-align: right; white-space: nowrap; }
 .gl-table .th-sel, .gl-table .td-sel { padding: 0 !important; text-align: center; }
 .gl-table .th-sel input, .gl-table .td-sel input { margin: 0; vertical-align: middle; cursor: pointer; }
+/* 操作列固定在最右侧：横向滚动时始终可见 */
+.gl-table th.th-action, .gl-table td.th-action {
+  position: sticky;
+  right: 0;
+  background: var(--surface, #fff);
+  box-shadow: -8px 0 10px -8px rgba(16, 24, 40, .12);
+}
+.gl-table th.th-action { background: var(--bg-subtle, #f7f8fa); z-index: 3; }
+.gl-table td.th-action { z-index: 2; }
+.gl-table td.th-action .btn + .btn { margin-left: 6px; }
+
+/* 单元格悬停提示（内容被截断时才显示完整内容） */
+.cell-tip {
+  position: fixed;
+  z-index: 3000;
+  max-width: 440px;
+  padding: 8px 10px;
+  background: #1f2329;
+  color: #fff;
+  font-size: 12px;
+  line-height: 18px;
+  border-radius: 6px;
+  box-shadow: 0 6px 20px rgba(0, 0, 0, .18);
+  white-space: pre-wrap;
+  word-break: break-word;
+  pointer-events: none;
+}
+.cell-tip[hidden] { display: none; }
+
 /* .gl-colpick 自身 display:flex 会盖掉 hidden 属性的 display:none，点空白处收不回去 */
 .gl-colpick[hidden] { display: none; }
 .gl-empty { padding: 24px; text-align: center; color: var(--text-3, #8a8f99); }
@@ -2269,6 +2298,7 @@ body.img-viewer-open { overflow: hidden; }
 
 /* ---------- 多条目发起会话 ---------- */
 .sel-bar { display: inline-flex; gap: 6px; align-items: center; margin-right: 8px; }
+.sel-bar[hidden] { display: none; }
 .th-sel, .td-sel { width: 34px; text-align: center; padding-left: 6px !important; padding-right: 0 !important; }
 .td-sel input, .th-sel input { cursor: pointer; }
 .disp-pick { position: relative; border: 1px solid var(--border, #e5e7eb); border-radius: 8px; padding: 6px; background: #fff; }
