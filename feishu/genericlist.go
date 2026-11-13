@@ -144,6 +144,24 @@ func genericFieldTypes(fields []model.ListField) map[string]int {
 	return types
 }
 
+// cellLinkIDs 关联字段值里的 record_id：{link_record_ids:[…]} 或 [{record_ids:[…]}…]
+func cellLinkIDs(v interface{}) []string {
+	switch val := v.(type) {
+	case map[string]interface{}:
+		return stringList(val["link_record_ids"])
+	case []interface{}:
+		var out []string
+		for _, it := range val {
+			if m, ok := it.(map[string]interface{}); ok {
+				out = append(out, stringList(m["record_ids"])...)
+				out = append(out, stringList(m["link_record_ids"])...)
+			}
+		}
+		return out
+	}
+	return nil
+}
+
 func genericListRecord(it bitableRecordItem, types map[string]int) model.ListRecord {
 	rec := model.ListRecord{RecordID: it.RecordID, Fields: map[string]string{}}
 	for k, v := range it.Fields {
@@ -157,6 +175,13 @@ func genericListRecord(it bitableRecordItem, types map[string]int) model.ListRec
 					rec.Links = map[string]string{}
 				}
 				rec.Links[k] = link
+			}
+		case 18, 21: // 单向 / 双向关联：记下被关联 record_id，供父子关联字段树形显示
+			if ids := cellLinkIDs(v); len(ids) > 0 {
+				if rec.LinkIDs == nil {
+					rec.LinkIDs = map[string][]string{}
+				}
+				rec.LinkIDs[k] = ids
 			}
 		case 17: // 附件：页面按扩展名把图片渲染成缩略图
 			if imgs := cellImages(v); len(imgs) > 0 {

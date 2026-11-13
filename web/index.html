@@ -6,7 +6,7 @@
   <meta name="format-detection" content="telephone=no">
   <meta name="theme-color" content="#3370FF">
   <title>iBPC 开发工作台 - 百胜集团人才发展与蓝筹数字化系统</title>
-  <link rel="stylesheet" href="/style.css?v=20261113q48">
+  <link rel="stylesheet" href="/style.css?v=20261113q48c">
   <link rel="stylesheet" href="/mobile.css?v=20261113q47">
   <link rel="icon" type="image/png" sizes="32x32" href="/favicon-yumchina.png?v=20261102yum">
   <link rel="icon" type="image/png" sizes="64x64" href="/icons/icon-64.png?v=20261102yum">
@@ -238,6 +238,7 @@
               </svg>
               <input type="text" id="glSearch" placeholder="搜索任意列" />
             </div>
+            <label class="gl-mine-toggle" id="glMineWrap" hidden><input type="checkbox" id="glMine" /> 和我相关</label>
             <div class="gl-colpick-wrap">
               <button type="button" class="btn btn-secondary btn-sm" id="glBtnCols">显示列 ▾</button>
               <div class="gl-colpick" id="glColPick" hidden></div>
@@ -774,7 +775,8 @@
                 <div class="form-group"><label>名称</label><input type="text" id="glFName" maxlength="20" placeholder="菜单显示名称（≤20 字）" /></div>
                 <div class="form-group"><label>多维表格链接 <span class="label-sub" id="glFUrlHint"></span></label><input type="text" id="glFUrl" placeholder="https://xxx.feishu.cn/base/…?table=tbl…&view=vew…" /></div>
                 <div class="form-group"><label>标题字段 <span class="label-sub">发起会话时作为标题；空=第一个文本字段</span></label><select id="glFTitle" class="form-select"></select></div>
-                <div class="form-group" id="glFAssigneeRow" hidden><label for="glFAssignee">负责人字段 <span class="label-sub">「和我相关」按此字段判断</span></label><select id="glFAssignee" class="form-select"></select></div>
+                <div class="form-group" id="glFAssigneeRow"><label for="glFAssignee">负责人字段 <span class="label-sub">「和我相关」按此字段判断；不设置则不提供该筛选</span></label><select id="glFAssignee" class="form-select"></select></div>
+                <div class="form-group" id="glFParentRow"><label for="glFParent">父子关联字段 <span class="label-sub">选本表的关联字段（指向父记录）后按树形显示；不设置则平铺</span></label><select id="glFParent" class="form-select"></select></div>
                 <div class="form-group" id="glFSummaryRow">
                   <label for="glFSummary">会话总结回写字段</label>
                   <select id="glFSummary" class="form-select"></select>
@@ -949,7 +951,7 @@
   </div>
 
   <script src="/file-preview.js"></script>
-  <script src="/app.js?v=20261113q48"></script>
-  <script src="/mobile.js?v=20261113q48"></script>
+  <script src="/app.js?v=20261113q48c"></script>
+  <script src="/mobile.js?v=20261113q48c"></script>
 </body>
 </html>

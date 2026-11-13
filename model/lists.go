@@ -49,6 +49,7 @@ type ListRecord struct {
 	Fields   map[string]string      `json:"fields"`
 	Links    map[string]string      `json:"links,omitempty"`
 	Images   map[string][]ListImage `json:"images,omitempty"`
+	LinkIDs  map[string][]string    `json:"link_ids,omitempty"` // 关联字段的被关联 record_id（父子关联字段树形显示用）
 }
 
 // ListCache 清单本地缓存

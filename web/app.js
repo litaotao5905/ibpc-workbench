@@ -6764,8 +6764,19 @@ function glRender() {
   const sort = glLoadJSON(GL_SORT_KEY + gl.id, null);
   const q = gl.search;
   let rows = (d.records || []).map((r, i) => ({ r, i }));
+  // 「和我相关」：仅清单配置了负责人字段时提供，按负责人字段包含本人姓名过滤
+  const mineWrap = document.getElementById('glMineWrap');
+  const assignee = def?.assignee_field || '';
+  if (mineWrap) mineWrap.hidden = !assignee;
+  const mineBox = document.getElementById('glMine');
+  if (mineBox) mineBox.checked = !!(assignee && gl.mine);
+  const myName = getFilterName();
+  const isMine = (r) => !!myName && String(r.fields?.[assignee] || '').split(/[,，、\s]+/).includes(myName);
+  if (assignee && gl.mine) rows = rows.filter(({ r }) => isMine(r));
   if (q) rows = rows.filter(({ r }) => Object.values(r.fields || {}).some(v => String(v).toLowerCase().includes(q)));
-  if (sort && fields.some(f => f.name === sort.name)) {
+  const tree = glBuildTree(def, d.records || [], rows);
+  if (tree) rows = tree;
+  if (!tree && sort && fields.some(f => f.name === sort.name)) {
     const sign = sort.dir === 'desc' ? -1 : 1;
     rows.sort((a, b) => {
       const va = a.r.fields?.[sort.name] ?? '', vb = b.r.fields?.[sort.name] ?? '';
@@ -6797,10 +6808,52 @@ function glRender() {
     body.innerHTML = `<tr><td class="gl-empty" colspan="${colspan}">${(d.records || []).length ? '没有匹配的记录' : (d.syncing ? '正在同步...' : '暂无数据，可点击右上角「手工同步」')}</td></tr>`;
     return;
   }
-  body.innerHTML = rows.map(({ r }, n) => `<tr data-rec="${escapeHTML(r.record_id)}">${dispatch ? `<td class="td-sel"><input type="checkbox" data-gl-sel="${escapeHTML(r.record_id)}"${gl.sel.has(r.record_id) ? ' checked' : ''}></td>` : ''}<td class="gl-seq">${page.start + n + 1}</td>${fields.map(f => {
+  body.innerHTML = rows.map(({ r }, n) => `<tr data-rec="${escapeHTML(r.record_id)}">${dispatch ? `<td class="td-sel"><input type="checkbox" data-gl-sel="${escapeHTML(r.record_id)}"${gl.sel.has(r.record_id) ? ' checked' : ''}></td>` : ''}<td class="gl-seq">${page.start + n + 1}</td>${fields.map((f, fi) => {
     const cell = glCellHTML(r, f);
+    if (fi === 0 && tree) {
+      const row = rows[n];
+      const tog = row.hasKids ? `<button type="button" class="gl-tree-tog" data-gl-tree="${escapeHTML(r.record_id)}" aria-label="${row.open ? '收起' : '展开'}">${row.open ? '▾' : '▸'}</button>` : '<span class="gl-tree-sp"></span>';
+      cell.html = `<span class="gl-tree-cell" style="padding-left:${row.depth * 18}px">${tog}${row.ctx ? '<span class="gl-tree-ctx" title="为显示匹配的子项而带出的上级">' : '<span>'}${cell.html}</span></span>`;
+    }
     return `<td class="${cell.cls}"${cell.tip} style="${glFieldColStyle(f)}">${cell.html}</td>`;
   }).join('')}<td class="th-action">${def?.editable ? `<button type="button" class="btn btn-secondary btn-sm" data-gl-edit="${escapeHTML(r.record_id)}">编辑</button>` : ''}${dispatch ? ((convMap.get(r.record_id) || []).length ? `<button type="button" class="btn btn-secondary btn-sm gl-btn-conv" data-gl-convs="${escapeHTML(r.record_id)}" title="已关联 ${(convMap.get(r.record_id) || []).length} 个协同会话，点击查看/进入">${ICONS.chat}<span>会话 (${(convMap.get(r.record_id) || []).length})</span></button>` : `<button type="button" class="btn btn-secondary btn-sm" data-gl-dispatch="${escapeHTML(r.record_id)}">发起会话</button>`) : ''}</td></tr>`).join('');
+}
+
+// glBuildTree 清单配置了父子关联字段时把记录组织成树：返回按深度优先排好的行（带 depth/hasKids/open/ctx），未配置返回 null。
+// 筛选（搜索 / 和我相关）后，命中的子项连同其上级一起显示（上级标为 ctx）；有筛选时自动展开。
+function glBuildTree(def, all, matched) {
+  const pf = def?.parent_field;
+  if (!pf) return null;
+  const byId = new Map(all.map((r, i) => [r.record_id, { r, i }]));
+  const parentOf = (r) => (r.link_ids?.[pf] || []).find(id => id !== r.record_id && byId.has(id)) || '';
+  const kids = new Map();
+  for (const r of all) {
+    const p = parentOf(r);
+    if (!kids.has(p)) kids.set(p, []);
+    kids.get(p).push(r.record_id);
+  }
+  const filtered = matched.length !== all.length;
+  const show = new Set();
+  const hit = new Set(matched.map(x => x.r.record_id));
+  for (const id of hit) {
+    let cur = id; const seen = new Set();
+    while (cur && !seen.has(cur)) { seen.add(cur); show.add(cur); cur = parentOf(byId.get(cur).r); }
+  }
+  gl.collapsed = gl.collapsed || new Set();
+  const out = [];
+  const visit = (id, depth, seen) => {
+    if (seen.has(id) || !show.has(id)) return;
+    seen.add(id);
+    const node = byId.get(id);
+    const ch = (kids.get(id) || []).filter(k => show.has(k));
+    const open = filtered || !gl.collapsed.has(id);
+    out.push({ ...node, depth, hasKids: ch.length > 0, open, ctx: !hit.has(id) });
+    if (open) ch.forEach(k => visit(k, depth + 1, seen));
+  };
+  const seen = new Set();
+  (kids.get('') || []).forEach(id => visit(id, 0, seen));
+  all.forEach(r => { if (show.has(r.record_id) && !seen.has(r.record_id)) visit(r.record_id, 0, seen); }); // 成环兜底
+  return out;
 }
 
 function glRenderColPick() {
@@ -7255,6 +7308,16 @@ function bindGenericLists() {
   document.getElementById('glAttachmentField')?.addEventListener('change', () => { glEditState.clientToken = ''; });
   const search = document.getElementById('glSearch');
   search?.addEventListener('input', () => { gl.search = search.value.trim().toLowerCase(); gl.page = 1; glRender(); });
+  document.getElementById('glMine')?.addEventListener('change', (e) => { gl.mine = e.target.checked; gl.page = 1; glRender(); });
+  document.getElementById('glBody')?.addEventListener('click', (e) => {
+    const b = e.target.closest('[data-gl-tree]');
+    if (!b) return;
+    e.stopPropagation();
+    gl.collapsed = gl.collapsed || new Set();
+    const id = b.dataset.glTree;
+    if (gl.collapsed.has(id)) gl.collapsed.delete(id); else gl.collapsed.add(id);
+    glRender();
+  });
   document.getElementById('glHead')?.addEventListener('click', (e) => {
     const th = e.target.closest('[data-gl-sort]');
     if (!th) return;
@@ -7552,7 +7615,6 @@ async function glOpenForm(id) {
   document.getElementById('glFName').value = def?.name || '';
   // 开发清单：名称固定；数据表、标题字段、负责人字段写回项目的开发数据源配置；总结回写/编辑/发起会话不在此维护
   document.getElementById('glFName').disabled = isDev;
-  document.getElementById('glFAssigneeRow').hidden = !isDev;
   ['glFSummaryRow', 'glFEditableRow', 'glFDispatchRow'].forEach(rowId => { document.getElementById(rowId).hidden = isDev; });
   document.getElementById('glFUrl').value = def?.source_url || '';
   document.getElementById('glFUrlHint').textContent = def ? '（不改则保持当前数据表）' : '';
@@ -7577,11 +7639,19 @@ async function glOpenForm(id) {
   const cur = def?.title_field || '';
   if (cur && !names.includes(cur)) names.unshift(cur);
   sel.innerHTML = (isDev ? '' : `<option value="">（默认：第一个文本字段）</option>`) + names.map(n => `<option value="${escapeHTML(n)}"${n === cur ? ' selected' : ''}>${escapeHTML(n)}</option>`).join('');
-  if (isDev) {
+  {
     const asel = document.getElementById('glFAssignee');
     const acur = def?.assignee_field || '';
     const anames = acur && !names.includes(acur) ? [acur, ...names] : names;
-    asel.innerHTML = anames.map(n => `<option value="${escapeHTML(n)}"${n === acur ? ' selected' : ''}>${escapeHTML(n)}</option>`).join('');
+    asel.innerHTML = '<option value="">（不设置：不提供「和我相关」）</option>' + anames.map(n => `<option value="${escapeHTML(n)}"${n === acur ? ' selected' : ''}>${escapeHTML(n)}</option>`).join('');
+    asel.value = acur;
+    const psel = document.getElementById('glFParent');
+    const pcur = def?.parent_field || '';
+    const pnames = fields.filter(f => f.type === 18 || f.type === 21).map(f => f.name);
+    if (pcur && !pnames.includes(pcur)) pnames.unshift(pcur);
+    psel.innerHTML = '<option value="">（不设置：平铺显示）</option>' + pnames.map(n => `<option value="${escapeHTML(n)}">${escapeHTML(n)}</option>`).join('');
+    psel.value = pcur;
+    psel.title = pnames.length ? '' : '数据表中没有关联字段';
   }
   sel.title = names.length ? '' : '同步成功后可选择字段';
   const promptInput = document.getElementById('glFPrompt');
@@ -7606,7 +7676,8 @@ async function glSaveForm() {
     editable: document.getElementById('glFEditable').checked,
     allow_dispatch: document.getElementById('glFDispatch').checked,
   };
-  if (glDef(id)?.kind === 'development') body.assignee_field = document.getElementById('glFAssignee').value;
+  body.assignee_field = document.getElementById('glFAssignee').value;
+  body.parent_field = document.getElementById('glFParent').value;
   if (!body.name) { showToast('请填写名称', 'info'); return; }
   if (!id && !body.url) { showToast('请粘贴多维表格链接', 'info'); return; }
   const def = id ? glDef(id) : null;

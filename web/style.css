@@ -2673,3 +2673,11 @@ body:not(.is-project-mgr) .project-mgr-only { display: none !important; }
 .gl-admin-form[hidden], #glAdminForm [hidden] { display: none !important; }
 #projMgmt .ppane > .gl-form-actions { margin-top: 20px; }
 .proj-member-add .btn { height: var(--control-h); align-self: center; }
+
+/* 问题48：通用清单树形与「和我相关」 */
+.gl-mine-toggle { display: inline-flex; align-items: center; gap: 6px; font-size: 13px; color: var(--text-secondary, #555); white-space: nowrap; cursor: pointer; }
+.gl-mine-toggle[hidden] { display: none; }
+.gl-tree-cell { display: inline-flex; align-items: flex-start; gap: 4px; }
+.gl-tree-tog { border: 0; background: none; cursor: pointer; width: 16px; padding: 0; line-height: 20px; color: var(--text-secondary, #666); flex: none; }
+.gl-tree-sp { display: inline-block; width: 16px; flex: none; }
+.gl-tree-ctx { color: var(--text-tertiary, #999); }
