@@ -29,10 +29,19 @@ type ListField struct {
 	Options  []string `json:"options,omitempty"`
 }
 
-// ListRecord 清单记录：字段值已格式化为展示文本
+// ListImage 附件字段里的一个文件（页面按扩展名决定是否显示为图片缩略图）
+type ListImage struct {
+	Name string `json:"name,omitempty"`
+	URL  string `json:"url,omitempty"`
+}
+
+// ListRecord 清单记录：字段值已格式化为展示文本；超链接 / 附件字段另存原始地址，
+// 供页面把超链接渲染成可点击链接、把图片渲染成缩略图。
 type ListRecord struct {
-	RecordID string            `json:"record_id"`
-	Fields   map[string]string `json:"fields"`
+	RecordID string                 `json:"record_id"`
+	Fields   map[string]string      `json:"fields"`
+	Links    map[string]string      `json:"links,omitempty"`
+	Images   map[string][]ListImage `json:"images,omitempty"`
 }
 
 // ListCache 清单本地缓存

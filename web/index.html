@@ -31,6 +31,7 @@
       </div>
 
       <nav class="sidebar-menu">
+        <div class="nav-group-title">工作台</div>
         <button class="nav-item" data-view="conversations" data-tooltip="开发会话" aria-label="开发会话">
           <span class="nav-icon" aria-hidden="true">
             <svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round">
@@ -151,6 +152,15 @@
             <div class="filter-meta">
               <span class="sel-bar" id="devSelBar" hidden><button type="button" class="btn btn-primary btn-sm" id="devSelDispatch">发起会话（0）</button><button type="button" class="btn btn-secondary btn-sm" id="devSelClear">清空</button></span>
               <span class="count-pill" id="tableCountText">正在加载开发项...</span>
+              <span class="pager" id="devPager" hidden>
+                <button type="button" class="pager-btn" id="devPagePrev" title="上一页" aria-label="上一页">‹</button>
+                <span class="pager-page" id="devPageNum">1/1</span>
+                <button type="button" class="pager-btn" id="devPageNext" title="下一页" aria-label="下一页">›</button>
+                <select id="devPageSize" class="pager-select" title="每页条数">
+                  <option value="50">50 条/页</option>
+                  <option value="100">100 条/页</option>
+                </select>
+              </span>
               <span class="meta-sep"></span>
               <span class="sync-time-badge" id="lastSyncTimeText">上次同步: -</span>
             </div>
@@ -220,6 +230,15 @@
             <div class="filter-meta">
               <span class="sel-bar" id="glSelBar" hidden><button type="button" class="btn btn-primary btn-sm" id="glSelDispatch">发起会话（0）</button><button type="button" class="btn btn-secondary btn-sm" id="glSelClear">清空</button></span>
               <span class="count-pill" id="glCount">-</span>
+              <span class="pager" id="glPager" hidden>
+                <button type="button" class="pager-btn" id="glPagePrev" title="上一页" aria-label="上一页">‹</button>
+                <span class="pager-page" id="glPageNum">1/1</span>
+                <button type="button" class="pager-btn" id="glPageNext" title="下一页" aria-label="下一页">›</button>
+                <select id="glPageSize" class="pager-select" title="每页条数">
+                  <option value="50">50 条/页</option>
+                  <option value="100">100 条/页</option>
+                </select>
+              </span>
             </div>
           </div>
           <div class="table-container">
@@ -825,7 +844,14 @@
     </div>
   </div>
 
-  <script src="/app.js?v=20261112multisrc"></script>
+  <!-- 图片放大查看 -->
+  <div id="imgViewer" class="img-viewer" hidden role="dialog" aria-modal="true" aria-label="图片预览">
+    <button type="button" class="img-viewer-close" id="imgViewerClose" title="关闭（Esc）" aria-label="关闭">×</button>
+    <img id="imgViewerImg" alt=""/>
+    <div class="img-viewer-cap" id="imgViewerCap"></div>
+  </div>
+
+  <script src="/app.js?v=20261113pager"></script>
   <script src="/mobile.js?v=20261101bind"></script>
 </body>
 </html>

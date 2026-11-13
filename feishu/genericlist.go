@@ -100,10 +100,95 @@ func (b *BitableService) FetchGenericTable(appToken, tableID, viewID string) ([]
 			if s := FormatCellValue(v, types[k]); s != "" {
 				rec.Fields[k] = s
 			}
+			switch types[k] {
+			case 15: // 超链接：页面渲染成可点击链接
+				if link := cellHyperlink(v); link != "" {
+					if rec.Links == nil {
+						rec.Links = map[string]string{}
+					}
+					rec.Links[k] = link
+				}
+			case 17: // 附件：页面按扩展名把图片渲染成缩略图
+				if imgs := cellImages(v); len(imgs) > 0 {
+					if rec.Images == nil {
+						rec.Images = map[string][]model.ListImage{}
+					}
+					rec.Images[k] = imgs
+				}
+			}
 		}
 		records = append(records, rec)
 	}
 	return fields, records, nil
+}
+
+// cellHyperlink 取超链接字段的地址：正常值是 {link,text}；公式/查找引用外层还有 {type,value}。
+func cellHyperlink(v interface{}) string {
+	switch x := v.(type) {
+	case map[string]interface{}:
+		if inner, ok := x["value"]; ok {
+			return cellHyperlink(inner)
+		}
+		if s, ok := x["link"].(string); ok && isHTTPURL(s) {
+			return strings.TrimSpace(s)
+		}
+		if s, ok := x["text"].(string); ok && isHTTPURL(s) {
+			return strings.TrimSpace(s)
+		}
+	case []interface{}:
+		if len(x) == 1 {
+			return cellHyperlink(x[0])
+		}
+	}
+	return ""
+}
+
+// cellImages 取附件字段里的图片（只保留能直接展示的 http(s) 地址）；非图片附件由文本列展示文件名。
+func cellImages(v interface{}) []model.ListImage {
+	arr, ok := v.([]interface{})
+	if !ok {
+		return nil
+	}
+	var out []model.ListImage
+	for _, it := range arr {
+		m, ok := it.(map[string]interface{})
+		if !ok {
+			continue
+		}
+		name, _ := m["name"].(string)
+		if !looksLikeImage(name, m["type"]) {
+			continue
+		}
+		link, _ := m["url"].(string)
+		if !isHTTPURL(link) {
+			link, _ = m["tmp_url"].(string)
+		}
+		if !isHTTPURL(link) {
+			continue
+		}
+		out = append(out, model.ListImage{Name: name, URL: strings.TrimSpace(link)})
+	}
+	return out
+}
+
+var imageExts = map[string]bool{".png": true, ".jpg": true, ".jpeg": true, ".gif": true, ".webp": true, ".bmp": true, ".svg": true}
+
+// looksLikeImage 附件是否图片：优先看扩展名，其次看飞书给的 type。
+func looksLikeImage(name string, typ interface{}) bool {
+	if i := strings.LastIndex(name, "."); i >= 0 {
+		if imageExts[strings.ToLower(name[i:])] {
+			return true
+		}
+	}
+	if s, ok := typ.(string); ok {
+		return strings.EqualFold(s, "image")
+	}
+	return false
+}
+
+func isHTTPURL(s string) bool {
+	s = strings.ToLower(strings.TrimSpace(s))
+	return strings.HasPrefix(s, "http://") || strings.HasPrefix(s, "https://")
 }
 
 // FormatCellValue 把多维表格单元格原始值转成展示文本：人员取姓名、附件取文件名、关联取文本、日期按东八区格式化、

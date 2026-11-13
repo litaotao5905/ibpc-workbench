@@ -35,7 +35,17 @@ func cloneListCache(c *model.ListCache) *model.ListCache {
 	}
 	cp.Records = make([]model.ListRecord, len(c.Records))
 	for i, r := range c.Records {
-		cp.Records[i] = model.ListRecord{RecordID: r.RecordID, Fields: maps.Clone(r.Fields)}
+		nr := model.ListRecord{RecordID: r.RecordID, Fields: maps.Clone(r.Fields)}
+		if r.Links != nil {
+			nr.Links = maps.Clone(r.Links)
+		}
+		if r.Images != nil {
+			nr.Images = make(map[string][]model.ListImage, len(r.Images))
+			for k, imgs := range r.Images {
+				nr.Images[k] = slices.Clone(imgs)
+			}
+		}
+		cp.Records[i] = nr
 	}
 	return &cp
 }

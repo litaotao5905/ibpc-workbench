@@ -5,6 +5,9 @@
 const state = {
   waitReply: null, // 等待呆呆鸟首次回复 {convId, since, startedAt}
   currentView: 'tasks', // 'tasks' | 'conversations' | 'settings'
+  pageSize: (() => { const v = Number(localStorage.getItem('wb.pageSize')); return v === 100 ? 100 : 50; })(), // 每页条数：默认 50，最大 100
+  devPage: 1, // 开发清单当前页
+  glPage: 1, // 可配置清单当前页
   config: null,
   bitableFields: [],
   cellSync: {}, // {taskId:[{field,state,msg,at}]} 列表单元格回写状态
@@ -1092,6 +1095,8 @@ function bindEvents() {
     if (item) switchView(item.dataset.view);
   });
   bindGenericLists();
+  bindPager();
+  bindImgViewer();
   bindDispPicker();
   bindDevSelection();
   loadListItems();
@@ -1846,6 +1851,8 @@ function fieldKind(f) {
   if (t === 11 || u === 'User') return 'user';
   if (t === 7 || u === 'Checkbox') return 'check';
   if (t === 5 || u === 'DateTime') return 'date';
+  if (t === 15 || u === 'Url') return 'url';
+  if (t === 17 || u === 'Attachment') return 'attach';
   if (t === 2 || u === 'Number') return 'number';
   return 'text';
 }
@@ -1947,6 +1954,12 @@ function listCellBaseHTML(task, f) {
   let inner;
   if (kind === 'user') {
     inner = `<div class="assignee-group">${assigneePillsHTML(task, text)}</div>`;
+  } else if (kind === 'url') {
+    const href = linkOf(v);
+    inner = href ? linkHTML(href, text) : `<span class="cell-text">${escapeHTML(text)}</span>`;
+  } else if (kind === 'attach') {
+    const imgs = imagesOf(v);
+    inner = imgs.length ? imgThumbsHTML(imgs) : `<span class="cell-text" title="${escapeHTML(text)}">${escapeHTML(text)}</span>`;
   } else if ((kind === 'select' || kind === 'multi') && text !== '-') {
     inner = text.split(',').map(s => s.trim()).filter(Boolean)
       .map(s => `<span class="badge-phase" title="${escapeHTML(s)}">${escapeHTML(s)}</span>`).join(' ');
@@ -1955,7 +1968,7 @@ function listCellBaseHTML(task, f) {
   } else {
     inner = `<span class="cell-text" title="${escapeHTML(text)}">${escapeHTML(text)}</span>`;
   }
-  return `<td class="td-dyn${kind === 'date' ? ' date-cell' : ''}" ${label}>${inner}</td>`;
+  return `<td class="td-dyn${kind === 'date' ? ' date-cell' : ''}${kind === 'attach' ? ' td-media' : ''}" ${label}>${inner}</td>`;
 }
 
 function listCellHTML(task, f) { return listCellBaseHTML(task, f); }
@@ -2276,7 +2289,12 @@ function renderTasksTable() {
       if (th) cycleListSort(th.dataset.sortCol);
     });
   }
-  const selectable = tree.rows.filter(r => !r.context).map(r => r.task.id);
+  // 分页：默认 50 条/页，可切到 100 条/页
+  const page = pagerSlice(state.devPage, tree.rows.length, state.pageSize);
+  state.devPage = page.page;
+  const pageRows = tree.rows.slice(page.start, page.start + page.size);
+  renderPager('dev', page.total, page.page, page.pages, page.size);
+  const selectable = pageRows.filter(r => !r.context).map(r => r.task.id);
   state.devVisibleIds = selectable;
   const devAllOn = selectable.length > 0 && selectable.every(id => state.devSel.has(id));
   el.tasksTableHead.innerHTML = `
@@ -2295,6 +2313,7 @@ function renderTasksTable() {
     const who = getFilterName();
     const hint = state.filterScope === 'mine' ? `当前以“${who || '本人'}”过滤，可切换至「全部任务」查看所有开发项` : '';
     el.tasksTableBody.innerHTML = `<tr class="table-empty-row"><td colspan="8"><div class="empty-state">${ICONS.inbox}<div class="empty-title">暂无符合条件的开发项</div><div class="empty-desc">${escapeHTML(hint || '可调整搜索关键词或状态筛选')}</div></div></td></tr>`;
+    renderPager('dev', 0, 1, 1, state.pageSize);
     syncDevSelBar();
     return;
   }
@@ -2331,7 +2350,7 @@ function renderTasksTable() {
     `;
   };
 
-  const rowsHTML = tree.rows.map(renderRow).join('');
+  const rowsHTML = pageRows.map(renderRow).join('');
 
   el.tasksTableBody.innerHTML = rowsHTML;
   syncDevSelBar();
@@ -2353,6 +2372,135 @@ function clearDevSel() {
   state.devSel.clear();
   document.querySelectorAll('[data-dev-sel], #devSelAll').forEach(cb => { cb.checked = false; });
   syncDevSelBar();
+}
+
+// ---------- 分页（开发清单 / 可配置清单共用，默认 50 条/页，最多 100 条） ----------
+
+// pagerSlice 按当前页码切出本页数据（页码越界自动收敛）
+function pagerSlice(page, total, size) {
+  const pages = Math.max(1, Math.ceil(total / size));
+  const p = Math.min(Math.max(1, page || 1), pages);
+  return { page: p, pages, size, total, start: (p - 1) * size };
+}
+
+// renderPager 刷新分页控件（prefix：dev / gl）
+function renderPager(prefix, total, page, pages, size) {
+  const box = document.getElementById(prefix + 'Pager');
+  if (!box) return;
+  box.hidden = total <= 0;
+  const num = document.getElementById(prefix + 'PageNum');
+  if (num) num.textContent = `${page}/${pages}`;
+  const prev = document.getElementById(prefix + 'PagePrev');
+  const next = document.getElementById(prefix + 'PageNext');
+  if (prev) prev.disabled = page <= 1;
+  if (next) next.disabled = page >= pages;
+  const sel = document.getElementById(prefix + 'PageSize');
+  if (sel && Number(sel.value) !== size) sel.value = String(size);
+}
+
+function setPageSize(size) {
+  state.pageSize = Number(size) === 100 ? 100 : 50;
+  try { localStorage.setItem('wb.pageSize', String(state.pageSize)); } catch (e) { /* 隐私模式忽略 */ }
+  state.devPage = 1;
+  gl.page = 1;
+}
+
+function bindPager() {
+  const wire = (prefix, getPage, setPage, rerender) => {
+    document.getElementById(prefix + 'PagePrev')?.addEventListener('click', () => {
+      if (getPage() > 1) { setPage(getPage() - 1); rerender(); }
+    });
+    document.getElementById(prefix + 'PageNext')?.addEventListener('click', () => {
+      setPage(getPage() + 1);
+      rerender();
+    });
+  };
+  wire('dev', () => state.devPage, (p) => { state.devPage = p; }, renderTasksTable);
+  wire('gl', () => gl.page, (p) => { gl.page = p; }, glRender);
+  // 每页条数两张表共用：改一处两边都跟着变
+  document.querySelectorAll('.pager-select').forEach((sel) => {
+    sel.addEventListener('change', (e) => {
+      setPageSize(e.target.value);
+      document.querySelectorAll('.pager-select').forEach((s) => { s.value = String(state.pageSize); });
+      renderTasksTable();
+      if (String(state.currentView || '').startsWith('list:')) glRender();
+    });
+  });
+}
+
+// ---------- 图片放大查看 ----------
+function openImgViewer(url, name) {
+  const box = document.getElementById('imgViewer');
+  const img = document.getElementById('imgViewerImg');
+  if (!box || !img || !url) return;
+  img.src = url;
+  img.alt = name || '图片';
+  const cap = document.getElementById('imgViewerCap');
+  if (cap) cap.textContent = name || '';
+  box.hidden = false;
+  document.body.classList.add('img-viewer-open');
+}
+
+function closeImgViewer() {
+  const box = document.getElementById('imgViewer');
+  if (!box || box.hidden) return;
+  box.hidden = true;
+  const img = document.getElementById('imgViewerImg');
+  if (img) img.removeAttribute('src');
+  document.body.classList.remove('img-viewer-open');
+}
+
+function bindImgViewer() {
+  const box = document.getElementById('imgViewer');
+  if (!box) return;
+  box.addEventListener('click', (e) => {
+    if (e.target.closest('.gl-thumb, .cell-thumb, img')) return; // 点图片本身不关闭
+    closeImgViewer();
+  });
+  document.getElementById('imgViewerClose')?.addEventListener('click', closeImgViewer);
+  document.addEventListener('keydown', (e) => { if (e.key === 'Escape') closeImgViewer(); });
+  // 表格里的缩略图统一走事件委托（两张表、多次重绘都生效）
+  document.addEventListener('click', (e) => {
+    const t = e.target.closest('[data-img-url]');
+    if (!t) return;
+    e.preventDefault();
+    e.stopPropagation();
+    openImgViewer(t.getAttribute('data-img-url'), t.getAttribute('data-img-name') || '');
+  });
+}
+
+// ---------- 超链接 / 图片字段 ----------
+const IMG_EXTS = /\.(png|jpe?g|gif|webp|bmp|svg)$/i;
+
+// linkOf 取超链接字段的地址（原生值 {link,text}，公式/查找引用外层是 {type,value}）
+function linkOf(v) {
+  if (!v) return '';
+  if (Array.isArray(v)) return v.length === 1 ? linkOf(v[0]) : '';
+  if (typeof v !== 'object') return '';
+  if (v.value !== undefined) return linkOf(v.value);
+  const s = typeof v.link === 'string' ? v.link : (typeof v.text === 'string' ? v.text : '');
+  return /^https?:\/\//i.test(s) ? s.trim() : '';
+}
+
+// imagesOf 取附件字段里能直接展示的图片（只保留 http(s) 地址）
+function imagesOf(v) {
+  if (!Array.isArray(v)) return [];
+  return v.map((it) => {
+    if (!it || typeof it !== 'object') return null;
+    const name = String(it.name || '');
+    const isImg = IMG_EXTS.test(name) || String(it.type || '').toLowerCase() === 'image';
+    const url = String(it.url || it.tmp_url || '');
+    return isImg && /^https?:\/\//i.test(url) ? { name, url } : null;
+  }).filter(Boolean);
+}
+
+function imgThumbsHTML(imgs) {
+  return `<span class="cell-imgs">${imgs.map((im) => `<img class="cell-thumb" src="${escapeHTML(im.url)}" alt="${escapeHTML(im.name)}" title="${escapeHTML(im.name)}（点击放大）" loading="lazy" data-img-url="${escapeHTML(im.url)}" data-img-name="${escapeHTML(im.name)}"/>`).join('')}</span>`;
+}
+
+function linkHTML(href, text) {
+  const label = text && text !== '-' ? text : href;
+  return `<a class="cell-link" href="${escapeHTML(href)}" target="_blank" rel="noopener noreferrer" title="${escapeHTML(href)}">${escapeHTML(label)}</a>`;
 }
 
 function bindDevSelection() {
@@ -6306,7 +6454,7 @@ document.addEventListener('DOMContentLoaded', init);
 const GL_COLS_KEY = 'ibpc.glist.cols.';   // + 清单 ID：本地记住的显示列
 const GL_SORT_KEY = 'ibpc.glist.sort.';   // + 清单 ID：表头排序 {name, dir}
 const GL_NAV_ICON = '<svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round"><rect x="3" y="4" width="18" height="16" rx="2"></rect><path d="M3 10h18M9 10v10"></path></svg>';
-const gl = { id: '', data: null, search: '', pollTimer: null, editId: null, sel: new Set(), visibleIds: [] };
+const gl = { id: '', data: null, search: '', pollTimer: null, editId: null, sel: new Set(), visibleIds: [], page: 1 };
 
 function glLoadJSON(key, fallback) {
   try { const v = JSON.parse(localStorage.getItem(key) || 'null'); return v === null ? fallback : v; } catch (e) { return fallback; }
@@ -6353,7 +6501,7 @@ function renderNavLists() {
 function glDef(id) { return (state.lists || []).find(l => l.id === id) || null; }
 
 async function glOpen(id) {
-  if (gl.id !== id) { gl.id = id; gl.data = null; gl.search = ''; gl.sel = new Set(); const s = document.getElementById('glSearch'); if (s) s.value = ''; }
+  if (gl.id !== id) { gl.id = id; gl.data = null; gl.search = ''; gl.sel = new Set(); gl.page = 1; const s = document.getElementById('glSearch'); if (s) s.value = ''; }
   glRender();
   await glFetch();
 }
@@ -6430,6 +6578,21 @@ function glTitleField(def, fields) {
   return t ? t.name : '';
 }
 
+// glCellHTML 「可配置清单」单元格：超链接渲染成可点击链接、附件里的图片渲染成缩略图（点击放大），其余仍是文本
+function glCellHTML(r, f) {
+  const v = r.fields?.[f.name] ?? '';
+  const t = Number(f.type);
+  if (t === 15 || f.ui_type === 'Url') {
+    const href = r.links?.[f.name] || '';
+    if (href) return { cls: 'gl-cell', tip: ` data-fulltext="${escapeHTML(v || href)}"`, html: linkHTML(href, v) };
+  }
+  if (t === 17 || f.ui_type === 'Attachment') {
+    const imgs = r.images?.[f.name] || [];
+    if (imgs.length) return { cls: 'gl-cell gl-cell-media', tip: '', html: imgThumbsHTML(imgs) };
+  }
+  return { cls: 'gl-cell', tip: v ? ` data-fulltext="${escapeHTML(v)}"` : '', html: escapeHTML(v) };
+}
+
 function glRender() {
   const def = glDef(gl.id);
   const d = gl.data;
@@ -6474,6 +6637,11 @@ function glRender() {
   }
   const dispatch = def?.allow_dispatch;
   document.getElementById('glCount').textContent = q ? `匹配 ${rows.length} / 共 ${(d.records || []).length} 条` : `共 ${(d.records || []).length} 条`;
+  // 分页：默认 50 条/页，可切到 100 条/页
+  const page = pagerSlice(gl.page, rows.length, state.pageSize);
+  gl.page = page.page;
+  renderPager('gl', page.total, page.page, page.pages, page.size);
+  rows = rows.slice(page.start, page.start + page.size);
   const convMap = glConvMap(gl.id);
   gl.visibleIds = rows.map(({ r }) => r.record_id);
   const allOn = dispatch && gl.visibleIds.length > 0 && gl.visibleIds.every(id => gl.sel.has(id));
@@ -6488,9 +6656,9 @@ function glRender() {
     body.innerHTML = `<tr><td class="gl-empty" colspan="${colspan}">${(d.records || []).length ? '没有匹配的记录' : (d.syncing ? '正在同步...' : '暂无数据，可点击右上角「手工同步」')}</td></tr>`;
     return;
   }
-  body.innerHTML = rows.map(({ r }, n) => `<tr data-rec="${escapeHTML(r.record_id)}">${dispatch ? `<td class="td-sel"><input type="checkbox" data-gl-sel="${escapeHTML(r.record_id)}"${gl.sel.has(r.record_id) ? ' checked' : ''}></td>` : ''}<td class="gl-seq">${n + 1}</td>${fields.map(f => {
-    const v = r.fields?.[f.name] ?? '';
-    return `<td class="gl-cell" data-fulltext="${escapeHTML(v)}" style="${glFieldColStyle(f)}">${escapeHTML(v)}</td>`;
+  body.innerHTML = rows.map(({ r }, n) => `<tr data-rec="${escapeHTML(r.record_id)}">${dispatch ? `<td class="td-sel"><input type="checkbox" data-gl-sel="${escapeHTML(r.record_id)}"${gl.sel.has(r.record_id) ? ' checked' : ''}></td>` : ''}<td class="gl-seq">${page.start + n + 1}</td>${fields.map(f => {
+    const cell = glCellHTML(r, f);
+    return `<td class="${cell.cls}"${cell.tip} style="${glFieldColStyle(f)}">${cell.html}</td>`;
   }).join('')}<td class="th-action">${(convMap.get(r.record_id) || []).length ? `<span class="gl-conv-badge" data-gl-convs="${escapeHTML(r.record_id)}" title="关联会话，点击查看">${ICONS.chat}${convMap.get(r.record_id).length}</span>` : ''}${def?.editable ? `<button type="button" class="btn btn-secondary btn-sm" data-gl-edit="${escapeHTML(r.record_id)}">编辑</button>` : ''}${dispatch ? `<button type="button" class="btn btn-secondary btn-sm" data-gl-dispatch="${escapeHTML(r.record_id)}">发起会话</button>` : ''}</td></tr>`).join('');
 }
 
@@ -6709,12 +6877,13 @@ function glDispatch(recordId) {
 function bindGenericLists() {
   document.getElementById('glBtnSync')?.addEventListener('click', glSyncNow);
   const search = document.getElementById('glSearch');
-  search?.addEventListener('input', () => { gl.search = search.value.trim().toLowerCase(); glRender(); });
+  search?.addEventListener('input', () => { gl.search = search.value.trim().toLowerCase(); gl.page = 1; glRender(); });
   document.getElementById('glHead')?.addEventListener('click', (e) => {
     const th = e.target.closest('[data-gl-sort]');
     if (!th) return;
     const next = nextSortState(glLoadJSON(GL_SORT_KEY + gl.id, null), th.dataset.glSort);
     glSaveJSON(GL_SORT_KEY + gl.id, next);
+    gl.page = 1;
     glRender();
   });
   document.getElementById('glBody')?.addEventListener('click', (e) => {
