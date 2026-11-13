@@ -470,7 +470,7 @@ func (h *Handler) serviceError(w http.ResponseWriter, status int, prefix string,
 		// 话题在飞书里已不存在 / 个人授权与登录人不一致：请求本身没问题，但当前状态下做不了
 		h.error(w, http.StatusConflict, err.Error())
 		return
-	case errors.Is(err, service.ErrDevProfileEmpty), errors.Is(err, service.ErrNoActor):
+	case errors.Is(err, service.ErrDevProfileEmpty), errors.Is(err, service.ErrNoActor), errors.Is(err, service.ErrCrossListItems):
 		h.error(w, http.StatusBadRequest, err.Error())
 		return
 	}

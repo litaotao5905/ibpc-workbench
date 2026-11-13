@@ -1,6 +1,7 @@
 package service
 
 import (
+	"errors"
 	"slices"
 	"strings"
 	"testing"
@@ -33,21 +34,26 @@ func TestDispatchTask_MultiTasksAndSourceItems(t *testing.T) {
 		t.Fatalf("候选条目不对: %+v", items)
 	}
 
+	// 开发清单条目与可配置清单条目混选：拒绝（问题45：不能跨清单发起会话）
+	if _, _, err := svc.DispatchTask(testAdmin, model.DispatchTaskReq{
+		TaskIDs:     []string{"task_001"},
+		SourceItems: []model.SourceItem{{ListID: d.ID, RecordID: "rec2"}},
+	}); !errors.Is(err, ErrCrossListItems) {
+		t.Fatalf("混选开发清单与其他清单应报 ErrCrossListItems，实际: %v", err)
+	}
+
+	// 开发清单多选
 	conv, _, err := svc.DispatchTask(testAdmin, model.DispatchTaskReq{
-		TaskID:      "task_001",
-		TaskIDs:     []string{"task_001", "task_002"},
-		SourceItems: []model.SourceItem{{ListID: d.ID, RecordID: "rec2"}, {ListID: d.ID, RecordID: "rec2"}},
+		TaskID:  "task_001",
+		TaskIDs: []string{"task_001", "task_002"},
 	})
 	if err != nil {
 		t.Fatal(err)
 	}
-	if !slices.Equal(conv.TaskIDs, []string{"task_001", "task_002"}) || conv.TaskID != "task_001" {
+	if !slices.Equal(conv.TaskIDs, []string{"task_001", "task_002"}) || conv.TaskID != "task_001" || len(conv.SourceItems) != 0 {
 		t.Fatalf("开发项多绑定不对: %+v", conv.TaskIDs)
 	}
-	if len(conv.SourceItems) != 1 || conv.SourceItems[0].Title != "需求二" {
-		t.Fatalf("来源条目不对: %+v", conv.SourceItems)
-	}
-	if !strings.HasSuffix(conv.Title, "等3项") || len([]rune(conv.Title)) > 80 {
+	if !strings.HasSuffix(conv.Title, "等2项") || len([]rune(conv.Title)) > 80 {
 		t.Fatalf("默认标题不对: %q", conv.Title)
 	}
 	for _, tid := range []string{"task_001", "task_002"} {
@@ -59,8 +65,34 @@ func TestDispatchTask_MultiTasksAndSourceItems(t *testing.T) {
 			t.Fatalf("%s 应能看到该会话", tid)
 		}
 	}
-	if got := store.GetConversationByID(conv.ID); got == nil || !got.HasSource(d.ID, "rec2") {
+
+	// 同一可配置清单多选（含重复）
+	convS, _, err := svc.DispatchTask(testAdmin, model.DispatchTaskReq{
+		SourceItems: []model.SourceItem{{ListID: d.ID, RecordID: "rec1"}, {ListID: d.ID, RecordID: "rec2"}, {ListID: d.ID, RecordID: "rec2"}},
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(convS.SourceItems) != 2 || convS.SourceItems[1].Title != "需求二" || convS.HasBinding() {
+		t.Fatalf("来源条目不对: %+v", convS.SourceItems)
+	}
+	if !strings.HasSuffix(convS.Title, "等2项") {
+		t.Fatalf("默认标题不对: %q", convS.Title)
+	}
+	if got := store.GetConversationByID(convS.ID); got == nil || !got.HasSource(d.ID, "rec2") {
 		t.Fatalf("落盘后应保留来源: %+v", got)
+	}
+
+	// 两个不同的可配置清单混选：拒绝
+	d2, err := svc.CreateList(testAdmin, ListDefInput{Name: "问题", URL: "https://x.feishu.cn/base/UDgwb8rnYaFc75sTsGTcRBKfnPb?table=tblQgr1L0PEBDs5p"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	svc.WaitListSync(d2.ID, 5*time.Second)
+	if _, _, err := svc.DispatchTask(testAdmin, model.DispatchTaskReq{
+		SourceItems: []model.SourceItem{{ListID: d.ID, RecordID: "rec1"}, {ListID: d2.ID, RecordID: "rec1"}},
+	}); !errors.Is(err, ErrCrossListItems) {
+		t.Fatalf("两个清单混选应报 ErrCrossListItems，实际: %v", err)
 	}
 
 	// 仅可配置清单条目（旧单来源字段）：不绑定开发项

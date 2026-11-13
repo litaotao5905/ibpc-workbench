@@ -484,7 +484,7 @@ func (s *WorkbenchService) AllListItems() []ListItem {
 		for i, r := range cache.Records {
 			t := strings.TrimSpace(r.Fields[tf])
 			if t == "" {
-				t = def.Name
+				t = fmt.Sprintf("%s #%d", def.Name, i+1)
 			}
 			out = append(out, ListItem{ListID: def.ID, ListName: def.Name, RecordID: r.RecordID, Title: t, Seq: i + 1})
 		}

@@ -2588,7 +2588,7 @@ function bindDevSelection() {
     const tasks = [...state.devSel].map(id => (state.tasks || []).find(t => t.id === id)).filter(Boolean)
       .sort((a, b) => order.get(a.id) - order.get(b.id));
     if (!tasks.length) { showToast('请先选择会话', 'info'); return; }
-    openDispatchModal({ items: tasks.map(devItemOf) });
+    openDispatchModal({ listId: DEV_LIST_ID, items: tasks.map(devItemOf) });
   });
   document.getElementById('devSelClear')?.addEventListener('click', clearDevSel);
 }
@@ -5497,12 +5497,13 @@ function listNameOf(id) {
   return l ? l.name : '已删除的清单';
 }
 function devItemOf(task) { return { list_id: DEV_LIST_ID, record_id: task.id, title: task.title || taskNo(task) }; }
+// 弹窗内已选标签：弹窗限定同一清单，标签不再带清单名前缀
 function dispItemLabel(it) {
   if (it.list_id === DEV_LIST_ID) {
     const t = (state.tasks || []).find(x => x.id === it.record_id);
-    return `开发清单 · ${t ? `[${taskNo(t)}] ${t.title || ''}`.trim() : (it.title || it.record_id)}`;
+    return t ? `[${taskNo(t)}] ${t.title || ''}`.trim() : (it.title || it.record_id);
   }
-  return `${listNameOf(it.list_id)} · ${it.title || '（无标题）'}`;
+  return it.title || '（无标题）';
 }
 // 会话关联的可配置清单条目（兼容旧的单来源字段）
 function convSourceItems(c) {
@@ -5532,16 +5533,37 @@ function multiItemTitle(first, n) {
   return truncRunes(String(first || '').trim(), 20 - Array.from(suffix).length) + suffix;
 }
 
-// 打开“新建会话”弹窗。opts.items 预选条目（可跨清单）；不传时默认带入当前聚焦的开发项
+// 新建会话可选的清单：开发清单 + 各可配置清单（问题45：一个会话只能关联同一清单的条目）
+function dispListOptions() {
+  const out = [{ id: DEV_LIST_ID, name: '开发清单' }];
+  (state.lists || []).forEach(l => { if (l.kind !== 'development') out.push({ id: l.id, name: l.name }); });
+  return out;
+}
+
+function renderDispListSelect() {
+  const sel = document.getElementById('dispListSelect');
+  if (!sel) return;
+  const opts = dispListOptions();
+  if (!opts.some(o => o.id === state.dispListId)) opts.push({ id: state.dispListId, name: listNameOf(state.dispListId) });
+  sel.innerHTML = opts.map(o => `<option value="${escapeHTML(o.id)}">${escapeHTML(o.name)}</option>`).join('');
+  sel.value = state.dispListId;
+}
+
+// 打开“新建会话”弹窗。opts.items 预选条目（须同一清单）；opts.listId 指定清单；
+// 都不传时：在可配置清单页默认该清单，否则默认开发清单并带入当前聚焦的开发项
 function openDispatchModal(opts = {}) {
   populateConvTaskDropdown();
   let items = Array.isArray(opts.items) ? opts.items : null;
   if (!items && opts.source) items = [{ list_id: opts.source.list_id, record_id: opts.source.record_id, title: opts.title || '', prompt: opts.prompt }];
+  const view = String(state.currentView || '');
+  let listId = opts.listId || items?.[0]?.list_id || (view.startsWith('list:') ? view.slice(5) : DEV_LIST_ID);
   if (!items) {
-    const t = state.selectedTaskId ? (state.tasks || []).find(x => x.id === state.selectedTaskId) : null;
+    const t = listId === DEV_LIST_ID && state.selectedTaskId ? (state.tasks || []).find(x => x.id === state.selectedTaskId) : null;
     items = t ? [devItemOf(t)] : [];
   }
-  state.dispItems = items.filter(Boolean).map(it => ({ ...it }));
+  state.dispListId = listId;
+  state.dispItems = items.filter(it => it && it.list_id === listId).map(it => ({ ...it }));
+  renderDispListSelect();
   state.dispTitleTouched = false;
   state.dispPromptTouched = false;
   const search = document.getElementById('dispPickSearch');
@@ -5600,11 +5622,14 @@ function applyDispatchDefaults() {
   updateDispTitleCounter();
 }
 
-// 候选：开发清单全部开发项 + 各可配置清单本地缓存条目
+// 候选：只取弹窗所选清单的条目（开发清单=全部开发项；其他=该清单本地缓存条目）
 function dispCandidates() {
-  const out = (state.tasks || []).map(t => ({ list_id: DEV_LIST_ID, record_id: t.id, title: t.title || '', _code: taskNo(t), _seq: String(t.seq_no || '') }));
-  (state.listItems || []).forEach(it => out.push({ list_id: it.list_id, record_id: it.record_id, title: it.title, _code: '', _seq: String(it.seq || '') }));
-  return out;
+  const listId = state.dispListId || DEV_LIST_ID;
+  if (listId === DEV_LIST_ID) {
+    return (state.tasks || []).map(t => ({ list_id: DEV_LIST_ID, record_id: t.id, title: t.title || '', _code: taskNo(t), _seq: String(t.seq_no || '') }));
+  }
+  return (state.listItems || []).filter(it => it.list_id === listId)
+    .map(it => ({ list_id: it.list_id, record_id: it.record_id, title: it.title, _code: it.seq ? '#' + it.seq : '', _seq: String(it.seq || '') }));
 }
 
 function renderDispPicker() {
@@ -5624,17 +5649,16 @@ function renderDispPicker() {
   const cands = dispCandidates().filter(c => !sel.has(dispItemKey(c)) && (!q
     || String(c.title).toLowerCase().includes(q)
     || String(c._code).toLowerCase().includes(q)
-    || c._seq === q.replace(/^#/, '')
-    || listNameOf(c.list_id).toLowerCase().includes(q)));
+    || c._seq === q.replace(/^#/, '')));
   const shown = cands.slice(0, 60);
   listEl.innerHTML = shown.length
     ? shown.map(c => `
-        <label class="topic-bind-opt" title="${escapeHTML(listNameOf(c.list_id) + ' · ' + c.title)}">
+        <label class="topic-bind-opt" title="${escapeHTML(c.title)}">
           <input type="checkbox" data-disp-pick="${escapeHTML(dispItemKey(c))}">
-          <span class="topic-bind-opt-code">${escapeHTML(listNameOf(c.list_id))}${c._code ? ' · ' + escapeHTML(c._code) : ''}</span>
+          <span class="topic-bind-opt-code">${escapeHTML(c._code)}</span>
           <span class="topic-bind-opt-title">${escapeHTML(c.title || '（无标题）')}</span>
         </label>`).join('') + (cands.length > shown.length ? `<div class="topic-bind-empty">还有 ${cands.length - shown.length} 项，请输入关键词缩小范围</div>` : '')
-    : `<div class="topic-bind-empty">${q ? '没有匹配的条目' : '没有可选条目'}</div>`;
+    : `<div class="topic-bind-empty">${q ? '没有匹配的条目' : `「${escapeHTML(listNameOf(state.dispListId || DEV_LIST_ID))}」没有可选条目`}</div>`;
 }
 
 function setDispItems(items) {
@@ -5648,6 +5672,11 @@ function bindDispPicker() {
   const listEl = document.getElementById('dispPickList');
   const tagsEl = document.getElementById('dispPickTags');
   if (!search || !listEl) return;
+  document.getElementById('dispListSelect')?.addEventListener('change', e => {
+    state.dispListId = e.target.value || DEV_LIST_ID;
+    search.value = '';
+    setDispItems([]); // 切换清单清空已选条目，避免跨清单
+  });
   const show = () => { listEl.hidden = false; renderDispPicker(); };
   search.addEventListener('focus', show);
   search.addEventListener('input', show);
@@ -5660,6 +5689,7 @@ function bindDispPicker() {
     const key = lab.querySelector('[data-disp-pick]')?.dataset.dispPick;
     const c = dispCandidates().find(x => dispItemKey(x) === key);
     if (!c) return;
+    if (c.list_id !== (state.dispListId || DEV_LIST_ID)) return;
     setDispItems([...(state.dispItems || []), { list_id: c.list_id, record_id: c.record_id, title: c.title }]);
     search.focus();
   });
@@ -7330,14 +7360,14 @@ function glDispatchSelected() {
   const tf = glTitleField(def, gl.data.fields || []);
   const items = (gl.data.records || []).filter(r => gl.sel.has(r.record_id))
     .map(r => {
-      const title = (tf && r.fields?.[tf]) || def.name;
+      const title = (tf && String(r.fields?.[tf] || '').trim()) || glRecordNo(def, r.record_id);
       const prompt = renderPromptFromTemplate(def.prompt_template, r, gl.data.fields || [], def.name);
       return { list_id: def.id, record_id: r.record_id, title, prompt };
     });
   if (items.length === 1) { glDispatch(items[0].record_id); return; }
   if (items.length) {
     const combinedPrompt = `【${def.name} - 批量发起（${items.length}项）】\n\n` + items.map((it, idx) => `--- [条目 ${idx + 1}] ${it.title} ---\n${it.prompt}`).join('\n\n');
-    openDispatchModal({ items, prompt: combinedPrompt });
+    openDispatchModal({ listId: def.id, items, prompt: combinedPrompt });
   }
 }
 
@@ -7384,11 +7414,18 @@ function glDispatch(recordId) {
   const rec = (gl.data?.records || []).find(r => r.record_id === recordId);
   if (!def || !rec) return;
   const tf = glTitleField(def, gl.data.fields || []);
-  const title = (tf && rec.fields?.[tf]) || def.name;
+  const title = (tf && String(rec.fields?.[tf] || '').trim()) || glRecordNo(def, rec.record_id);
   const prompt = renderPromptFromTemplate(def.prompt_template, rec, gl.data.fields || [], def.name);
   openDispatchModal({
+    listId: def.id,
     items: [{ list_id: def.id, record_id: rec.record_id, title, prompt }],
   });
+}
+
+// 标题字段为空时的兜底标题：「清单名 #序号」（序号与后端 AllListItems 一致，按缓存记录顺序）
+function glRecordNo(def, recordId) {
+  const idx = (gl.data?.records || []).findIndex(r => r.record_id === recordId);
+  return `${def.name} #${idx + 1}`;
 }
 
 function bindGenericLists() {

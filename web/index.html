@@ -36,14 +36,14 @@
 
       <nav class="sidebar-menu">
         <div class="nav-group-title">工作台</div>
-        <button class="nav-item" data-view="conversations" data-tooltip="开发会话" aria-label="开发会话">
+        <button class="nav-item" data-view="conversations" data-tooltip="我的会话" aria-label="我的会话">
           <span class="nav-icon" aria-hidden="true">
             <svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round">
               <path d="M21 15a2 2 0 0 1-2 2H7l-4 4V5a2 2 0 0 1 2-2h14a2 2 0 0 1 2 2z"></path>
               <path d="M8 9h8M8 13h5"></path>
             </svg>
           </span>
-          <span class="nav-label">开发会话</span>
+          <span class="nav-label">我的会话</span>
         </button>
         <div id="navLists" class="nav-lists"></div>
         <button class="nav-item project-admin-only" data-view="project-settings" data-tooltip="项目配置" aria-label="项目配置">
@@ -257,7 +257,7 @@
         </div>
       </section>
 
-      <!-- 视图 2: 开发会话（话题列表 | 对话 | 开发项详情） -->
+      <!-- 视图 2: 我的会话（话题列表 | 对话 | 开发项详情） -->
       <section id="viewConversations" class="view-page">
         <div class="conversations-layout">
           <!-- 话题列表 -->
@@ -931,7 +931,11 @@
         </div>
         <div class="modal-body">
           <div class="form-group">
-            <label for="dispPickSearch" id="dispTaskLabel">关联条目 <span class="label-sub">（可多选、可跨清单）</span></label>
+            <label for="dispListSelect">清单 <span class="label-sub">（一个会话只能关联同一清单的条目，切换清单会清空已选条目）</span></label>
+            <select id="dispListSelect" class="form-select disp-list-select" aria-label="选择清单"></select>
+          </div>
+          <div class="form-group">
+            <label for="dispPickSearch" id="dispTaskLabel">关联条目 <span class="label-sub">（可多选，限所选清单）</span></label>
             <select id="dispTaskSelect" class="form-select" hidden>
               <option value="">不关联（通用协同 / 自由问答）</option>
             </select>
