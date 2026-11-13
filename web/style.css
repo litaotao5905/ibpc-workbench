@@ -2227,7 +2227,15 @@ body.img-viewer-open { overflow: hidden; }
 .gl-table th.th-sortable { cursor: pointer; user-select: none; white-space: nowrap; }
 .gl-table th.th-sortable:hover, .gl-table th.th-sortable.is-sorted { color: var(--primary, #2563eb); }
 .gl-table .gl-seq { width: 44px; color: var(--text-3, #8a8f99); text-align: right; font-variant-numeric: tabular-nums; }
-.gl-table .gl-cell { max-width: 320px; white-space: pre-wrap; word-break: break-word; }
+/* 列宽按字段类型自适应：每列的 min/max 宽度由 glRender 按 f.type 写在 th/td 的 style 上；
+   auto 布局让内容决定实际宽度，超宽单元格省略号，整表超过容器时横向滚动（外层 .table-scroll-wrapper 已 overflow:auto） */
+.gl-table { table-layout: auto; width: max-content; min-width: 100%; }
+.gl-table .gl-cell { white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+.gl-table th.th-action, .gl-table td.th-action { text-align: right; white-space: nowrap; }
+.gl-table .th-sel, .gl-table .td-sel { padding: 0 !important; text-align: center; }
+.gl-table .th-sel input, .gl-table .td-sel input { margin: 0; vertical-align: middle; cursor: pointer; }
+/* .gl-colpick 自身 display:flex 会盖掉 hidden 属性的 display:none，点空白处收不回去 */
+.gl-colpick[hidden] { display: none; }
 .gl-empty { padding: 24px; text-align: center; color: var(--text-3, #8a8f99); }
 .gl-colpick-wrap { position: relative; }
 .gl-colpick { position: absolute; z-index: 30; top: 32px; left: 0; min-width: 200px; max-height: 360px; overflow: auto; padding: 8px; background: #fff; border: 1px solid #e5e7eb; border-radius: 8px; box-shadow: 0 8px 24px rgba(16,24,40,.12); display: flex; flex-direction: column; gap: 4px; font-size: 13px; }

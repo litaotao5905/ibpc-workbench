@@ -6399,6 +6399,27 @@ function glVisibleFields(d) {
   return fields.filter(f => set.has(f.name));
 }
 
+// 列宽按飞书字段类型给建议的最小/最大宽度：内容短的不浪费横向空间，长文本最多到上限后省略号
+// （鼠标悬停有 title 全文），否则字段一多每列都被平均挤压、日期都折行。
+function glFieldColStyle(f) {
+  const t = Number(f && f.type);
+  let min = 140, max = 320;
+  switch (t) {
+    case 2: min = 80; max = 160; break;      // 数字
+    case 3: min = 110; max = 240; break;     // 单选
+    case 4: min = 140; max = 300; break;     // 多选
+    case 5: min = 130; max = 190; break;     // 日期
+    case 7: min = 80; max = 110; break;      // 复选框
+    case 11: min = 140; max = 280; break;    // 人员
+    case 13: min = 130; max = 180; break;    // 电话
+    case 15: min = 160; max = 360; break;    // 超链接
+    case 17: min = 110; max = 160; break;    // 附件
+    case 18: min = 160; max = 320; break;    // 关联
+    default: min = 180; max = 420; break;    // 文本 / 公式 / 其他
+  }
+  return `min-width:${min}px;max-width:${max}px`;
+}
+
 function glTitleField(def, fields) {
   if (def?.title_field && fields.some(f => f.name === def.title_field)) return def.title_field;
   const t = fields.find(f => f.type === 1) || fields.find(f => f.primary) || fields[0];
@@ -6455,7 +6476,7 @@ function glRender() {
   head.innerHTML = `<tr>${dispatch ? `<th class="th-sel"><input type="checkbox" id="glSelAll" title="全选当前筛选结果"${allOn ? ' checked' : ''}></th>` : ''}<th class="gl-seq">#</th>${fields.map(f => {
     const on = sort && sort.name === f.name;
     const arrow = on ? (sort.dir === 'asc' ? ' ▲' : ' ▼') : '';
-    return `<th class="th-sortable${on ? ' is-sorted' : ''}" data-gl-sort="${escapeHTML(f.name)}" title="点击排序">${escapeHTML(f.name)}${arrow}</th>`;
+    return `<th class="th-sortable${on ? ' is-sorted' : ''}" data-gl-sort="${escapeHTML(f.name)}" title="点击排序" style="${glFieldColStyle(f)}">${escapeHTML(f.name)}${arrow}</th>`;
   }).join('')}<th class="th-action">操作</th></tr>`;
   glSyncSelBar();
   const colspan = fields.length + 2 + (dispatch ? 1 : 0);
@@ -6465,7 +6486,7 @@ function glRender() {
   }
   body.innerHTML = rows.map(({ r }, n) => `<tr data-rec="${escapeHTML(r.record_id)}">${dispatch ? `<td class="td-sel"><input type="checkbox" data-gl-sel="${escapeHTML(r.record_id)}"${gl.sel.has(r.record_id) ? ' checked' : ''}></td>` : ''}<td class="gl-seq">${n + 1}</td>${fields.map(f => {
     const v = r.fields?.[f.name] ?? '';
-    return `<td class="gl-cell" title="${escapeHTML(v)}">${escapeHTML(v)}</td>`;
+    return `<td class="gl-cell" title="${escapeHTML(v)}" style="${glFieldColStyle(f)}">${escapeHTML(v)}</td>`;
   }).join('')}<td class="th-action">${(convMap.get(r.record_id) || []).length ? `<span class="gl-conv-badge" data-gl-convs="${escapeHTML(r.record_id)}" title="关联会话，点击查看">${ICONS.chat}${convMap.get(r.record_id).length}</span>` : ''}${dispatch ? `<button type="button" class="btn btn-secondary btn-sm" data-gl-dispatch="${escapeHTML(r.record_id)}">发起会话</button>` : ''}</td></tr>`).join('');
 }
 
