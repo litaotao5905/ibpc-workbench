@@ -110,6 +110,10 @@ func (b *BitableService) FetchGenericTable(appToken, tableID, viewID string) ([]
 
 // CreateGenericRecord writes one record to the selected table and returns its current values.
 func (b *BitableService) CreateGenericRecord(appToken, tableID, clientToken string, fields []model.ListField, values map[string]any) (model.ListRecord, error) {
+	tableID, err := b.resolveTableID(appToken, tableID)
+	if err != nil {
+		return model.ListRecord{}, err
+	}
 	path := fmt.Sprintf("/open-apis/bitable/v1/apps/%s/tables/%s/records?client_token=%s",
 		url.PathEscape(appToken), url.PathEscape(tableID), url.QueryEscape(clientToken))
 	raw, err := b.client.DoRequest("POST", path, map[string]any{"fields": values})

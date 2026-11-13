@@ -4,6 +4,7 @@ import (
 	"errors"
 	"log"
 	"maps"
+	"slices"
 	"strings"
 	"time"
 
@@ -21,6 +22,7 @@ func cloneDevProfile(p *model.DeveloperProfile) *model.DeveloperProfile {
 	}
 	cp := *p
 	cp.CustomEnv = maps.Clone(p.CustomEnv)
+	cp.Repos = slices.Clone(p.Repos)
 	return &cp
 }
 
@@ -63,6 +65,34 @@ func (s *Store) SaveDevProfile(openID string, p *model.DeveloperProfile) error {
 			s.data.DevProfiles[openID] = prev
 		} else {
 			delete(s.data.DevProfiles, openID)
+		}
+		return err
+	}
+	return nil
+}
+
+func (s *Store) GetProjectDevProfile(openID string) *model.DeveloperProfile {
+	s.mu.RLock()
+	defer s.mu.RUnlock()
+	return cloneDevProfile(s.data.ProjectDevProfiles[openID])
+}
+
+func (s *Store) SaveProjectDevProfile(openID string, p *model.DeveloperProfile) error {
+	if strings.TrimSpace(openID) == "" {
+		return errNoOpenID
+	}
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	if s.data.ProjectDevProfiles == nil {
+		s.data.ProjectDevProfiles = make(map[string]*model.DeveloperProfile)
+	}
+	previous := s.data.ProjectDevProfiles[openID]
+	s.data.ProjectDevProfiles[openID] = cloneDevProfile(p)
+	if err := s.save(); err != nil {
+		if previous == nil {
+			delete(s.data.ProjectDevProfiles, openID)
+		} else {
+			s.data.ProjectDevProfiles[openID] = previous
 		}
 		return err
 	}
@@ -138,11 +168,17 @@ func (s *Store) MarkDevDocRevoked(openID string) error {
 	}
 	s.mu.Lock()
 	defer s.mu.Unlock()
+	previous := s.data.DevDocRevokedAt
+	s.data.DevDocRevokedAt = maps.Clone(previous)
 	if s.data.DevDocRevokedAt == nil {
-		s.data.DevDocRevokedAt = map[string]time.Time{}
+		s.data.DevDocRevokedAt = make(map[string]time.Time)
 	}
 	s.data.DevDocRevokedAt[openID] = time.Now()
-	return s.save()
+	if err := s.save(); err != nil {
+		s.data.DevDocRevokedAt = previous
+		return err
+	}
+	return nil
 }
 
 // LatestDevDocFromConversations 某个用户最近一次附带连接信息发起会话时用的私密文档（早期版本没有复用记录时的兜底）。

@@ -9,7 +9,6 @@ import (
 	"time"
 
 	"ibpc-workbench/feishu"
-	"ibpc-workbench/model"
 	"ibpc-workbench/service"
 )
 
@@ -47,7 +46,7 @@ func (h *Handler) handleConversationSummary(w http.ResponseWriter, r *http.Reque
 		}
 		h.json(w, http.StatusOK, map[string]interface{}{"code": 0, "data": map[string]string{"summary": summary}})
 	case "apply":
-		target, err := h.svc.ApplyConversationSummaryWithField(ctx, actor, u.Role == model.RoleAdmin, convID, req.SummaryTarget, req.Summary, req.SummaryField)
+		target, err := h.svc.ApplyConversationSummaryWithField(ctx, actor, h.canManageProject(u), convID, req.SummaryTarget, req.Summary, req.SummaryField)
 		if err != nil {
 			h.summaryError(w, err)
 			return

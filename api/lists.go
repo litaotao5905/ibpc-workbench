@@ -7,6 +7,7 @@ import (
 	"strings"
 	"time"
 
+	"ibpc-workbench/model"
 	"ibpc-workbench/service"
 )
 
@@ -120,6 +121,11 @@ func (h *Handler) handleListByID(w http.ResponseWriter, r *http.Request) {
 		openID := ""
 		if u := userFrom(r); u != nil {
 			openID = u.OpenID
+		}
+		if def := h.svc.GetListDef(id); def != nil && def.Kind == model.ListKindDevelopment {
+			h.svc.ListTasks(false, "", "", "")
+			h.writeListData(w, id)
+			return
 		}
 		started := h.svc.TriggerListSync(id, openID)
 		if r.URL.Query().Get("wait") == "1" {

@@ -34,23 +34,26 @@ type MessageResource struct {
 }
 
 // resourceURL 会话内消息资源的本地代理地址
-func resourceURL(convID, typ, msgID, key, name string) string {
+func (s *WorkbenchService) resourceURL(convID, typ, msgID, key, name string) string {
 	u := "/api/conversations/" + url.PathEscape(convID) + "/messages/" + url.PathEscape(msgID) +
 		"/resources/" + url.PathEscape(key) + "?type=" + url.QueryEscape(typ)
 	if name != "" {
 		u += "&name=" + url.QueryEscape(name)
 	}
+	if s.projectID != "" {
+		u += "&project_id=" + url.QueryEscape(s.projectID)
+	}
 	return u
 }
 
 // withResourceURLs 把消息内容中的资源占位引用（feishu-res://…）改写为本会话的资源代理地址（就地修改传入的副本）
-func withResourceURLs(convID string, msgs []*model.Message) []*model.Message {
+func (s *WorkbenchService) withResourceURLs(convID string, msgs []*model.Message) []*model.Message {
 	for _, m := range msgs {
 		if m == nil || !strings.Contains(m.Content, "feishu-res://") {
 			continue
 		}
 		m.Content = feishu.RewriteResourceRefs(m.Content, func(typ, msgID, key, name string) string {
-			return resourceURL(convID, typ, msgID, key, name)
+			return s.resourceURL(convID, typ, msgID, key, name)
 		})
 	}
 	return msgs
@@ -180,7 +183,7 @@ func (s *WorkbenchService) ConversationFiles(convID string) ([]feishu.ConvFile, 
 			if f.Kind == feishu.ConvFileFile {
 				name = f.Name
 			}
-			f.URL = resourceURL(convID, f.ResType, f.ResMsgID, f.ResKey, name)
+			f.URL = s.resourceURL(convID, f.ResType, f.ResMsgID, f.ResKey, name)
 		}
 	}
 	if files == nil {

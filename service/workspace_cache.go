@@ -152,7 +152,7 @@ func (s *WorkbenchService) StartWorkspaceSyncLoop(ctx context.Context) {
 func (s *WorkbenchService) warmWorkspace(ctx context.Context) {
 	dirs := make(map[storage.WorkspaceDirectory]bool)
 	users := make(map[string]bool)
-	for _, auth := range s.store.ListUserAuths() {
+	for _, auth := range s.accountStore.ListUserAuths() {
 		openID := auth.OpenID
 		if openID == "" {
 			openID = model.SeedAdminOpenID
@@ -180,6 +180,13 @@ func (s *WorkbenchService) warmWorkspace(ctx context.Context) {
 	convs := s.store.GetRawConversations()
 	for openID := range users {
 		for _, project := range projects {
+			if s.projectID != "" && project.ID != s.projectID {
+				continue
+			}
+			user := s.accountStore.UserByOpenID(openID)
+			if !CanAccessProject(project, user) {
+				continue
+			}
 			for _, link := range project.GlobalLinks {
 				if key, ok := workspaceLinkDirectory(openID, link); ok {
 					dirs[key] = true

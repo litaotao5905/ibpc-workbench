@@ -3,8 +3,12 @@ package storage
 import (
 	"encoding/json"
 	"fmt"
+	"log"
+	"maps"
 	"os"
 	"path/filepath"
+	"slices"
+	"sort"
 	"sync"
 	"time"
 
@@ -51,17 +55,36 @@ func (ps *ProjectStore) load() {
 			CreatedAt:   time.Now(),
 			UpdatedAt:   time.Now(),
 		}
-		ps.saveLocked()
+		if err := ps.saveLocked(); err != nil {
+			log.Printf("保存默认项目失败：%v", err)
+		}
 	}
 }
 
-func (ps *ProjectStore) saveLocked() {
+func (ps *ProjectStore) saveLocked() error {
 	list := make([]*model.Project, 0, len(ps.projects))
 	for _, p := range ps.projects {
 		list = append(list, p)
 	}
-	data, _ := json.MarshalIndent(list, "", "  ")
-	_ = os.WriteFile(ps.filePath, data, 0644)
+	sort.Slice(list, func(i, j int) bool { return list[i].ID < list[j].ID })
+	data, err := json.Marshal(list)
+	if err != nil {
+		return err
+	}
+	return writeFileAtomic(ps.filePath, data, 0o600)
+}
+
+func cloneProject(p *model.Project) *model.Project {
+	cp := *p
+	cp.GlobalLinks = slices.Clone(p.GlobalLinks)
+	cp.MemberIDs = slices.Clone(p.MemberIDs)
+	cp.AdminIDs = slices.Clone(p.AdminIDs)
+	if p.BitableSettings != nil {
+		settings := *p.BitableSettings
+		settings.Fields = maps.Clone(settings.Fields)
+		cp.BitableSettings = &settings
+	}
+	return &cp
 }
 
 func (ps *ProjectStore) ListProjects() []*model.Project {
@@ -69,9 +92,14 @@ func (ps *ProjectStore) ListProjects() []*model.Project {
 	defer ps.mu.RUnlock()
 	list := make([]*model.Project, 0, len(ps.projects))
 	for _, p := range ps.projects {
-		cp := *p
-		list = append(list, &cp)
+		list = append(list, cloneProject(p))
 	}
+	sort.Slice(list, func(i, j int) bool {
+		if list[i].ID == "default" || list[j].ID == "default" {
+			return list[i].ID == "default"
+		}
+		return list[i].Name < list[j].Name || (list[i].Name == list[j].Name && list[i].ID < list[j].ID)
+	})
 	return list
 }
 
@@ -79,8 +107,7 @@ func (ps *ProjectStore) GetProject(id string) *model.Project {
 	ps.mu.RLock()
 	defer ps.mu.RUnlock()
 	if p, ok := ps.projects[id]; ok {
-		cp := *p
-		return &cp
+		return cloneProject(p)
 	}
 	return nil
 }
@@ -88,13 +115,35 @@ func (ps *ProjectStore) GetProject(id string) *model.Project {
 func (ps *ProjectStore) SaveProject(p *model.Project) error {
 	ps.mu.Lock()
 	defer ps.mu.Unlock()
+	now := time.Now()
 	if p.ID == "" {
-		p.ID = fmt.Sprintf("proj_%d", time.Now().Unix())
-		p.CreatedAt = time.Now()
+		p.ID = fmt.Sprintf("proj_%d", now.UnixNano())
+		for ps.projects[p.ID] != nil {
+			now = now.Add(time.Nanosecond)
+			p.ID = fmt.Sprintf("proj_%d", now.UnixNano())
+		}
+		p.CreatedAt = now
 	}
-	p.UpdatedAt = time.Now()
-	ps.projects[p.ID] = p
-	ps.saveLocked()
+	prior := ps.projects[p.ID]
+	if prior != nil {
+		p.CreatedAt = prior.CreatedAt
+		p.GlobalLinks = slices.Clone(prior.GlobalLinks)
+	}
+	p.UpdatedAt = now
+	return ps.commitLocked(p.ID, cloneProject(p))
+}
+
+func (ps *ProjectStore) commitLocked(id string, next *model.Project) error {
+	prior := ps.projects[id]
+	ps.projects[id] = next
+	if err := ps.saveLocked(); err != nil {
+		if prior != nil {
+			ps.projects[id] = prior
+		} else {
+			delete(ps.projects, id)
+		}
+		return err
+	}
 	return nil
 }
 
@@ -110,10 +159,10 @@ func (ps *ProjectStore) AddGlobalLink(projectID string, link model.WorkspaceLink
 			return nil // 已存在
 		}
 	}
-	p.GlobalLinks = append(p.GlobalLinks, link)
-	p.UpdatedAt = time.Now()
-	ps.saveLocked()
-	return nil
+	next := cloneProject(p)
+	next.GlobalLinks = append(next.GlobalLinks, link)
+	next.UpdatedAt = time.Now()
+	return ps.commitLocked(projectID, next)
 }
 
 func (ps *ProjectStore) RemoveGlobalLink(projectID, linkID string) error {
@@ -125,10 +174,10 @@ func (ps *ProjectStore) RemoveGlobalLink(projectID, linkID string) error {
 	}
 	for i, l := range p.GlobalLinks {
 		if l.ID == linkID {
-			p.GlobalLinks = append(p.GlobalLinks[:i], p.GlobalLinks[i+1:]...)
-			p.UpdatedAt = time.Now()
-			ps.saveLocked()
-			return nil
+			next := cloneProject(p)
+			next.GlobalLinks = slices.Delete(next.GlobalLinks, i, i+1)
+			next.UpdatedAt = time.Now()
+			return ps.commitLocked(projectID, next)
 		}
 	}
 	return nil

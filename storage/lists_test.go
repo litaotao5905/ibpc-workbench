@@ -1,6 +1,7 @@
 package storage
 
 import (
+	"path/filepath"
 	"testing"
 	"time"
 
@@ -78,5 +79,44 @@ func TestListDefs_CRUDOrderAndCache(t *testing.T) {
 	}
 	if err := s.DeleteListDef(b.ID); err != ErrListNotFound {
 		t.Fatal("重复删除应报不存在")
+	}
+}
+
+func TestListWritesRollBackOnDiskError(t *testing.T) {
+	s, err := NewStore(t.TempDir())
+	if err != nil {
+		t.Fatal(err)
+	}
+	a, err := s.CreateListDef(model.ListDef{Name: "A"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	b, err := s.CreateListDef(model.ListDef{Name: "B"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	now := time.Now()
+	fields := []model.ListField{{Name: "标题", Type: 1}}
+	rows := []model.ListRecord{{RecordID: "rec_a", Fields: map[string]string{"标题": "original"}}}
+	if err := s.SaveListData(a.ID, fields, rows, now); err != nil {
+		t.Fatal(err)
+	}
+	s.filePath = filepath.Join(t.TempDir(), "missing", "store.json")
+	for _, write := range []func() error{
+		func() error { return s.ReorderListDefs([]string{b.ID, a.ID}) },
+		func() error { return s.SaveListData(a.ID, nil, nil, now) },
+		func() error { return s.UpdateCachedListRecord(a.ID, "rec_a", map[string]string{"标题": "changed"}) },
+		func() error { return s.UpsertListRecord(a.ID, model.ListRecord{RecordID: "rec_b"}) },
+		func() error { return s.SaveListError(a.ID, "simulated", now) },
+		func() error { return s.DeleteListDef(a.ID) },
+	} {
+		if err := write(); err == nil {
+			t.Fatal("expected write failure")
+		}
+	}
+	defs, cache := s.ListListDefs(), s.GetListCache(a.ID)
+	if len(defs) != 2 || defs[0].ID != a.ID || len(cache.Fields) != 1 || len(cache.Records) != 1 ||
+		cache.Records[0].Fields["标题"] != "original" || cache.LastError != "" {
+		t.Fatalf("failed writes changed cache or order: %+v, %+v", defs, cache)
 	}
 }

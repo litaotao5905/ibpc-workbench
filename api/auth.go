@@ -66,7 +66,7 @@ func (h *Handler) loginRequired(w http.ResponseWriter) {
 
 func (h *Handler) requireAdmin(w http.ResponseWriter, r *http.Request) (*model.WorkbenchUser, bool) {
 	u := userFrom(r)
-	if u == nil || u.Role != model.RoleAdmin {
+	if !h.canManageProject(u) {
 		h.error(w, http.StatusForbidden, "需要管理员权限")
 		return nil, false
 	}

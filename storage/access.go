@@ -4,6 +4,7 @@ import (
 	"crypto/rand"
 	"encoding/hex"
 	"fmt"
+	"maps"
 	"strings"
 	"time"
 
@@ -162,6 +163,7 @@ func (s *Store) DeleteUserAuth(openID string) error {
 	defer s.mu.Unlock()
 	s.ensureMapsLocked()
 	openID = strings.TrimSpace(openID)
+	previousSlot, previous := s.data.UserAuth, s.data.UserAuths[openID]
 	if openID != "" {
 		delete(s.data.UserAuths, openID)
 	}
@@ -170,7 +172,14 @@ func (s *Store) DeleteUserAuth(openID string) error {
 		(s.data.UserAuth.OpenID == "" && openID == model.SeedAdminOpenID)) {
 		s.data.UserAuth = nil
 	}
-	return s.save()
+	if err := s.save(); err != nil {
+		s.data.UserAuth = previousSlot
+		if previous != nil {
+			s.data.UserAuths[openID] = previous
+		}
+		return err
+	}
+	return nil
 }
 
 // ListWorkbenchUsers 返回成员副本，管理员在前。
@@ -238,10 +247,10 @@ func (s *Store) UpsertWorkbenchUser(openID, name, role string) (*model.Workbench
 		return nil, model.ErrSeedProtected
 	}
 	now := time.Now()
-	u := s.data.Users[openID]
+	previous := s.data.Users[openID]
+	u := cloneWorkbenchUser(previous)
 	if u == nil {
 		u = &model.WorkbenchUser{OpenID: openID, CreatedAt: now}
-		s.data.Users[openID] = u
 	}
 	if u.Role == model.RoleAdmin && role != model.RoleAdmin && s.countAdminsLocked() <= 1 {
 		return nil, model.ErrLastAdmin
@@ -257,7 +266,13 @@ func (s *Store) UpsertWorkbenchUser(openID, name, role string) (*model.Workbench
 	if u.CreatedAt.IsZero() {
 		u.CreatedAt = now
 	}
+	s.data.Users[openID] = u
 	if err := s.save(); err != nil {
+		if previous != nil {
+			s.data.Users[openID] = previous
+		} else {
+			delete(s.data.Users, openID)
+		}
 		return nil, err
 	}
 	return cloneWorkbenchUser(u), nil
@@ -279,6 +294,13 @@ func (s *Store) RemoveWorkbenchUser(openID string) error {
 	if u.Role == model.RoleAdmin && s.countAdminsLocked() <= 1 {
 		return model.ErrLastAdmin
 	}
+	previous := s.data
+	s.data.Users = maps.Clone(previous.Users)
+	s.data.Sessions = maps.Clone(previous.Sessions)
+	s.data.UserAuths = maps.Clone(previous.UserAuths)
+	s.data.DevProfiles = maps.Clone(previous.DevProfiles)
+	s.data.DevDocs = maps.Clone(previous.DevDocs)
+	s.data.ProjectDevProfiles = maps.Clone(previous.ProjectDevProfiles)
 	delete(s.data.Users, openID)
 	for id, sess := range s.data.Sessions {
 		if sess != nil && sess.OpenID == openID {
@@ -288,10 +310,15 @@ func (s *Store) RemoveWorkbenchUser(openID string) error {
 	delete(s.data.UserAuths, openID)
 	delete(s.data.DevProfiles, openID)
 	delete(s.data.DevDocs, openID)
+	delete(s.data.ProjectDevProfiles, openID)
 	if s.data.UserAuth != nil && s.data.UserAuth.OpenID == openID {
 		s.data.UserAuth = nil
 	}
-	return s.save()
+	if err := s.save(); err != nil {
+		s.data = previous
+		return err
+	}
+	return nil
 }
 
 // AdmitOAuthUser 飞书登录成功后的准入：必须已在成员表中（种子管理员启动时已写入）。
@@ -303,7 +330,8 @@ func (s *Store) AdmitOAuthUser(auth *model.FeishuUserAuth) (*model.WorkbenchUser
 	defer s.mu.Unlock()
 	s.ensureMapsLocked()
 	changed := s.ensureSeedLocked()
-	u := s.data.Users[auth.OpenID]
+	previous := s.data.Users[auth.OpenID]
+	u := cloneWorkbenchUser(previous)
 	if u == nil || !model.ValidRole(u.Role) {
 		if changed {
 			_ = s.save()
@@ -325,7 +353,9 @@ func (s *Store) AdmitOAuthUser(auth *model.FeishuUserAuth) (*model.WorkbenchUser
 	now := time.Now()
 	u.LastLoginAt = now
 	u.UpdatedAt = now
+	s.data.Users[auth.OpenID] = u
 	if err := s.save(); err != nil {
+		s.data.Users[auth.OpenID] = previous
 		return nil, err
 	}
 	return cloneWorkbenchUser(u), nil
@@ -403,9 +433,14 @@ func (s *Store) DeleteSession(sessionID string) error {
 	if s.data.Sessions == nil {
 		return nil
 	}
-	if _, ok := s.data.Sessions[sessionID]; !ok {
+	previous, ok := s.data.Sessions[sessionID]
+	if !ok {
 		return nil
 	}
 	delete(s.data.Sessions, sessionID)
-	return s.save()
+	if err := s.save(); err != nil {
+		s.data.Sessions[sessionID] = previous
+		return err
+	}
+	return nil
 }

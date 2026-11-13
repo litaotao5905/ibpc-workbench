@@ -1807,6 +1807,8 @@ input[type="checkbox"] { width: 14px; height: 14px; margin: 0; accent-color: var
 
 /* 登录门：管理员专属入口 / 成员说明 / 成员表 */
 body:not(.is-admin) .admin-only { display: none !important; }
+body:not(.is-project-admin) .project-admin-only { display: none !important; }
+#viewSettings [data-settings-scope][hidden], #viewSettings #btnSaveAllSettings[hidden] { display: none !important; }
 body.is-admin .member-only { display: none !important; }
 .btn-logout { width: 100%; max-width: 100%; min-width: 0; margin-top: 8px; box-sizing: border-box; }
 .settings-scope-note { margin: 0 0 12px; color: var(--text-2); font-size: 13px; }

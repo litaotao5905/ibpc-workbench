@@ -122,7 +122,7 @@ func aiTimeout(c *model.AIConfig) int {
 
 // GetAIConfigView 返回脱敏后的配置
 func (s *WorkbenchService) GetAIConfigView() AIConfigView {
-	c := s.store.GetAIConfig()
+	c := s.accountStore.GetAIConfig()
 	v := AIConfigView{Temperature: aiTemp(c), TimeoutSeconds: aiTimeout(c)}
 	if c != nil {
 		v.BaseURL, v.Model, v.UpdatedAt, v.UpdatedBy = c.BaseURL, c.Model, c.UpdatedAt, c.UpdatedBy
@@ -146,7 +146,7 @@ func normalizeBaseURL(raw string) (string, error) {
 // mergeAIInput 把入参合并到已存配置上（不落盘）
 func (s *WorkbenchService) mergeAIInput(in AIConfigInput) (model.AIConfig, error) {
 	var c model.AIConfig
-	if cur := s.store.GetAIConfig(); cur != nil {
+	if cur := s.accountStore.GetAIConfig(); cur != nil {
 		c = *cur
 	}
 	base, err := normalizeBaseURL(in.BaseURL)
@@ -188,7 +188,7 @@ func (s *WorkbenchService) SaveAIConfig(actor Actor, in AIConfigInput) (AIConfig
 	if c.UpdatedBy == "" {
 		c.UpdatedBy = actor.OpenID
 	}
-	if _, err := s.store.SaveAIConfig(c); err != nil {
+	if _, err := s.accountStore.SaveAIConfig(c); err != nil {
 		return AIConfigView{}, err
 	}
 	return s.GetAIConfigView(), nil
@@ -235,7 +235,7 @@ func chatEndpoint(base string) string {
 func (s *WorkbenchService) aiChat(ctx context.Context, messages []ChatMessage, opts AIChatOptions) (string, int, error) {
 	cfg := opts.Config
 	if cfg == nil {
-		cfg = s.store.GetAIConfig()
+		cfg = s.accountStore.GetAIConfig()
 	}
 	if cfg == nil || cfg.BaseURL == "" || cfg.APIKey == "" || cfg.Model == "" {
 		return "", 0, ErrAINotConfigured

@@ -81,6 +81,9 @@ async function apiFetch(url, opts = {}) {
   const { timeout = 15000, headers = {}, ...rest } = opts;
   const method = (rest.method || 'GET').toUpperCase();
   const finalHeaders = { Accept: 'application/json', ...headers };
+  if (state.currentProject?.id && state.currentProject.id !== 'default') {
+    finalHeaders['X-Workbench-Project'] = state.currentProject.id;
+  }
   if (method !== 'GET' && method !== 'HEAD' && !finalHeaders['Content-Type'] && !(typeof FormData !== 'undefined' && rest.body instanceof FormData)) {
     finalHeaders['Content-Type'] = 'application/json';
   }
@@ -849,7 +852,7 @@ const TASK_CACHE_KEY = 'ibpc.devlist.v1';
 // 上次停留的界面（视图、筛选、选中的开发项和会话）。localStorage 按 open_id 分开；
 // sessionStorage 只给同标签页的刷新用，好在拿到登录身份之前先把视图摆对。
 const UI_STATE_KEY = 'ibpc.uistate.v1';
-const UI_VIEWS = new Set(['tasks', 'conversations', 'settings']);
+const UI_VIEWS = new Set(['tasks', 'conversations', 'settings', 'project-settings', 'system-settings']);
 // 可配置清单视图名为 list:<清单 ID>
 function isUIView(v) { return UI_VIEWS.has(v) || (typeof v === 'string' && /^list:[\w-]{1,80}$/.test(v)); }
 const UI_CONV_FILTERS = new Set(['all', 'current', 'general']);
@@ -1042,6 +1045,8 @@ async function init() {
   if (el.messageStream) new MutationObserver(() => { if (el.messageStream.querySelector('a.flink-pending')) scheduleLinkTitles(); }).observe(el.messageStream, { childList: true, subtree: true });
   const authed = await loadSession();
   if (!authed) return;
+  window.addEventListener('message', onFeishuOAuthMessage);
+  await loadProjects();
   const restored = restoreUIPlace();
   setChatInputEnabled(false, '请先在左侧选择或新建会话');
   // 开发清单先画本地缓存，再拉服务端缓存。字段、状态选项、头像不再挡在列表前面（它们以前每次都要等飞书）。
@@ -1059,6 +1064,7 @@ async function init() {
     loadCellSync(),
     loadStatusOptions(),
     loadLists(),
+    loadListItems(),
   ]);
   await tasksPromise;
   void extras.then(() => {
@@ -1075,9 +1081,6 @@ async function init() {
   // 只对当前打开的会话每 5 秒拉一次消息（服务端先回本地缓存，再按最多 50 条增量同步飞书）；会话列表每 30 秒拉一次（后端低频检查其他会话的新消息并返回 has_new）
   state.msgPollTimer = setInterval(pollActiveConversation, MSG_POLL_TICK);
   state.convListPollTimer = setInterval(pollConversationList, CONV_LIST_POLL_INTERVAL);
-
-  window.addEventListener('message', onFeishuOAuthMessage);
-
 }
 
 // 事件绑定
@@ -1095,18 +1098,14 @@ function bindEvents() {
     if (item) switchView(item.dataset.view);
   });
   bindGenericLists();
-  loadProjects();
   bindProjectHandlers();
   bindPager();
   bindImgViewer();
   bindDispPicker();
   bindDevSelection();
-  loadListItems();
 
   // 侧边栏开发机卡片快捷前往个人配置
-  el.sidebarDevCard.addEventListener('click', () => {
-    switchView('settings');
-  });
+  el.sidebarDevCard.addEventListener('click', () => openPersonalCenter('projectProfile'));
 
   // 开发清单：和我相关 / 全部任务切换
   document.querySelectorAll('.scope-btn').forEach(btn => {
@@ -1184,7 +1183,11 @@ function bindEvents() {
   initTaskReorder();
   if (el.dispAttachProfile) el.dispAttachProfile.addEventListener('change', syncDispatchRepoVisibility);
   document.addEventListener('click', (e) => {
-    if (e.target.closest('[data-repo-add]')) { e.preventDefault(); addRepoCard(); return; }
+    if (e.target.closest('[data-repo-add]')) {
+      e.preventDefault();
+      addRepoCard(e.target.closest('.form-section').querySelector('.repo-list'));
+      return;
+    }
     const rm = e.target.closest('[data-repo-remove]');
     if (rm) { e.preventDefault(); removeRepoCard(rm); }
   });
@@ -1222,14 +1225,15 @@ function bindEvents() {
 
   // 侧栏用户区：点击查看授权状态
   if (el.sbUserProfile) {
-    el.sbUserProfile.addEventListener('click', goToAuthPanel);
+    el.sbUserProfile.addEventListener('click', () => openPersonalCenter());
     el.sbUserProfile.addEventListener('keydown', (e) => {
       if (e.key === 'Enter' || e.key === ' ') {
         e.preventDefault();
-        goToAuthPanel();
+        openPersonalCenter();
       }
     });
   }
+  document.getElementById('btnSystemSettings')?.addEventListener('click', () => switchView('system-settings'));
 
   // 配置页面 Tab 切换
   document.querySelectorAll('.settings-tab-btn').forEach(tab => {
@@ -1239,7 +1243,12 @@ function bindEvents() {
       tab.classList.add('active');
       const targetPane = document.getElementById('settingsPane' + tab.dataset.tab.charAt(0).toUpperCase() + tab.dataset.tab.slice(1));
       if (targetPane) targetPane.classList.add('active');
-      if (tab.dataset.tab === 'members') loadMembers();
+      const tabName = tab.dataset.tab;
+      el.btnSaveAllSettings.hidden = !['developer', 'projectProfile', 'system', 'mapping'].includes(tabName);
+      if (tabName === 'developer') void loadPersonalSettings();
+      if (tabName === 'projectProfile') void loadProjectProfile();
+      if (tabName === 'system') void loadSystemSettings();
+      if (tabName === 'members') loadMembers();
       if (tab.dataset.tab === 'lists') glRenderAdmin();
       if (tab.dataset.tab === 'ai') aiCfgLoad();
       if (tab.dataset.tab === 'columns') { state.colDraft = []; renderColumnsEditor(); }
@@ -1278,7 +1287,9 @@ const glEditState = { listId: '', recordId: '', initial: {}, clientToken: '', sa
 
 function switchView(viewName, opts = {}) {
   if (!isUIView(viewName)) return;
-  if (glEditState.listId && viewName !== 'list:' + glEditState.listId) glCloseEdit();
+  if (viewName === 'project-settings' && !document.body.classList.contains('is-project-admin')) viewName = 'tasks';
+  if (viewName === 'system-settings' && state.sessionUser?.role !== 'admin') viewName = 'tasks';
+  if (glEditState.listId && viewName !== listView(glDef(glEditState.listId))) glCloseEdit();
   state.currentView = viewName;
   document.querySelectorAll('.sidebar-menu .nav-item').forEach(item => {
     item.classList.toggle('active', item.dataset.view === viewName);
@@ -1289,7 +1300,8 @@ function switchView(viewName, opts = {}) {
 
   el.viewTasks.classList.toggle('active', viewName === 'tasks');
   el.viewConversations.classList.toggle('active', viewName === 'conversations');
-  el.viewSettings.classList.toggle('active', viewName === 'settings');
+  el.viewSettings.classList.toggle('active', viewName === 'settings' || viewName.endsWith('-settings'));
+  if (el.viewSettings.classList.contains('active')) applySettingsScope(viewName);
 
   if (!opts.chromeOnly) {
     if (viewName === 'tasks') {
@@ -1300,6 +1312,28 @@ function switchView(viewName, opts = {}) {
     }
   }
   persistUIState();
+}
+
+function applySettingsScope(viewName) {
+  const scope = viewName === 'project-settings' ? 'project' : viewName === 'system-settings' ? 'system' : 'personal';
+  const labels = {
+    personal: ['个人中心', '飞书个人授权、默认开发环境和本项目覆盖'],
+    project: ['项目配置', state.currentProject?.name || '当前项目'],
+    system: ['系统配置', '飞书企业应用、全局 AI 和工作台账号'],
+  };
+  const [title, description] = labels[scope];
+  document.getElementById('settingsTitle').textContent = title;
+  document.getElementById('settingsDescription').textContent = description;
+  el.viewSettings.querySelectorAll('[data-settings-scope]').forEach(node => {
+    node.hidden = node.dataset.settingsScope !== scope;
+  });
+  const active = el.viewSettings.querySelector('.settings-tab-btn.active:not([hidden])');
+  (active || el.viewSettings.querySelector('.settings-tab-btn:not([hidden])'))?.click();
+}
+
+function openPersonalCenter(tab = 'developer') {
+  switchView('settings');
+  document.querySelector('.settings-tab-btn[data-tab="' + tab + '"]')?.click();
 }
 
 // 加载后台配置
@@ -1367,7 +1401,7 @@ function hydrateTasksFromCache() {
   } catch (e) {
     return;
   }
-  if (!data || data.openId !== openId || !Array.isArray(data.tasks) || data.tasks.length === 0) return;
+  if (!data || data.openId !== openId || (data.projectId || 'default') !== (state.currentProject?.id || 'default') || !Array.isArray(data.tasks) || data.tasks.length === 0) return;
   state.tasks = data.tasks;
   if (data.at) state.lastSyncTime = new Date(data.at);
   renderTasksTable();
@@ -1379,6 +1413,7 @@ function writeTaskCache() {
   try {
     localStorage.setItem(TASK_CACHE_KEY, JSON.stringify({
       openId,
+      projectId: state.currentProject?.id || 'default',
       at: Date.now(),
       tasks: state.tasks,
     }));
@@ -2500,7 +2535,9 @@ function imagesOf(v) {
     const isImg = IMG_EXTS.test(name) || String(it.type || '').toLowerCase() === 'image';
     const url = String(it.url || it.tmp_url || '');
         if (!isImg || !/^https?:\/\//i.test(url)) return null;
-    const proxied = /^https?:\/\/open\.feishu\.cn\//i.test(url) ? ('/api/media-proxy?url=' + encodeURIComponent(url)) : url;
+    const project = state.currentProject?.id || 'default';
+    const proxied = /^https?:\/\/open\.feishu\.cn\//i.test(url)
+      ? '/api/media-proxy?' + new URLSearchParams({url, project_id: project}) : url;
     return { name, url: proxied, raw_url: url };
   }).filter(Boolean);
 }
@@ -2760,13 +2797,8 @@ function formatFieldValue(v) {
       return items.length > 0 ? items.join(', ') : '-';
     }
     if (Object.hasOwn(v, 'value')) {
-      const values = Array.isArray(v.value) ? v.value : [v.value];
-      for (const item of values) {
-        if (typeof item === 'number' && v.type !== 5 && v.type !== 1001 && v.type !== 1002) return String(item);
-        const formatted = formatFieldValue(item);
-        if (formatted !== '-') return formatted;
-      }
-      return '-';
+      const dateType = [5, 1001, 1002].includes(Number(v.type));
+      return firstFormulaField(v.value, dateType) ?? '-';
     }
     if (v.text) return v.text;
     if (v.name) return v.name;
@@ -2777,6 +2809,33 @@ function formatFieldValue(v) {
   }
   const s = String(v).trim();
   return s === '' ? '-' : s;
+}
+
+const formulaIntegerFormat = new Intl.NumberFormat('en-US', { useGrouping: false, maximumFractionDigits: 20 });
+
+function firstFormulaField(value, dateType) {
+  if (Array.isArray(value)) {
+    for (const item of value) {
+      const display = firstFormulaField(item, dateType);
+      if (display !== null) return display;
+    }
+    return null;
+  }
+  if (value && typeof value === 'object') {
+    if (Object.hasOwn(value, 'value')) {
+      const type = Number(value.type);
+      return firstFormulaField(value.value, type ? [5, 1001, 1002].includes(type) : dateType);
+    }
+    value = value.text ?? value.name;
+  }
+  if (typeof value === 'number' && Number.isFinite(value)) {
+    if (!dateType) return formulaIntegerFormat.format(value);
+    return new Date(value).toLocaleDateString('sv-SE', { timeZone: 'Asia/Shanghai' });
+  }
+  if (typeof value === 'boolean') return value ? '是' : '否';
+  if (typeof value !== 'string' || !value.trim()) return null;
+  if (dateType && Number.isNaN(Date.parse(value))) return null;
+  return value.trim();
 }
 
 // 从开发清单进入某个开发项：左侧话题列表切到「当前项」，只显示绑定到该项的会话。
@@ -5692,13 +5751,13 @@ function repoDisplayName(r) {
   return last || '未命名仓库';
 }
 
-function repoCardHTML(r, idx) {
+function repoCardHTML(r, group) {
   const hasToken = !!r.token;
   return `
     <div class="repo-card" data-repo-id="${escapeHTML(r.id || '')}">
       <div class="repo-card-head">
         <input type="text" class="repo-name" placeholder="仓库名称，如：后端 / 前端" value="${escapeHTML(r.name || '')}" />
-        <label class="repo-default"><input type="radio" name="cfgRepoDefault" ${r.default ? 'checked' : ''} /> 默认</label>
+        <label class="repo-default"><input type="radio" name="${group}" ${r.default ? 'checked' : ''} /> 默认</label>
         <button type="button" class="btn btn-sm btn-text repo-remove" data-repo-remove title="删除该仓库">删除</button>
       </div>
       <div class="form-grid-2">
@@ -5722,27 +5781,26 @@ function repoCardHTML(r, idx) {
     </div>`;
 }
 
-function renderRepoEditor(repos) {
-  if (!el.cfgRepoList) return;
+function renderRepoEditor(repos, box = el.cfgRepoList) {
+  if (!box) return;
   const list = repos && repos.length ? repos : [{ default: true }];
-  el.cfgRepoList.innerHTML = list.map(repoCardHTML).join('');
-  syncRepoRemoveButtons();
+  box.innerHTML = list.map(repo => repoCardHTML(repo, box.id + 'Default')).join('');
+  syncRepoRemoveButtons(box);
 }
 
-function syncRepoRemoveButtons() {
-  if (!el.cfgRepoList) return;
-  const cards = el.cfgRepoList.querySelectorAll('.repo-card');
+function syncRepoRemoveButtons(box) {
+  const cards = box.querySelectorAll('.repo-card');
   cards.forEach(c => { const b = c.querySelector('[data-repo-remove]'); if (b) b.hidden = cards.length <= 1; });
-  if (!el.cfgRepoList.querySelector('input[name="cfgRepoDefault"]:checked') && cards[0]) {
-    cards[0].querySelector('input[name="cfgRepoDefault"]').checked = true;
+  if (!box.querySelector('input[type="radio"]:checked') && cards[0]) {
+    cards[0].querySelector('input[type="radio"]').checked = true;
   }
 }
 
-function addRepoCard() {
-  if (!el.cfgRepoList) return;
-  el.cfgRepoList.insertAdjacentHTML('beforeend', repoCardHTML({}, 0));
-  syncRepoRemoveButtons();
-  const cards = el.cfgRepoList.querySelectorAll('.repo-card');
+function addRepoCard(box) {
+  if (!box) return;
+  box.insertAdjacentHTML('beforeend', repoCardHTML({}, box.id + 'Default'));
+  syncRepoRemoveButtons(box);
+  const cards = box.querySelectorAll('.repo-card');
   cards[cards.length - 1].querySelector('.repo-name').focus();
 }
 
@@ -5751,16 +5809,17 @@ function removeRepoCard(btn) {
   if (!card) return;
   const name = card.querySelector('.repo-name').value.trim() || card.querySelector('.repo-url').value.trim();
   if (name && !confirm(`确定删除仓库「${name}」吗？保存后生效。`)) return;
+  const box = card.parentElement;
   card.remove();
-  syncRepoRemoveButtons();
+  syncRepoRemoveButtons(box);
 }
 
 // 读出页面上的仓库列表；Token 留空表示保持不变（服务端按 id 取回原值）。校验失败返回 null。
-function collectRepoEditor() {
-  if (!el.cfgRepoList) return [];
+function collectRepoEditor(box = el.cfgRepoList) {
+  if (!box) return [];
   const out = [];
   const seen = new Set();
-  for (const card of el.cfgRepoList.querySelectorAll('.repo-card')) {
+  for (const card of box.querySelectorAll('.repo-card')) {
     const v = (sel) => card.querySelector(sel).value.trim();
     const r = {
       id: card.dataset.repoId || '',
@@ -5768,7 +5827,7 @@ function collectRepoEditor() {
       repo_url: v('.repo-url'),
       branch: v('.repo-branch'),
       username: v('.repo-username'),
-      default: card.querySelector('input[name="cfgRepoDefault"]').checked,
+      default: card.querySelector('input[type="radio"]').checked,
     };
     const token = card.querySelector('.repo-token').value.trim();
     if (token) r.token = token;
@@ -5834,30 +5893,12 @@ function populateSettingsForm(cfg) {
     presetGroupName.textContent = cfg.feishu.group_name || '未配置';
   }
 
-  if (cfg.developer) {
-    el.cfgServerHost.value = cfg.developer.server?.host || '';
-    el.cfgServerPort.value = cfg.developer.server?.port || 22;
-    el.cfgServerUsername.value = cfg.developer.server?.username || '';
-    el.cfgServerPassword.value = '';
-    el.cfgServerWorkDir.value = cfg.developer.server?.work_dir || '';
-    renderRepoEditor(getProfileRepos(cfg.developer));
-  }
-
   el.cfgBitableAppToken.value = cfg.bitable?.app_token || '';
   el.cfgBitableTableId.value = cfg.bitable?.table_id || '';
-  // 「我的姓名 / 开发者过滤标识」是按人保存的（个人画像里的 developer_name），不是全局配置；没填过时显示飞书姓名
-  el.cfgCurrentUser.value = cfg.developer?.developer_name || state.sessionUser?.name || '';
-  if (el.cfgParentField) {
-    el.cfgParentField.value = cfg.developer?.parent_field || PARENT_FIELD_DEFAULT;
-    const dl = document.getElementById('cfgParentFieldList');
-    if (dl) dl.innerHTML = (state.bitableFields || []).filter(f => f && f.field_name && (f.ui_type === 'SingleLink' || f.ui_type === 'DuplexLink' || Number(f.type) === 18 || Number(f.type) === 21))
-      .map(f => `<option value="${escapeHTML(f.field_name)}"></option>`).join('');
-  }
-
-  el.cfgAppId.value = cfg.feishu?.app_id || '';
-  el.cfgAppSecret.value = '';
+  settingsInput('cfgBitableEnabled').checked = !!cfg.bitable?.enabled;
+  settingsInput('cfgBitableViewId').value = cfg.bitable?.view_id || '';
   el.cfgGroupChatId.value = cfg.feishu?.group_chat_id || '';
-  el.cfgBotUserId.value = cfg.feishu?.bot_user_id || '';
+  settingsInput('cfgGroupName').value = cfg.feishu?.group_name || '';
 
   const fm = cfg.bitable?.field_mapping || {};
   el.mapCode.value = fm.code || '';
@@ -5884,94 +5925,127 @@ const FIELD_MAPPING_DEFAULTS = {
   module: '功能菜单',
 };
 
-// 保存配置
-async function saveAllSettings() {
-  let targetTableId = el.cfgBitableTableId.value.trim() || state.config?.bitable?.table_id || '开发清单';
-  if (targetTableId.includes('table=')) {
-    try {
-      const u = new URL(targetTableId);
-      const tbl = u.searchParams.get('table');
-      if (tbl) targetTableId = tbl;
-    } catch (e) {
-      const m = targetTableId.match(/table=(tbl[a-zA-Z0-9]+)/);
-      if (m) targetTableId = m[1];
-    }
-  }
+function settingsInput(id) {
+  return document.getElementById(id);
+}
 
-  // 以服务端返回的完整配置为基础合并表单值，避免 view_id、description/deadline 映射、my_user_id 等字段丢失
-  const base = state.config ? JSON.parse(JSON.stringify(state.config)) : {};
-  const payload = {
-    ...base,
-    server: { ...(base.server || {}) },
-    feishu: { ...(base.feishu || {}) },
-    developer: { ...(base.developer || {}) },
-    bitable: { ...(base.bitable || {}) },
-  };
-  payload.developer.server = { ...(base.developer?.server || {}) };
-  payload.bitable.field_mapping = { ...(base.bitable?.field_mapping || {}) };
-
-  const val = (input) => (input ? input.value.trim() : '');
-  const setIf = (obj, key, v) => { if (v !== '') obj[key] = v; };
-
-  // 飞书应用（app_secret 留空=保持不变；回填的脱敏值由后端忽略）
-  payload.feishu.app_id = val(el.cfgAppId);
-  setIf(payload.feishu, 'app_secret', val(el.cfgAppSecret));
-  payload.feishu.group_chat_id = val(el.cfgGroupChatId);
-  payload.feishu.bot_user_id = val(el.cfgBotUserId);
-
-  // 开发机与 Git（密码/Token 留空=保持不变）
-  payload.developer.server.host = val(el.cfgServerHost);
-  payload.developer.server.port = parseInt(el.cfgServerPort.value, 10) || 22;
-  payload.developer.server.username = val(el.cfgServerUsername);
-  setIf(payload.developer.server, 'password', val(el.cfgServerPassword));
-  payload.developer.server.work_dir = val(el.cfgServerWorkDir);
-  const repos = collectRepoEditor();
-  if (repos === null) return;
-  payload.developer.repos = repos;
-  // 旧字段 git 由服务端按默认仓库回填，这里不再提交
-  delete payload.developer.git;
-
-  // 多维表格
-  setIf(payload.bitable, 'app_token', val(el.cfgBitableAppToken));
-  payload.bitable.table_id = targetTableId;
-  // 「我的姓名」保存到本人画像（成员也能改）；bitable.current_user 是旧的全局配置，不再从这个输入框写入
-  payload.developer.developer_name = val(el.cfgCurrentUser);
-  payload.developer.parent_field = val(el.cfgParentField) || PARENT_FIELD_DEFAULT;
-  const fm = payload.bitable.field_mapping;
-  fm.code = val(el.mapCode) || '-';   // '-' = 清空（动态序号）
-  fm.sort = val(el.mapSort) || '-';
-  fm.title = val(el.mapTitle) || FIELD_MAPPING_DEFAULTS.title;
-  fm.description = val(el.mapDescription) || fm.description || FIELD_MAPPING_DEFAULTS.description;
-  fm.status = val(el.mapStatus) || FIELD_MAPPING_DEFAULTS.status;
-  fm.priority = val(el.mapPriority) || FIELD_MAPPING_DEFAULTS.priority;
-  fm.assignee = val(el.mapAssignee) || FIELD_MAPPING_DEFAULTS.assignee;
-  fm.deadline = val(el.mapDeadline) || fm.deadline || FIELD_MAPPING_DEFAULTS.deadline;
-  fm.module = val(el.mapModule) || FIELD_MAPPING_DEFAULTS.module;
-
-  el.btnSaveAllSettings.disabled = true;
-  el.btnSaveAllSettings.innerHTML = `${SPINNER}<span>保存中...</span>`;
-
+async function loadPersonalSettings() {
   try {
-    const { json } = await apiFetch('/api/config', {
-      method: 'POST',
-      body: JSON.stringify(payload)
-    });
-    if (json.code === 0) {
-      showToast(json.personal_only ? '已保存个人开发机与 Git 配置' : '配置已成功保存并立即生效！', 'success');
-      if (json.data) {
-        state.config = json.data;
-        updateSidebarProfile(json.data);
-        populateSettingsForm(json.data);
-        renderTasksTable(); // 父子项关联字段可能变了，分组立即按新设置重算
-      }
-    } else {
-      showToast('保存失败: ' + json.msg, 'error');
+    const { json } = await apiFetch('/api/personal-config');
+    if (json.code === 0) fillPersonalSettings(json.data);
+  } catch (err) { showToast(err.message, 'error'); }
+}
+
+function fillPersonalSettings(profile) {
+  const server = profile?.server || {};
+  el.cfgServerHost.value = server.host || '';
+  el.cfgServerPort.value = server.port || 22;
+  el.cfgServerUsername.value = server.username || '';
+  el.cfgServerPassword.value = '';
+  settingsInput('cfgServerSSHKey').value = '';
+  el.cfgServerWorkDir.value = server.work_dir || '';
+  el.cfgCurrentUser.value = profile?.developer_name || state.sessionUser?.name || '';
+  if (el.cfgParentField) el.cfgParentField.value = profile?.parent_field || PARENT_FIELD_DEFAULT;
+  renderRepoEditor(getProfileRepos(profile));
+}
+
+async function loadProjectProfile() {
+  const id = state.currentProject?.id;
+  try {
+    const { json } = await apiFetch('/api/project-profile');
+    if (json.code !== 0 || id !== state.currentProject?.id) return;
+    const profile = json.data || {};
+    const server = profile.server || {};
+    settingsInput('projectProfileTitle').textContent = state.currentProject?.name || '当前项目';
+    settingsInput('projectProfileName').value = profile.developer_name || '';
+    settingsInput('projectProfileHost').value = server.host || '';
+    settingsInput('projectProfilePort').value = server.port || '';
+    settingsInput('projectProfileUser').value = server.username || '';
+    settingsInput('projectProfilePassword').value = '';
+    settingsInput('projectProfileKey').value = '';
+    settingsInput('projectProfileDir').value = server.work_dir || '';
+    settingsInput('projectUseDefaultHost').checked = !server.host;
+    renderRepoEditor(getProfileRepos(profile), settingsInput('projectProfileRepos'));
+  } catch (err) { showToast(err.message, 'error'); }
+}
+
+async function loadSystemSettings() {
+  try {
+    const { json } = await apiFetch('/api/system-config');
+    if (json.code !== 0) return;
+    el.cfgAppId.value = json.data.app_id || '';
+    el.cfgAppSecret.value = '';
+    settingsInput('cfgOAuthRedirect').value = json.data.oauth_redirect_uri || '';
+  } catch (err) { showToast(err.message, 'error'); }
+}
+
+async function saveAllSettings() {
+  const tab = el.viewSettings.querySelector('.settings-tab-btn.active')?.dataset.tab;
+  const val = id => settingsInput(id)?.value.trim() || '';
+  let endpoint, payload;
+  switch (tab) {
+    case 'developer': {
+      const repos = collectRepoEditor();
+      if (!repos) return;
+      endpoint = 'personal-config';
+      payload = { developer_name: val('cfgCurrentUser'), parent_field: val('cfgParentField') || PARENT_FIELD_DEFAULT,
+        server: { host: val('cfgServerHost'), port: Number(val('cfgServerPort')) || 22,
+          username: val('cfgServerUsername'), password: val('cfgServerPassword'),
+          ssh_key: val('cfgServerSSHKey'), work_dir: val('cfgServerWorkDir') }, repos };
+      break;
     }
+    case 'projectProfile': {
+      const repos = collectRepoEditor(settingsInput('projectProfileRepos'));
+      if (!repos) return;
+      endpoint = 'project-profile';
+      payload = { developer_name: val('projectProfileName') || '-', repos,
+        server: { host: settingsInput('projectUseDefaultHost').checked ? '-' : val('projectProfileHost'),
+          port: Number(val('projectProfilePort')), username: val('projectProfileUser'),
+          password: val('projectProfilePassword'), ssh_key: val('projectProfileKey'), work_dir: val('projectProfileDir') } };
+      break;
+    }
+    case 'system':
+      endpoint = 'system-config';
+      payload = { app_id: val('cfgAppId'), app_secret: val('cfgAppSecret'), oauth_redirect_uri: val('cfgOAuthRedirect') };
+      break;
+    case 'mapping': {
+      let tableID = val('cfgBitableTableId');
+      if (tableID.includes('table=')) {
+        try { tableID = new URL(tableID).searchParams.get('table') || tableID; } catch (_) {}
+      }
+      endpoint = 'project-config';
+      payload = {
+        feishu: { group_chat_id: val('cfgGroupChatId'), group_name: val('cfgGroupName') },
+        bitable: {
+          enabled: settingsInput('cfgBitableEnabled').checked,
+          app_token: val('cfgBitableAppToken'), table_id: tableID, view_id: val('cfgBitableViewId'),
+          field_mapping: {
+            code: val('mapCode'), sort: val('mapSort'), title: val('mapTitle'), description: val('mapDescription'),
+            status: val('mapStatus'), priority: val('mapPriority'), assignee: val('mapAssignee'),
+            deadline: val('mapDeadline'), module: val('mapModule'),
+          },
+        },
+      };
+      break;
+    }
+    default:
+      return;
+  }
+  el.btnSaveAllSettings.disabled = true;
+  try {
+    const { json } = await apiFetch('/api/' + endpoint, { method: 'PUT', body: JSON.stringify(payload) });
+    if (json.code !== 0) throw new Error(json.msg || '保存失败');
+    if (tab === 'developer') fillPersonalSettings(json.data);
+    if (tab === 'projectProfile') await loadProjectProfile();
+    if (tab === 'system') await loadSystemSettings();
+    await loadConfig();
+    if (tab === 'mapping') await loadLists();
+    renderTasksTable();
+    showToast('配置已保存', 'success');
   } catch (err) {
-    showToast('网络异常: ' + err.message, 'error');
+    showToast(err.message, 'error');
   } finally {
     el.btnSaveAllSettings.disabled = false;
-    el.btnSaveAllSettings.innerHTML = `${ICONS.save}<span>保存配置并应用</span>`;
   }
 }
 
@@ -6095,7 +6169,7 @@ function renderFeishuAuthStatus(data) {
     el.sbAuthText.textContent = sbText;
     el.sbAuthText.className = `role auth-role-${mode}`;
   }
-  if (el.sbUserProfile) el.sbUserProfile.title = `飞书个人授权：${sbText}（点击查看）`;
+  if (el.sbUserProfile) el.sbUserProfile.title = `个人中心 · ${sbText}`;
   if (window.ibpcMobile) window.ibpcMobile.syncSession();
   if (el.sendIdentityHint) {
     const isMock = state.config?.server?.mock;
@@ -6193,9 +6267,7 @@ function renderFeishuAuthStatus(data) {
 // 跳转到「个人配置 → 飞书个人授权」
 function goToAuthPanel() {
   closeDispatchModal();
-  switchView('settings');
-  const tab = document.querySelector('.settings-tab-btn[data-tab="feishuAuth"]');
-  if (tab) tab.click();
+  openPersonalCenter('feishuAuth');
   const card = document.getElementById('settingsPaneFeishuAuth');
   if (card) card.scrollIntoView({ block: 'start', behavior: 'smooth' });
 }
@@ -6487,7 +6559,9 @@ async function loadSession() {
 }
 
 function applySessionChrome() {
-  document.body.classList.toggle('is-admin', state.sessionUser?.role === 'admin');
+  const systemAdmin = state.sessionUser?.role === 'admin';
+  document.body.classList.toggle('is-admin', systemAdmin);
+  document.body.classList.toggle('is-project-admin', systemAdmin || !!state.currentProject?.can_manage);
   updateSidebarProfile(state.config);
 }
 
@@ -6646,6 +6720,9 @@ async function loadLists() {
     if (json.code === 0) state.lists = json.data?.lists || [];
   } catch (e) { /* 保持旧值 */ }
   renderNavLists();
+  const createDev = document.getElementById('btnCreateDevelopment');
+  const dev = (state.lists || []).find(def => def.kind === 'development');
+  createDev.hidden = !dev?.editable || !dev.app_token || !dev.table_id;
   if (String(state.currentView || '').startsWith('list:')) glOpen(state.currentView.slice(5));
   if (document.querySelector('.settings-tab-btn[data-tab="lists"].active')) glRenderAdmin();
 }
@@ -6654,11 +6731,13 @@ function renderNavLists() {
   const box = document.getElementById('navLists');
   if (!box) return;
   box.innerHTML = (state.lists || []).map(l => `
-    <button class="nav-item${state.currentView === 'list:' + l.id ? ' active' : ''}" data-view="list:${escapeHTML(l.id)}" data-tooltip="${escapeHTML(l.name)}" aria-label="${escapeHTML(l.name)}">
+    <button class="nav-item${state.currentView === listView(l) ? ' active' : ''}" data-view="${escapeHTML(listView(l))}" data-tooltip="${escapeHTML(l.name)}" aria-label="${escapeHTML(l.name)}">
       <span class="nav-icon" aria-hidden="true">${l.icon ? `<span class="nav-emoji">${escapeHTML(l.icon)}</span>` : GL_NAV_ICON}</span>
       <span class="nav-label">${escapeHTML(l.name)}</span>
     </button>`).join('');
 }
+
+function listView(def) { return def?.kind === 'development' ? 'tasks' : 'list:' + (def?.id || ''); }
 
 function glDef(id) { return (state.lists || []).find(l => l.id === id) || null; }
 
@@ -6762,7 +6841,7 @@ function glRender() {
   if (titleEl) titleEl.textContent = def ? def.name : (d?.missing ? '清单不存在' : '清单');
   const create = document.getElementById('glBtnCreate');
   create.hidden = !def?.editable;
-  create.disabled = !glEditableFields().length;
+  create.disabled = !glEditableFields(d).length && !glAttachmentFields(d).length;
   const btn = document.getElementById('glBtnSync');
   const syncing = !!d?.syncing;
   if (btn) {
@@ -6883,30 +6962,34 @@ function glEditFieldKind(f) {
 }
 
 // 与后端 ListFieldEditable 保持一致：只允许文本 / 数字 / 日期 / 单选，且排除飞书侧只读字段
-function glEditableFields() {
-  return (gl.data?.fields || []).filter(f => {
+function glEditableFields(data) {
+  return (data?.fields || []).filter(f => {
     if (f.read_only) return false;
     if ([1, 2, 3, 5].includes(Number(f.type))) return true;
     return ['Text', 'Number', 'SingleSelect', 'DateTime'].includes(f.ui_type);
   });
 }
 
+function glAttachmentFields(data) {
+  return (data?.fields || []).filter(f => !f.read_only && (Number(f.type) === 17 || f.ui_type === 'Attachment'));
+}
+
 function glRecordById(id) { return (gl.data?.records || []).find(r => r.record_id === id) || null; }
 
-function glOpenEdit(recordId = '') {
-  const def = glDef(gl.id), rec = glRecordById(recordId);
+function glOpenEdit(recordId = '', definition = glDef(gl.id), data = gl.data) {
+  const def = definition, rec = recordId ? glRecordById(recordId) : null;
   if (!def || (recordId && !rec) || glEditState.saving) return;
   if (!def.editable) {
     showToast('该清单未开启编辑，请管理员在「菜单管理」里勾选「允许编辑」', 'info');
     return;
   }
-  const fields = glEditableFields();
-  const attachmentFields = (gl.data.fields || []).filter(f => !f.read_only && (Number(f.type) === 17 || f.ui_type === 'Attachment'));
+  const fields = glEditableFields(data);
+  const attachmentFields = glAttachmentFields(data);
   if (!fields.length && (recordId || !attachmentFields.length)) {
     showToast('这张清单没有可编辑的字段', 'info');
     return;
   }
-  glEditState.listId = gl.id;
+  glEditState.listId = def.id;
   glEditState.recordId = recordId;
   glEditState.initial = Object.create(null);
   glEditState.clientToken = '';
@@ -6917,7 +7000,7 @@ function glOpenEdit(recordId = '') {
   document.getElementById('glAssistText').value = '';
   document.getElementById('glAssistStatus').textContent = '';
   document.getElementById('glAssistRun').disabled = false;
-  const title = rec?.fields?.[glTitleField(def, gl.data.fields || [])] || def.name;
+  const title = rec?.fields?.[glTitleField(def, data?.fields || [])] || def.name;
   document.getElementById('glEditTitle').textContent = rec ? `编辑：${title}` : `新建条目 · ${def.name}`;
   document.getElementById('glEditSave').textContent = '保存并同步飞书';
   document.getElementById('glEditBody').innerHTML = fields.map(f => {
@@ -7103,9 +7186,10 @@ async function glSaveEdit() {
   btn.disabled = true;
   btn.textContent = '保存中…';
   try {
-    const {json} = await apiFetch(recordId ? url + '/' + encodeURIComponent(recordId) : url, {
+    const {json, status} = await apiFetch(recordId ? url + '/' + encodeURIComponent(recordId) : url, {
       method: 'POST', timeout: 175000, body: glAttachmentBody(payload),
     });
+    if (handleNeedAuth(status, json, '保存附件')) return;
     if (json.code !== 0) { showToast(json.msg || '保存失败', 'error'); return; }
     const updated = json.data?.record;
     if (gl.id === listId && gl.data && updated?.record_id) {
@@ -7118,7 +7202,8 @@ async function glSaveEdit() {
     showToast(json.msg || '已保存并同步飞书', 'success');
     glEditState.saving = false;
     glCloseEdit();
-    void loadListItems();
+    if (glDef(listId)?.kind === 'development') void loadTasks();
+    else void loadListItems();
   } catch (error) {
     showToast(error.message, 'error');
   } finally {
@@ -7221,6 +7306,15 @@ function glDispatch(recordId) {
 function bindGenericLists() {
   document.getElementById('glBtnSync')?.addEventListener('click', glSyncNow);
   document.getElementById('glBtnCreate')?.addEventListener('click', () => glOpenEdit());
+  document.getElementById('btnCreateDevelopment')?.addEventListener('click', async () => {
+    const dev = (state.lists || []).find(def => def.kind === 'development');
+    if (!dev?.editable) return;
+    try {
+      const {json} = await apiFetch('/api/lists/' + encodeURIComponent(dev.id) + '/data');
+      if (json.code !== 0) throw new Error(json.msg || '读取开发清单字段失败');
+      if (state.currentView === 'tasks') glOpenEdit('', dev, json.data);
+    } catch (err) { showToast(err.message, 'error'); }
+  });
   document.getElementById('glAssistRun')?.addEventListener('click', glAssistEdit);
   const inputFiles = document.getElementById('glAssistFiles');
   const drop = document.getElementById('glAssistDrop');
@@ -7420,11 +7514,10 @@ function glRenderAdmin() {
   if (!box) return;
   const lists = state.lists || [];
   box.innerHTML = `<table class="member-table gl-admin-table"><thead><tr><th>顺序</th><th>名称</th><th>数据表</th><th>标题字段</th><th>允许编辑</th><th>发起会话</th><th>操作</th></tr></thead><tbody>
-    <tr class="gl-fixed"><td>1</td><td>开发清单</td><td><code>${escapeHTML(state.config?.bitable?.table_id || "开发清单")}</code></td><td>任务编号</td><td>是</td><td>是</td><td><button type="button" class="btn btn-secondary btn-sm" onclick="switchSettingsTab('bitable'); document.getElementById('cfgBitableTableId')?.focus();">配置表与映射</button></td></tr>
-    ${lists.map((l, i) => `<tr data-gl-id="${escapeHTML(l.id)}"><td>${i + 2}</td><td>${escapeHTML(l.name)}</td>
+    ${lists.map((l, i) => `<tr data-gl-id="${escapeHTML(l.id)}"><td>${i + 1}</td><td>${escapeHTML(l.name)}</td>
       <td><code>${escapeHTML(l.table_id)}</code>${l.view_id ? ` / <code>${escapeHTML(l.view_id)}</code>` : ''}</td>
       <td>${escapeHTML(l.title_field || '（默认）')}</td><td>${l.editable ? '是' : '否'}</td><td>${l.allow_dispatch ? '是' : '否'}</td>
-      <td class="gl-admin-ops"><button type="button" class="btn btn-secondary btn-sm" data-gl-act="up"${i === 0 ? ' disabled' : ''}>上移</button><button type="button" class="btn btn-secondary btn-sm" data-gl-act="down"${i === lists.length - 1 ? ' disabled' : ''}>下移</button><button type="button" class="btn btn-secondary btn-sm" data-gl-act="edit">编辑</button><button type="button" class="btn btn-secondary btn-sm" data-gl-act="del">删除</button></td></tr>`).join('')}
+      <td class="gl-admin-ops"><button type="button" class="btn btn-secondary btn-sm" data-gl-act="up"${i === 0 ? ' disabled' : ''}>上移</button><button type="button" class="btn btn-secondary btn-sm" data-gl-act="down"${i === lists.length - 1 ? ' disabled' : ''}>下移</button>${l.kind === 'development' ? '<button type="button" class="btn btn-secondary btn-sm" data-gl-act="development">配置表与映射</button>' : '<button type="button" class="btn btn-secondary btn-sm" data-gl-act="edit">编辑</button><button type="button" class="btn btn-secondary btn-sm" data-gl-act="del">删除</button>'}</td></tr>`).join('')}
   </tbody></table>`;
 }
 
@@ -7629,6 +7722,11 @@ async function glAdminAction(e) {
   if (!b || !row) return;
   const id = row.dataset.glId;
   const act = b.dataset.glAct;
+  if (act === 'development') {
+    document.querySelector('.settings-tab-btn[data-tab="mapping"]')?.click();
+    el.cfgBitableTableId.focus();
+    return;
+  }
   if (act === 'edit') { glOpenForm(id); return; }
   if (act === 'del') {
     const def = glDef(id);
@@ -7665,8 +7763,9 @@ async function loadProjects() {
   if (!state.projects.length) {
     state.projects = [{ id: "default", name: "百胜 iBPC", description: "默认主项目" }];
   }
-  const savedId = localStorage.getItem(PROJ_STORAGE_KEY) || "default";
+  const savedId = localStorage.getItem(PROJ_STORAGE_KEY) || 'default';
   state.currentProject = state.projects.find(p => p.id === savedId) || state.projects[0];
+  applySessionChrome();
   renderProjectSelector();
   renderProjectAdmin();
 }
@@ -7684,7 +7783,7 @@ function renderProjectSelector() {
 function renderProjectAdmin() {
   const list = document.getElementById("projAdminList");
   if (!list) return;
-  list.innerHTML = (state.projects || []).map(p => {
+  list.innerHTML = (state.projects || []).filter(p => p.id === state.currentProject?.id && p.can_manage).map(p => {
     const gls = p.global_links || [];
     const glRows = gls.length ? gls.map(l => `
       <div class="proj-gl-item">
@@ -7699,10 +7798,12 @@ function renderProjectAdmin() {
         <div class="proj-admin-card-head">
           <span class="proj-admin-card-title">${escapeHTML(p.name)} ${p.id === "default" ? "<small>(默认)</small>" : ""}</span>
           <div>
+            <button type="button" class="btn btn-secondary btn-sm" data-proj-edit="${escapeHTML(p.id)}">编辑项目</button>
             <button type="button" class="btn btn-secondary btn-sm" data-proj-add-gl="${escapeHTML(p.id)}">＋ 关联默认工作区</button>
           </div>
         </div>
-        <div class="proj-admin-card-desc">${escapeHTML(p.description || "无描述")}</div>
+        <div class="proj-admin-card-desc">${escapeHTML(p.description || "")}</div>
+        ${p.repo_url || p.server_host ? `<div class="proj-admin-card-desc">${escapeHTML([p.repo_url, p.server_host].filter(Boolean).join(" · "))}</div>` : ""}
         <div class="proj-global-links-section">
           <div class="proj-gl-head"><span>项目全局默认工作区文件夹 / 文件</span></div>
           <div class="proj-gl-list">${glRows}</div>
@@ -7715,25 +7816,25 @@ function renderProjectAdmin() {
 function bindProjectHandlers() {
   document.getElementById("sbProjectSelect")?.addEventListener("change", (e) => {
     const pid = e.target.value;
-    state.currentProject = state.projects.find(p => p.id === pid) || state.projects[0];
-    localStorage.setItem(PROJ_STORAGE_KEY, state.currentProject.id);
-    const sub = document.getElementById("sbProjectSub");
-    if (sub) sub.textContent = state.currentProject.description || "项目工作台";
-    // 切换项目后刷新工作区
-    WS.links = {};
-    if (WS.tab === "workspace") renderWorkspace();
+    localStorage.setItem(PROJ_STORAGE_KEY, pid);
+    clearUIState();
+    window.location.reload();
   });
 
-  document.getElementById("btnProjAdminAdd")?.addEventListener("click", () => {
-    const form = document.getElementById("projAdminForm");
-    if (!form) return;
-    document.getElementById("projFormTitle").textContent = "新建项目";
-    document.getElementById("projFName").value = "";
-    document.getElementById("projFDesc").value = "";
-    form.dataset.editId = "";
+  const openProjectForm = project => {
+    const form = settingsInput('projAdminForm');
+    form.dataset.editId = project?.id || '';
+    settingsInput('projFormTitle').textContent = project ? '编辑项目' : '新建项目';
+    settingsInput('projFName').value = project?.name || '';
+    settingsInput('projFDesc').value = project?.description || '';
+    settingsInput('projFRepo').value = project?.repo_url || '';
+    settingsInput('projFHost').value = project?.server_host || '';
+    settingsInput('projFMembers').value = (project?.member_ids || []).join(', ');
+    settingsInput('projFAdmins').value = (project?.admin_ids || []).join(', ');
     form.hidden = false;
-    document.getElementById("projFName").focus();
-  });
+    settingsInput('projFName').focus();
+  };
+  settingsInput('btnProjAdminAdd')?.addEventListener('click', () => openProjectForm(null));
 
   document.getElementById("projFCancel")?.addEventListener("click", () => {
     const form = document.getElementById("projAdminForm");
@@ -7748,10 +7849,15 @@ function bindProjectHandlers() {
     try {
       const { json } = await apiFetch("/api/projects", {
         method: "POST",
-        body: JSON.stringify({ name, description: desc }),
+        body: JSON.stringify({
+          id: e.currentTarget.dataset.editId || '', name, description: desc,
+          repo_url: settingsInput('projFRepo').value.trim(), server_host: settingsInput('projFHost').value.trim(),
+          member_ids: settingsInput('projFMembers').value.split(/[,，\s]+/).filter(Boolean),
+          admin_ids: settingsInput('projFAdmins').value.split(/[,，\s]+/).filter(Boolean),
+        }),
       });
       if (json.code === 0) {
-        showToast("项目已创建", "success");
+        showToast("项目已保存", "success");
         document.getElementById("projAdminForm").hidden = true;
         await loadProjects();
       } else {
@@ -7763,6 +7869,11 @@ function bindProjectHandlers() {
   });
 
   document.getElementById("projAdminList")?.addEventListener("click", async (e) => {
+    const edit = e.target.closest("[data-proj-edit]");
+    if (edit) {
+      openProjectForm(state.projects.find(p => p.id === edit.dataset.projEdit));
+      return;
+    }
     const addGl = e.target.closest("[data-proj-add-gl]");
     if (addGl) {
       const pid = addGl.dataset.projAddGl;

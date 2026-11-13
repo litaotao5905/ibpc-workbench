@@ -53,10 +53,51 @@ func (s *WorkbenchService) ListDefs() []*model.ListDef { return s.store.ListList
 // GetListDef 单个清单定义
 func (s *WorkbenchService) GetListDef(id string) *model.ListDef { return s.store.GetListDef(id) }
 
+func (s *WorkbenchService) ensureDevelopmentList() error {
+	snap := s.cfg.Snapshot()
+	def := model.ListDef{Kind: model.ListKindDevelopment, Name: "开发清单", AppToken: snap.Bitable.AppToken,
+		TableID: snap.Bitable.TableID, ViewID: snap.Bitable.ViewID, TitleField: snap.Bitable.FieldMapping.Title,
+		Order: 1, Editable: true, AllowDispatch: true}
+	if prior := s.store.GetListDef(model.DevListID); prior != nil {
+		if prior.AppToken == def.AppToken && prior.TableID == def.TableID && prior.ViewID == def.ViewID && prior.TitleField == def.TitleField {
+			return nil
+		}
+		_, err := s.store.UpdateListDef(prior.ID, func(item *model.ListDef) {
+			item.AppToken, item.TableID, item.ViewID, item.TitleField = def.AppToken, def.TableID, def.ViewID, def.TitleField
+		})
+		return err
+	}
+	_, err := s.store.CreateListDef(def)
+	return err
+}
+
 // ListData 清单本地缓存（立即返回，不访问飞书），syncing=当前是否在同步
 func (s *WorkbenchService) ListData(id string) (*model.ListCache, bool, error) {
-	if s.store.GetListDef(id) == nil {
+	def := s.store.GetListDef(id)
+	if def == nil {
 		return nil, false, ErrListNotFound
+	}
+	if def.Kind == model.ListKindDevelopment {
+		fields := make([]model.ListField, 0)
+		types := make(map[string]int)
+		for _, field := range s.GetBitableFields() {
+			types[field.FieldName] = field.Type
+			fields = append(fields, model.ListField{Name: field.FieldName, Type: field.Type, UIType: field.UIType, Primary: field.IsPrimary,
+				Options: field.Options, ReadOnly: !ListFieldEditable(model.ListField{Type: field.Type, UIType: field.UIType})})
+		}
+		tasks := s.store.GetAllTasks()
+		records := make([]model.ListRecord, 0, len(tasks))
+		for _, task := range tasks {
+			if task.BitableRecordID == "" {
+				continue
+			}
+			rec := model.ListRecord{RecordID: task.BitableRecordID, Fields: make(map[string]string)}
+			for name, value := range task.Fields {
+				rec.Fields[name] = feishu.FormatCellValue(value, types[name])
+			}
+			records = append(records, rec)
+		}
+		return &model.ListCache{Fields: fields, Records: records}, s.bitableSyncInFlight(), nil
 	}
 	st := s.listState()
 	st.mu.Lock()
@@ -179,6 +220,9 @@ func (s *WorkbenchService) UpdateList(actor Actor, id string, in ListDefInput) (
 	if current == nil {
 		return nil, ErrListNotFound
 	}
+	if current.Kind == model.ListKindDevelopment {
+		return nil, fmt.Errorf("开发数据源请在项目配置中维护")
+	}
 	name, err := normListName(in.Name)
 	if err != nil {
 		return nil, err
@@ -235,6 +279,9 @@ func (s *WorkbenchService) UpdateList(actor Actor, id string, in ListDefInput) (
 
 // DeleteList 删除清单及其缓存
 func (s *WorkbenchService) DeleteList(id string) error {
+	if def := s.store.GetListDef(id); def != nil && def.Kind == model.ListKindDevelopment {
+		return fmt.Errorf("请在项目配置中维护开发数据源")
+	}
 	if err := s.store.DeleteListDef(id); err != nil {
 		return ErrListNotFound
 	}
@@ -334,7 +381,7 @@ func (s *WorkbenchService) saveListSync(def model.ListDef, fields []model.ListFi
 
 // listIdentity uses the authorized requester for manual refresh and the system administrator for background refresh.
 func (s *WorkbenchService) listIdentity(openID string) string {
-	if openID != "" && s.store.GetUserAuthByOpenID(openID) != nil {
+	if openID != "" && s.accountStore.GetUserAuthByOpenID(openID) != nil {
 		return openID
 	}
 	return model.SeedAdminOpenID
@@ -364,7 +411,9 @@ func (s *WorkbenchService) SyncAllLists() {
 		return
 	}
 	for _, d := range s.store.ListListDefs() {
-		s.TriggerListSync(d.ID, "")
+		if d.Kind != model.ListKindDevelopment {
+			s.TriggerListSync(d.ID, "")
+		}
 	}
 }
 
@@ -375,6 +424,18 @@ func (s *WorkbenchService) StartListSyncLoop(ctx context.Context) {
 		defer ticker.Stop()
 		for {
 			s.SyncAllLists()
+			for _, p := range s.ListProjects() {
+				if p.ID == "default" {
+					continue
+				}
+				ws, _, err := s.ProjectService(p.ID)
+				if err != nil {
+					log.Printf("加载项目 %s 失败：%v", p.ID, err)
+					continue
+				}
+				ws.triggerBitableRefresh()
+				ws.SyncAllLists()
+			}
 			select {
 			case <-ctx.Done():
 				return
@@ -412,6 +473,9 @@ type ListItem struct {
 func (s *WorkbenchService) AllListItems() []ListItem {
 	var out []ListItem
 	for _, def := range s.store.ListListDefs() {
+		if def.Kind == model.ListKindDevelopment {
+			continue
+		}
 		cache := s.store.GetListCache(def.ID)
 		if cache == nil {
 			continue

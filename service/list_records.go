@@ -31,7 +31,11 @@ func (s *WorkbenchService) editableList(id string) (*model.ListDef, []model.List
 	if !def.Editable {
 		return nil, nil, ErrListNotEditable
 	}
-	fields := s.store.GetListCache(id).Fields
+	cache, _, err := s.ListData(id)
+	if err != nil {
+		return nil, nil, err
+	}
+	fields := cache.Fields
 	if len(fields) == 0 {
 		return nil, nil, fmt.Errorf("%w：请先同步清单字段", ErrListRecordInput)
 	}
@@ -120,7 +124,9 @@ func (s *WorkbenchService) CreateListRecordWithAttachments(id, clientToken strin
 			rec.Fields[name] = value
 		}
 	}
-	if err := s.store.UpsertListRecord(id, rec); err != nil {
+	if def.Kind == model.ListKindDevelopment {
+		s.noteDevelopmentRecordCreated()
+	} else if err := s.store.UpsertListRecord(id, rec); err != nil {
 		log.Printf("更新新建条目的本地缓存失败: %v", err)
 	}
 	return &rec, nil

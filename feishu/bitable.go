@@ -342,6 +342,13 @@ func (b *BitableService) FetchTableFields(forceRefresh bool) ([]model.BitableFie
 	return fields, nil
 }
 
+func (b *BitableService) InvalidateFields() {
+	b.fieldMu.Lock()
+	defer b.fieldMu.Unlock()
+	b.cachedFields = nil
+	b.lastFieldSync = time.Time{}
+}
+
 // CachedFields 返回内存里的字段定义副本（含单选选项）。没有缓存时返回 nil，不访问飞书。
 func (b *BitableService) CachedFields() []model.BitableField {
 	b.fieldMu.RLock()
@@ -497,9 +504,11 @@ func (b *BitableService) FetchProjectMembers() (map[string]model.UserProfileInfo
 // FetchTasks 从飞书多维表格获取开发任务列表（动态保留全部原始多维表格列）
 func (b *BitableService) FetchTasks(filterOnlyMine bool) ([]*model.Task, error) {
 	snapshot := b.cfg.Snapshot()
-	appToken := snapshot.Bitable.AppToken
-	tableID := snapshot.Bitable.TableID
+	return b.FetchTasksFrom(snapshot.Bitable.AppToken, snapshot.Bitable.TableID, snapshot.Bitable.ViewID, filterOnlyMine)
+}
 
+func (b *BitableService) FetchTasksFrom(appToken, tableID, viewID string, filterOnlyMine bool) ([]*model.Task, error) {
+	snapshot := b.cfg.Snapshot()
 	if appToken == "" || tableID == "" {
 		return nil, fmt.Errorf("多维表格 app_token 或 table_id 未配置")
 	}
@@ -508,7 +517,7 @@ func (b *BitableService) FetchTasks(filterOnlyMine bool) ([]*model.Task, error) 
 	if err != nil {
 		return nil, err
 	}
-	records, err := b.listRecords(appToken, realTableID, snapshot.Bitable.ViewID, "多维表格记录")
+	records, err := b.listRecords(appToken, realTableID, viewID, "多维表格记录")
 	if err != nil {
 		return nil, err
 	}

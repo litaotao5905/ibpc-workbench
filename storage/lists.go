@@ -86,10 +86,17 @@ func (s *Store) CreateListDef(d model.ListDef) (*model.ListDef, error) {
 		s.data.ListDefs = map[string]*model.ListDef{}
 	}
 	now := time.Now()
-	d.ID = fmt.Sprintf("lst_%d", now.UnixNano())
-	for s.data.ListDefs[d.ID] != nil {
-		now = now.Add(time.Nanosecond)
+	if d.Kind == model.ListKindDevelopment {
+		d.ID = model.DevListID
+		if s.data.ListDefs[d.ID] != nil {
+			return cloneListDef(s.data.ListDefs[d.ID]), nil
+		}
+	} else {
 		d.ID = fmt.Sprintf("lst_%d", now.UnixNano())
+		for s.data.ListDefs[d.ID] != nil {
+			now = now.Add(time.Nanosecond)
+			d.ID = fmt.Sprintf("lst_%d", now.UnixNano())
+		}
 	}
 	if d.Order <= 0 {
 		max := 0
@@ -142,6 +149,8 @@ func (s *Store) ReorderListDefs(ids []string) error {
 	cur := s.ListListDefs()
 	s.mu.Lock()
 	defer s.mu.Unlock()
+	previous := s.data.ListDefs
+	s.data.ListDefs = maps.Clone(previous)
 	seen := map[string]bool{}
 	order := make([]string, 0, len(cur))
 	for _, id := range ids {
@@ -151,14 +160,20 @@ func (s *Store) ReorderListDefs(ids []string) error {
 		}
 	}
 	for _, d := range cur {
-		if !seen[d.ID] {
+		if !seen[d.ID] && s.data.ListDefs[d.ID] != nil {
 			order = append(order, d.ID)
 		}
 	}
 	for i, id := range order {
-		s.data.ListDefs[id].Order = (i + 1) * 10
+		next := cloneListDef(s.data.ListDefs[id])
+		next.Order = (i + 1) * 10
+		s.data.ListDefs[id] = next
 	}
-	return s.save()
+	if err := s.save(); err != nil {
+		s.data.ListDefs = previous
+		return err
+	}
+	return nil
 }
 
 // DeleteListDef 删除清单定义及其本地缓存
@@ -168,9 +183,18 @@ func (s *Store) DeleteListDef(id string) error {
 	if s.data.ListDefs[id] == nil {
 		return ErrListNotFound
 	}
+	prior := s.data.ListDefs[id]
+	cache := s.data.ListCaches[id]
 	delete(s.data.ListDefs, id)
 	delete(s.data.ListCaches, id)
-	return s.save()
+	if err := s.save(); err != nil {
+		s.data.ListDefs[id] = prior
+		if cache != nil {
+			s.data.ListCaches[id] = cache
+		}
+		return err
+	}
+	return nil
 }
 
 // GetListCache 取清单缓存副本；没有缓存返回空缓存（非 nil）
@@ -195,8 +219,24 @@ func (s *Store) SaveListData(id string, fields []model.ListField, records []mode
 	}
 	c := cloneListCache(&model.ListCache{Fields: fields, Records: records})
 	c.LastSyncedAt = at
-	s.data.ListCaches[id] = c
-	return s.save()
+	return s.saveListCacheLocked(id, c)
+}
+
+func (s *Store) saveListCacheLocked(id string, next *model.ListCache) error {
+	if s.data.ListCaches == nil {
+		s.data.ListCaches = make(map[string]*model.ListCache)
+	}
+	prior, existed := s.data.ListCaches[id]
+	s.data.ListCaches[id] = next
+	if err := s.save(); err != nil {
+		if existed {
+			s.data.ListCaches[id] = prior
+		} else {
+			delete(s.data.ListCaches, id)
+		}
+		return err
+	}
+	return nil
 }
 
 // UpsertListRecord merges a successful create response into the current cache.
@@ -206,20 +246,20 @@ func (s *Store) UpsertListRecord(id string, record model.ListRecord) error {
 	if s.data.ListDefs[id] == nil {
 		return ErrListNotFound
 	}
-	cache := s.data.ListCaches[id]
-	if cache == nil {
-		cache = &model.ListCache{}
-		s.data.ListCaches[id] = cache
+	cache := &model.ListCache{}
+	if prior := s.data.ListCaches[id]; prior != nil {
+		*cache = *prior
+		cache.Records = slices.Clone(prior.Records)
 	}
 	record = cloneListRecord(record)
 	for i, current := range cache.Records {
 		if current.RecordID == record.RecordID {
 			cache.Records[i] = record
-			return s.save()
+			return s.saveListCacheLocked(id, cache)
 		}
 	}
 	cache.Records = append(cache.Records, record)
-	return s.save()
+	return s.saveListCacheLocked(id, cache)
 }
 
 // SetListRecordField updates a single field in the current cache.
@@ -234,16 +274,19 @@ func (s *Store) UpdateCachedListRecord(id, recordID string, fields map[string]st
 	if cache == nil {
 		return nil
 	}
-	for i := range cache.Records {
-		rec := &cache.Records[i]
-		if rec.RecordID != recordID {
+	for i, old := range cache.Records {
+		if old.RecordID != recordID {
 			continue
 		}
+		next := *cache
+		next.Records = slices.Clone(cache.Records)
+		rec := cloneListRecord(old)
 		if rec.Fields == nil {
 			rec.Fields = make(map[string]string)
 		}
 		maps.Copy(rec.Fields, fields)
-		return s.save()
+		next.Records[i] = rec
+		return s.saveListCacheLocked(id, &next)
 	}
 	return nil
 }
@@ -255,15 +298,11 @@ func (s *Store) SaveListError(id, msg string, at time.Time) error {
 	if s.data.ListDefs[id] == nil {
 		return ErrListNotFound
 	}
-	if s.data.ListCaches == nil {
-		s.data.ListCaches = map[string]*model.ListCache{}
+	next := model.ListCache{Fields: []model.ListField{}, Records: []model.ListRecord{}}
+	if prior := s.data.ListCaches[id]; prior != nil {
+		next = *prior
 	}
-	c := s.data.ListCaches[id]
-	if c == nil {
-		c = &model.ListCache{Fields: []model.ListField{}, Records: []model.ListRecord{}}
-		s.data.ListCaches[id] = c
-	}
-	c.LastError = strings.TrimSpace(msg)
-	c.LastErrorAt = at
-	return s.save()
+	next.LastError = strings.TrimSpace(msg)
+	next.LastErrorAt = at
+	return s.saveListCacheLocked(id, &next)
 }

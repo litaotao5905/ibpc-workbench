@@ -164,7 +164,11 @@ func (s *WorkbenchService) summaryDestinationWithField(actor Actor, admin bool, 
 		}
 		dest.taskID = task.ID
 		snap := s.cfg.Snapshot()
-		dest.appToken, dest.tableID = snap.Bitable.AppToken, snap.Bitable.TableID
+		def := s.store.GetListDef(model.DevListID)
+		if def == nil {
+			return dest, ErrListNotFound
+		}
+		dest.appToken, dest.tableID = def.AppToken, def.TableID
 		names = append(names, config.SplitCols(snap.Bitable.FieldMapping.Description)...)
 		for _, f := range s.bitableFields() {
 			fields = append(fields, model.ListField{Name: f.FieldName, Type: f.Type, UIType: f.UIType})

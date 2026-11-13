@@ -109,9 +109,10 @@ type envOverride struct {
 }
 
 type AppConfig struct {
-	Server  ServerConfig  `yaml:"server" json:"server"`
-	Feishu  FeishuConfig  `yaml:"feishu" json:"feishu"`
-	Bitable BitableConfig `yaml:"bitable" json:"bitable"`
+	projectParent *AppConfig
+	Server        ServerConfig  `yaml:"server" json:"server"`
+	Feishu        FeishuConfig  `yaml:"feishu" json:"feishu"`
+	Bitable       BitableConfig `yaml:"bitable" json:"bitable"`
 	// Developer 已废弃，仅为兼容旧版 config.yaml 的解析而保留，运行时不再读写。
 	// 开发者画像（开发机 / Git）按人保存在 store 里；旧文件里残留的 developer 段含有密码和 Token，请手动删除。
 	Developer model.DeveloperProfile `yaml:"developer" json:"developer"`
@@ -204,14 +205,6 @@ func (c *AppConfig) applyDefaults() {
 	}
 	if c.Feishu.BotName == "" {
 		c.Feishu.BotName = "呆呆鸟"
-	}
-
-	// 多维表格固定封装配置
-	if c.Bitable.AppToken == "" || c.Bitable.AppToken == "bascnAbCdEfGhIjKlMnOpQrStUv" {
-		c.Bitable.AppToken = "LJ5rbQrLKa4cBBsLqElcDIgXn0f"
-	}
-	if c.Bitable.TableID == "" || c.Bitable.TableID == "tbl123456789" {
-		c.Bitable.TableID = "开发清单"
 	}
 
 	// 字段默认映射 (以飞书「开发清单」为基准)
@@ -360,7 +353,52 @@ func (c *AppConfig) copyLocked() AppConfig {
 func (c *AppConfig) Snapshot() AppConfig {
 	cfgMu.RLock()
 	defer cfgMu.RUnlock()
-	return c.copyLocked()
+	out := c.copyLocked()
+	if c.projectParent != nil {
+		parent := c.projectParent.Feishu
+		out.Feishu.AppID, out.Feishu.AppSecret, out.Feishu.BaseURL = parent.AppID, parent.AppSecret, parent.BaseURL
+		out.Feishu.OAuthRedirectURI = parent.OAuthRedirectURI
+	}
+	return out
+}
+
+// NewProjectConfig shares the system application's identity with a project-specific data source.
+func NewProjectConfig(parent *AppConfig, dataDir, groupID, groupName string, bitable BitableConfig) *AppConfig {
+	out := parent.Snapshot()
+	out.projectParent = parent
+	out.Server.DataDir = dataDir
+	out.Feishu.GroupChatID, out.Feishu.GroupName = groupID, groupName
+	out.Feishu.MyUserName, out.Feishu.MyUserID = "", ""
+	out.Bitable = bitable
+	return &out
+}
+
+func (c *AppConfig) UpdateSystemFromWeb(feishu FeishuConfig) error {
+	uri, err := validateRedirectURI(feishu.OAuthRedirectURI)
+	if err != nil {
+		return err
+	}
+	cfgMu.Lock()
+	defer cfgMu.Unlock()
+	old := c.Feishu
+	setIfNonEmpty(&c.Feishu.AppID, feishu.AppID)
+	setIfNonEmpty(&c.Feishu.BaseURL, feishu.BaseURL)
+	if !isUnchangedSecret(feishu.AppSecret) {
+		c.Feishu.AppSecret = feishu.AppSecret
+	}
+	c.Feishu.OAuthRedirectURI = uri
+	if err := c.saveLocked(); err != nil {
+		c.Feishu = old
+		return err
+	}
+	return nil
+}
+
+func (c *AppConfig) ApplyProjectSettings(groupID, groupName string, bitable BitableConfig) {
+	cfgMu.Lock()
+	defer cfgMu.Unlock()
+	c.Feishu.GroupChatID, c.Feishu.GroupName = groupID, groupName
+	c.Bitable = bitable
 }
 
 // marshalForDiskLocked 序列化写盘内容：被环境变量覆盖且未经网页修改的字段写回原文件值

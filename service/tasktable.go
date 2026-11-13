@@ -173,7 +173,7 @@ func taskRowConvState(c *model.Conversation, recordOf map[string]string) taskRow
 // taskTableEnabled 「开发任务」表同步是否可用（mock / 离线 / 未配置多维表格 / 配置关闭时不访问飞书）
 func (s *WorkbenchService) taskTableEnabled() bool {
 	snap := s.cfg.Snapshot()
-	return snap.Bitable.Enabled && !isOffline(&snap) && bitableConfigured(&snap) && !snap.Bitable.TaskTable.Disabled
+	return snap.Bitable.Enabled && !bitableOffline(&snap) && bitableConfigured(&snap) && !snap.Bitable.TaskTable.Disabled
 }
 
 // syncTaskTable 与「开发任务」表双向同步。onlyConvIDs 为空=全部会话（全量同步开发清单时），否则只处理这些会话（工作台改绑定后立即推送）。

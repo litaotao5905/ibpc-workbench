@@ -344,7 +344,7 @@ func (s *WorkbenchService) ReorderTasks(orderedTaskIDs []string) error {
 	if err := s.store.SetTaskSortOrders(local); err != nil {
 		return err
 	}
-	if !isOffline(&snap) {
+	if !bitableOffline(&snap) {
 		s.queueSortWriteback(sortFieldName(snap.Bitable.FieldMapping.Sort), remote)
 	}
 	return nil

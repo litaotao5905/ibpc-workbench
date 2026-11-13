@@ -447,3 +447,28 @@ func TestMessageAndConversationWritesRollBack(t *testing.T) {
 		t.Fatalf("persisted state changed after failed write: %v", err)
 	}
 }
+
+func TestTaskReplacementRollsBackBindingMigration(t *testing.T) {
+	s, err := NewStore(t.TempDir())
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := s.ReplaceTasks([]*model.Task{{ID: "old", Title: "same title", BitableRecordID: "rec_old"}}); err != nil {
+		t.Fatal(err)
+	}
+	if err := s.AddConversation(&model.Conversation{ID: "conv", TaskIDs: []string{"old"}}); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := s.AddWorkspaceLink("ou_test", "task:old", model.WorkspaceLink{Source: "drive", Token: "example"}); err != nil {
+		t.Fatal(err)
+	}
+	s.filePath = filepath.Join(t.TempDir(), "missing", "store.json")
+	if err := s.ReplaceTasks([]*model.Task{{ID: "new", Title: "same title", BitableRecordID: "rec_new"}}); err == nil {
+		t.Fatal("expected write failure")
+	}
+	conv := s.GetConversationByID("conv")
+	if s.GetTaskByID("old") == nil || s.GetTaskByID("new") != nil || len(conv.TaskIDs) != 1 || conv.TaskIDs[0] != "old" ||
+		len(s.GetWorkspaceLinks("ou_test", "task:old")) != 1 || len(s.GetWorkspaceLinks("ou_test", "task:new")) != 0 || s.data.TaskNumbers["rec_new"] != 0 {
+		t.Fatalf("failed task replacement changed state: %+v", conv)
+	}
+}

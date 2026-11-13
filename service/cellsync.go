@@ -187,7 +187,7 @@ func (s *WorkbenchService) EditTaskCell(actor Actor, isAdmin bool, taskID, field
 	if err != nil {
 		return nil, err
 	}
-	if task.BitableRecordID == "" && !isOffline(&snap) {
+	if task.BitableRecordID == "" && !bitableOffline(&snap) {
 		return nil, fmt.Errorf("任务 %s 未关联多维表格记录，无法回写", task.Code)
 	}
 	fm := snap.Bitable.FieldMapping
@@ -269,7 +269,7 @@ func (s *WorkbenchService) runCellWrite(key string, gen int) {
 	offline := false
 	if s.cellWriteFn == nil {
 		snap := s.cfg.Snapshot()
-		offline = isOffline(&snap)
+		offline = bitableOffline(&snap)
 	}
 	if !offline {
 		for attempt := 0; ; attempt++ {

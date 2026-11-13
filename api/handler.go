@@ -26,8 +26,9 @@ import (
 )
 
 type Handler struct {
-	cfg *config.AppConfig
-	svc *service.WorkbenchService
+	cfg     *config.AppConfig
+	svc     *service.WorkbenchService
+	project *model.Project
 
 	// oauthStates 记录已签发的 OAuth state（防 CSRF），值为 oauthStateRecord
 	oauthStates sync.Map
@@ -138,67 +139,71 @@ func NewHandler(cfg *config.AppConfig, svc *service.WorkbenchService) *Handler {
 func (h *Handler) RegisterRoutes(mux *http.ServeMux) {
 	routes := []struct {
 		pattern string
-		fn      http.HandlerFunc
+		fn      func(*Handler, http.ResponseWriter, *http.Request)
 		public  bool
 	}{
-		{"/api/health", h.handleHealth, true},
-		{"/api/auth/options", h.handleAuthOptions, true},
-		{"/api/auth/login", h.handleAuthLogin, true},
-		{"/api/auth/mock-login", h.handleMockLogin, true},
-		{"/api/auth/me", h.handleAuthMe, false},
-		{"/api/auth/logout", h.handleAuthLogout, false},
-		{"/api/config", h.handleConfig, false},
-		{"/api/tasks", h.handleTasks, false},
-		{"/api/tasks/", h.handleTaskByID, false},
-		{"/api/tasks-sync", h.handleSyncBitable, false},
-		{"/api/tasks-reorder", h.handleReorderTasks, false},
-		{"/api/cell-sync", h.handleCellSync, false},
-		{"/api/bitable/fields", h.handleBitableFields, false},
-		{"/api/list-columns", h.handleListColumns, false},
-		{"/api/bitable/tables", h.handleBitableTables, false},
-		{"/api/bitable/status-options", h.handleStatusOptions, false},
-		{"/api/tasks-dispatch", h.handleDispatchTask, false},
-		{"/api/conversations", h.handleConversationsList, false},
-		{"/api/conversation-pins", h.handleConversationPins, false},
-		{"/api/link-titles", h.handleLinkTitles, false},
-		{"/api/workspace/browse", h.handleWorkspaceBrowse, false},
-		{"/api/workspace/links", h.handleWorkspaceLinks, false},
-		{"/api/workspace/links/remove", h.handleWorkspaceLinkRemove, false},
-		{"/api/workspace/copy", h.handleWorkspaceCopy, false},
-		{"/api/conversations/", h.handleConversations, false},
+		{"/api/health", (*Handler).handleHealth, true},
+		{"/api/auth/options", (*Handler).handleAuthOptions, true},
+		{"/api/auth/login", (*Handler).handleAuthLogin, true},
+		{"/api/auth/mock-login", (*Handler).handleMockLogin, true},
+		{"/api/auth/me", (*Handler).handleAuthMe, false},
+		{"/api/auth/logout", (*Handler).handleAuthLogout, false},
+		{"/api/config", (*Handler).handleConfig, false},
+		{"/api/system-config", (*Handler).handleSystemSettings, false},
+		{"/api/personal-config", (*Handler).handlePersonalSettings, false},
+		{"/api/project-config", (*Handler).handleProjectSettings, false},
+		{"/api/project-profile", (*Handler).handleProjectProfile, false},
+		{"/api/tasks", (*Handler).handleTasks, false},
+		{"/api/tasks/", (*Handler).handleTaskByID, false},
+		{"/api/tasks-sync", (*Handler).handleSyncBitable, false},
+		{"/api/tasks-reorder", (*Handler).handleReorderTasks, false},
+		{"/api/cell-sync", (*Handler).handleCellSync, false},
+		{"/api/bitable/fields", (*Handler).handleBitableFields, false},
+		{"/api/list-columns", (*Handler).handleListColumns, false},
+		{"/api/bitable/tables", (*Handler).handleBitableTables, false},
+		{"/api/bitable/status-options", (*Handler).handleStatusOptions, false},
+		{"/api/tasks-dispatch", (*Handler).handleDispatchTask, false},
+		{"/api/conversations", (*Handler).handleConversationsList, false},
+		{"/api/conversation-pins", (*Handler).handleConversationPins, false},
+		{"/api/link-titles", (*Handler).handleLinkTitles, false},
+		{"/api/workspace/browse", (*Handler).handleWorkspaceBrowse, false},
+		{"/api/workspace/links", (*Handler).handleWorkspaceLinks, false},
+		{"/api/workspace/links/remove", (*Handler).handleWorkspaceLinkRemove, false},
+		{"/api/workspace/copy", (*Handler).handleWorkspaceCopy, false},
+		{"/api/conversations/", (*Handler).handleConversations, false},
 
 		// 可配置清单（定义：登录用户可读、管理员可改；数据读本地缓存；手工同步异步触发）
-		{"/api/media-proxy", h.handleMediaProxy, false},
-		{"/api/lists", h.handleLists, false},
-		{"/api/lists/", h.handleListByID, false},
-		{"/api/projects", h.handleProjects, false},
-		{"/api/projects/global-links", h.handleProjectGlobalLinkAdd, false},
-		{"/api/projects/global-links/remove", h.handleProjectGlobalLinkRemove, false},
-		{"/api/lists-reorder", h.handleListsReorder, false},
-		{"/api/list-items", h.handleListItems, false},
+		{"/api/media-proxy", (*Handler).handleMediaProxy, false},
+		{"/api/lists", (*Handler).handleLists, false},
+		{"/api/lists/", (*Handler).handleListByID, false},
+		{"/api/projects", (*Handler).handleProjects, false},
+		{"/api/projects/global-links", (*Handler).handleProjectGlobalLinkAdd, false},
+		{"/api/projects/global-links/remove", (*Handler).handleProjectGlobalLinkRemove, false},
+		{"/api/lists-reorder", (*Handler).handleListsReorder, false},
+		{"/api/list-items", (*Handler).handleListItems, false},
 
 		// 通用 AI 能力配置（管理员）
-		{"/api/ai-config", h.handleAIConfig, false},
-		{"/api/ai-config/test", h.handleAIConfigTest, false},
+		{"/api/ai-config", (*Handler).handleAIConfig, false},
+		{"/api/ai-config/test", (*Handler).handleAIConfigTest, false},
 
 		// 飞书个人身份授权（绑定令牌需已登录；回调本身公开，用 state 区分登录与绑定）
-		{"/api/feishu/auth/status", h.handleAuthStatus, false},
-		{"/api/feishu/oauth/url", h.handleOAuthURL, false},
-		{"/api/feishu/oauth/callback", h.handleOAuthCallback, true},
-		{"/api/feishu/auth/token", h.handleManualToken, false},
-		{"/api/feishu/auth/clear", h.handleClearAuth, false},
-		{"/api/feishu/auth/test-bitable", h.handleTestBitable, false},
-		{"/api/user-avatars", h.handleUserAvatars, false},
+		{"/api/feishu/auth/status", (*Handler).handleAuthStatus, false},
+		{"/api/feishu/oauth/url", (*Handler).handleOAuthURL, false},
+		{"/api/feishu/oauth/callback", (*Handler).handleOAuthCallback, true},
+		{"/api/feishu/auth/token", (*Handler).handleManualToken, false},
+		{"/api/feishu/auth/clear", (*Handler).handleClearAuth, false},
+		{"/api/feishu/auth/test-bitable", (*Handler).handleTestBitable, false},
+		{"/api/user-avatars", (*Handler).handleUserAvatars, false},
 
-		{"/api/admin/users", h.handleAdminUsers, false},
-		{"/api/admin/users/", h.handleAdminUserByID, false},
+		{"/api/admin/users", (*Handler).handleAdminUsers, false},
+		{"/api/admin/users/", (*Handler).handleAdminUserByID, false},
 
 		// 本人私密开发信息云文档（开发机 / Git 连接信息，仅本人可见）
-		{"/api/dev-doc", h.handleDevDoc, false},
-		{"/api/dev-doc/rotate", h.handleRotateDevDoc, false},
+		{"/api/dev-doc", (*Handler).handleDevDoc, false},
+		{"/api/dev-doc/rotate", (*Handler).handleRotateDevDoc, false},
 	}
 	for _, rt := range routes {
-		mux.HandleFunc(rt.pattern, h.guard(rt.fn, rt.public))
+		mux.HandleFunc(rt.pattern, h.projectRoute(rt.pattern, rt.fn, rt.public))
 	}
 }
 
@@ -288,6 +293,10 @@ func (h *Handler) guard(next http.HandlerFunc, public bool) http.HandlerFunc {
 			h.loginRequired(w)
 			return
 		}
+		if h.project != nil && !service.CanAccessProject(h.svc.GetProject(h.project.ID), user) {
+			h.error(w, http.StatusNotFound, "项目不存在或无权访问")
+			return
+		}
 		r = r.WithContext(withUser(r.Context(), user))
 		if r.URL.Path == "/api/tasks-sync" {
 			// 刷新多维表格要排队等飞书令牌锁（后台同步可能正占着），再完整拉一遍，常超过服务端 30 秒写超时，
@@ -318,6 +327,10 @@ func (h *Handler) guard(next http.HandlerFunc, public bool) http.HandlerFunc {
 			openID = model.SeedAdminOpenID
 		}
 		h.svc.WithActor(openID, func() {
+			if h.project != nil && !service.CanAccessProject(h.svc.GetProject(h.project.ID), user) {
+				h.error(w, http.StatusNotFound, "项目不存在或无权访问")
+				return
+			}
 			next(w, r)
 		})
 	}
@@ -333,7 +346,7 @@ func isLocalRead(r *http.Request) bool {
 		return false
 	}
 	switch r.URL.Path {
-	case "/api/auth/me", "/api/config", "/api/tasks",
+	case "/api/auth/me", "/api/config", "/api/projects", "/api/personal-config", "/api/project-config", "/api/project-profile", "/api/tasks",
 		"/api/bitable/fields", "/api/bitable/status-options", "/api/user-avatars",
 		// 会话列表、置顶、可配置清单（定义 / 缓存数据 / 条目）、单元格同步状态、
 		// 本人私密开发信息文档：全部只读本地存储。
@@ -479,13 +492,16 @@ func (h *Handler) handleHealth(w http.ResponseWriter, r *http.Request) {
 func (h *Handler) safeConfigFor(u *model.WorkbenchUser) config.SafeConfigForWeb {
 	out := h.cfg.ToSafeWeb()
 	actor := service.ActorFromUser(u)
-	dev := h.svc.GetDevProfile(actor.OpenID)
+	dev := h.svc.EffectiveDevProfile(actor.OpenID)
 	if strings.TrimSpace(dev.DeveloperName) == "" {
 		dev.DeveloperName = actor.Name
 	}
 	out.Developer = config.MaskDeveloperProfile(dev)
-	if u == nil || u.Role != model.RoleAdmin {
+	if !h.canManageProject(u) {
 		out = out.ForMember()
+	} else if h.project != nil {
+		out.Feishu.AppID, out.Feishu.AppSecret, out.Feishu.BaseURL, out.Feishu.OAuthRedirectURI = "", "", "", ""
+		out.Server = config.ServerConfig{Mock: out.Server.Mock}
 	}
 	return out
 }
@@ -499,6 +515,10 @@ func (h *Handler) handleConfig(w http.ResponseWriter, r *http.Request) {
 			"data": h.safeConfigFor(u),
 		})
 	case http.MethodPost:
+		if h.project != nil {
+			h.error(w, http.StatusMethodNotAllowed, "请使用项目配置或个人配置接口")
+			return
+		}
 		if u == nil {
 			h.loginRequired(w)
 			return
@@ -512,7 +532,7 @@ func (h *Handler) handleConfig(w http.ResponseWriter, r *http.Request) {
 		isAdmin := u.Role == model.RoleAdmin
 		// 租户级配置（飞书应用、群、回调、多维表格等）只有管理员能改
 		if isAdmin {
-			if err := h.cfg.UpdateFromWeb(req); err != nil {
+			if err := h.svc.SaveProjectSettings(req); err != nil {
 				h.error(w, http.StatusInternalServerError, "保存配置失败: "+err.Error())
 				return
 			}
@@ -600,8 +620,13 @@ func (h *Handler) handleSyncBitable(w http.ResponseWriter, r *http.Request) {
 
 	onlyMine := r.URL.Query().Get("only_mine") == "true"
 	forceRefresh := r.URL.Query().Get("force") != "false"
-	if !h.cfg.Snapshot().Bitable.Enabled {
-		h.json(w, http.StatusOK, map[string]any{"code": 0, "msg": "多维表格同步已关闭", "data": map[string]bool{"skipped": true}})
+	snap := h.cfg.Snapshot()
+	if !snap.Bitable.Enabled || (h.project != nil && (snap.Bitable.AppToken == "" || snap.Bitable.TableID == "")) {
+		msg := "多维表格同步已关闭"
+		if snap.Bitable.Enabled {
+			msg = "当前项目尚未配置开发数据源"
+		}
+		h.json(w, http.StatusOK, map[string]any{"code": 0, "msg": msg, "data": map[string]bool{"skipped": true}})
 		return
 	}
 	count, reused, err := h.svc.SyncFromBitableAfter(false, forceRefresh, syncRequestedAt(r.Context()))
@@ -813,22 +838,9 @@ func (h *Handler) handleStatusOptions(w http.ResponseWriter, r *http.Request) {
 		h.error(w, http.StatusMethodNotAllowed, "Method not allowed")
 		return
 	}
-	opts, err := h.svc.GetStatusOptions()
-	if err != nil {
-		h.serviceError(w, http.StatusBadGateway, "获取开发状态选项失败: ", err)
-		return
-	}
-	if opts == nil {
-		opts = []string{}
-	}
-	snap := h.cfg.Snapshot()
-	h.json(w, http.StatusOK, map[string]interface{}{
-		"code": 0,
-		"data": map[string]interface{}{
-			"options":    opts,
-			"option_ids": h.svc.GetStatusOptionIDs(),
-			"field":      snap.Bitable.FieldMapping.Status,
-		},
+	names, ids, field := h.svc.StatusOptions()
+	h.json(w, http.StatusOK, map[string]any{
+		"code": 0, "data": map[string]any{"options": names, "option_ids": ids, "field": field},
 	})
 }
 
@@ -1458,7 +1470,7 @@ func (h *Handler) handleTaskCell(w http.ResponseWriter, r *http.Request, taskID 
 		h.error(w, http.StatusBadRequest, "参数解析失败: "+err.Error())
 		return
 	}
-	updated, err := h.svc.EditTaskCell(service.ActorFromUser(u), u.Role == model.RoleAdmin, taskID, req.Field, req.Value)
+	updated, err := h.svc.EditTaskCell(service.ActorFromUser(u), h.canManageProject(u), taskID, req.Field, req.Value)
 	if err != nil {
 		h.error(w, cellErrStatus(err), err.Error())
 		return
@@ -1655,7 +1667,18 @@ func (h *Handler) handleWorkspaceLinks(w http.ResponseWriter, r *http.Request) {
 		scope := r.URL.Query().Get("scope")
 		var list []model.WorkspaceLink
 		var err error
+		if h.project != nil {
+			if projID != "" && projID != h.project.ID {
+				h.error(w, http.StatusNotFound, "项目不存在")
+				return
+			}
+			projID = h.project.ID
+		}
 		if projID != "" {
+			if projID != "default" && h.project == nil {
+				h.error(w, http.StatusNotFound, "项目不存在")
+				return
+			}
 			list, err = h.svc.GetMergedWorkspaceLinks(actor, projID, scope)
 		} else {
 			list, err = h.svc.GetWorkspaceLinks(actor, scope)

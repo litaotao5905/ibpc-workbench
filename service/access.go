@@ -70,12 +70,12 @@ func (s *WorkbenchService) personalAuth(openID string) *model.FeishuUserAuth {
 	if openID == "" {
 		return nil
 	}
-	if a := s.store.GetUserAuthByOpenID(openID); a != nil {
+	if a := s.accountStore.GetUserAuthByOpenID(openID); a != nil {
 		return a
 	}
 	// 旧数据只有一条没有 open_id 的个人令牌（单用户时代遗留）：它属于当时唯一的用户，即种子管理员，
 	// 不能再给其他人使用，否则别人会以管理员的身份发消息。
-	legacy := s.store.GetUserAuth()
+	legacy := s.accountStore.GetUserAuth()
 	if legacy != nil && legacy.OpenID == "" && openID == model.SeedAdminOpenID {
 		return legacy
 	}
@@ -94,7 +94,7 @@ func samePersonalAuth(a, b *model.FeishuUserAuth) bool {
 }
 
 func (s *WorkbenchService) persistPersonalAuth(auth *model.FeishuUserAuth) error {
-	if err := s.store.SaveUserAuth(auth); err != nil {
+	if err := s.accountStore.SaveUserAuth(auth); err != nil {
 		log.Printf("⚠️ 保存个人授权信息失败: %v", err)
 		return err
 	}
@@ -112,7 +112,7 @@ func (s *WorkbenchService) CompleteLogin(code, redirectURI string) (*model.Workb
 	if auth == nil || strings.TrimSpace(auth.OpenID) == "" {
 		return nil, nil, fmt.Errorf("飞书未返回 open_id，无法登录")
 	}
-	user, err := s.store.AdmitOAuthUser(auth)
+	user, err := s.accountStore.AdmitOAuthUser(auth)
 	if err != nil {
 		if errors.Is(err, model.ErrNotMember) {
 			return nil, nil, &LoginDeniedError{OpenID: auth.OpenID, Name: auth.Name}
@@ -122,7 +122,7 @@ func (s *WorkbenchService) CompleteLogin(code, redirectURI string) (*model.Workb
 	if err := s.persistPersonalAuth(auth); err != nil {
 		return nil, nil, err
 	}
-	sess, err := s.store.CreateSession(user.OpenID)
+	sess, err := s.accountStore.CreateSession(user.OpenID)
 	if err != nil {
 		return nil, nil, err
 	}
@@ -186,17 +186,20 @@ func (s *WorkbenchService) ClearUserAuth(openID string) error {
 	if openID == "" {
 		return ErrNoActor
 	}
+	if err := s.accountStore.DeleteUserAuth(openID); err != nil {
+		return err
+	}
 	if cur := s.client.GetUserAuth(); cur != nil && (cur.OpenID == openID || cur.OpenID == "") {
 		s.client.SetUserAuth(nil)
 	}
-	return s.store.DeleteUserAuth(openID)
+	return nil
 }
 
 // KeepPersonalAuthsFresh 轮流续期每个用户的个人令牌。无任何授权时与单用户保活一样返回 nil。
 func (s *WorkbenchService) KeepPersonalAuthsFresh() error {
 	s.actorMu.Lock()
 	defer s.actorMu.Unlock()
-	list := s.store.ListUserAuths()
+	list := s.accountStore.ListUserAuths()
 	defer s.activateLocked("")
 	var first error
 	for _, a := range list {
@@ -213,11 +216,11 @@ func (s *WorkbenchService) MockLogin() (*model.WorkbenchUser, *model.Session, er
 	if !s.cfg.Snapshot().Server.Mock {
 		return nil, nil, ErrMockLoginDisabled
 	}
-	u := s.store.UserByOpenID(model.SeedAdminOpenID)
+	u := s.accountStore.UserByOpenID(model.SeedAdminOpenID)
 	if u == nil {
 		return nil, nil, fmt.Errorf("种子管理员不存在")
 	}
-	sess, err := s.store.CreateSession(u.OpenID)
+	sess, err := s.accountStore.CreateSession(u.OpenID)
 	if err != nil {
 		return nil, nil, err
 	}
@@ -226,30 +229,30 @@ func (s *WorkbenchService) MockLogin() (*model.WorkbenchUser, *model.Session, er
 
 // SessionUser 解析会话对应的登录用户。
 func (s *WorkbenchService) SessionUser(sessionID string) *model.WorkbenchUser {
-	return s.store.SessionUser(sessionID)
+	return s.accountStore.SessionUser(sessionID)
 }
 
 // DeleteSession 吊销登录会话。
 func (s *WorkbenchService) DeleteSession(sessionID string) error {
-	return s.store.DeleteSession(sessionID)
+	return s.accountStore.DeleteSession(sessionID)
 }
 
 // CreateSession 为测试或登录流程签发会话。open_id 必须已是成员。
 func (s *WorkbenchService) CreateSession(openID string) (*model.Session, error) {
-	return s.store.CreateSession(openID)
+	return s.accountStore.CreateSession(openID)
 }
 
 // ListWorkbenchUsers 成员列表。
 func (s *WorkbenchService) ListWorkbenchUsers() []*model.WorkbenchUser {
-	return s.store.ListWorkbenchUsers()
+	return s.accountStore.ListWorkbenchUsers()
 }
 
 // UpsertWorkbenchUser 新增或调整成员角色。
 func (s *WorkbenchService) UpsertWorkbenchUser(openID, name, role string) (*model.WorkbenchUser, error) {
-	return s.store.UpsertWorkbenchUser(openID, name, role)
+	return s.accountStore.UpsertWorkbenchUser(openID, name, role)
 }
 
 // RemoveWorkbenchUser 移除成员。
 func (s *WorkbenchService) RemoveWorkbenchUser(openID string) error {
-	return s.store.RemoveWorkbenchUser(openID)
+	return s.accountStore.RemoveWorkbenchUser(openID)
 }

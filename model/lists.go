@@ -15,11 +15,14 @@ type ListDef struct {
 	TitleField     string    `json:"title_field,omitempty"`     // 发起会话时作为标题的字段；空=第一个文本字段
 	PromptTemplate string    `json:"prompt_template,omitempty"` // 首次发起会话指令模板，支持 {字段名} 变量
 	Editable       bool      `json:"editable"`                  // 允许创建和编辑记录
+	Kind           string    `json:"kind,omitempty"`            // development uses the task-oriented view
 	AllowDispatch  bool      `json:"allow_dispatch"`            // 行上显示「发起会话」
 	SourceURL      string    `json:"source_url,omitempty"`      // 管理员粘贴的原始链接
 	CreatedAt      time.Time `json:"created_at"`
 	UpdatedAt      time.Time `json:"updated_at"`
 }
+
+const ListKindDevelopment = "development"
 
 // ListField 清单字段定义（同步时写入）
 type ListField struct {
