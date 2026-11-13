@@ -927,6 +927,21 @@ func (s *WorkbenchService) DispatchTask(actor Actor, req model.DispatchTaskReq) 
 	}
 	snap := s.cfg.Snapshot()
 
+	// 通用清单方式选中的开发清单条目（list_id=dev）并入开发项绑定（过渡期绑定仍以 TaskIDs 落库，并镜像进 SourceItems）
+	var restItems []model.SourceItem
+	for _, it := range req.SourceItems {
+		if it.ListID == model.DevListID && strings.TrimSpace(it.RecordID) != "" {
+			req.TaskIDs = append(req.TaskIDs, s.devTaskIDByRecord(it.RecordID))
+			continue
+		}
+		restItems = append(restItems, it)
+	}
+	req.SourceItems = restItems
+	if req.SourceListID == model.DevListID && strings.TrimSpace(req.SourceRecordID) != "" {
+		req.TaskIDs = append(req.TaskIDs, s.devTaskIDByRecord(req.SourceRecordID))
+		req.SourceListID, req.SourceRecordID = "", ""
+	}
+
 	// 开发清单条目（多选）：TaskID 与 TaskIDs 合并去重，第一个为主开发项
 	var task *model.Task
 	var boundIDs, boundCodes []string
@@ -2316,4 +2331,15 @@ func sameListItems(devCount int, src []model.SourceItem) bool {
 		}
 	}
 	return true
+}
+
+// devTaskIDByRecord 开发清单条目 record_id 对应的开发项 ID：本地有该行的开发项时用其 ID，否则按 task_bt_<record_id> 约定
+func (s *WorkbenchService) devTaskIDByRecord(recordID string) string {
+	recordID = strings.TrimSpace(recordID)
+	for _, t := range s.store.GetAllTasks() {
+		if t.BitableRecordID == recordID {
+			return t.ID
+		}
+	}
+	return model.DevTaskIDPrefix + recordID
 }

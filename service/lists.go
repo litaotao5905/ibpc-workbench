@@ -82,6 +82,15 @@ func (s *WorkbenchService) ListData(id string) (*model.ListCache, bool, error) {
 		return nil, false, ErrListNotFound
 	}
 	if def.Kind == model.ListKindDevelopment {
+		// 开发清单与其他清单一样走通用清单同步；通用缓存尚无数据（如 mock 模式、首次同步前）时，
+		// 过渡期用任务链路的本地数据兜底。
+		if cache := s.store.GetListCache(id); cache != nil && len(cache.Records) > 0 {
+			st := s.listState()
+			st.mu.Lock()
+			running := st.running[id]
+			st.mu.Unlock()
+			return cache, running, nil
+		}
 		fields := make([]model.ListField, 0)
 		types := make(map[string]int)
 		for _, field := range s.GetBitableFields() {
@@ -460,9 +469,7 @@ func (s *WorkbenchService) SyncAllLists() {
 		return
 	}
 	for _, d := range s.store.ListListDefs() {
-		if d.Kind != model.ListKindDevelopment {
-			s.TriggerListSync(d.ID, "")
-		}
+		s.TriggerListSync(d.ID, "")
 	}
 }
 
@@ -503,7 +510,8 @@ func (s *WorkbenchService) resolveSourceItems(in []model.SourceItem) ([]model.So
 			return nil, fmt.Errorf("清单不存在: %s", items[i].ListID)
 		}
 		if items[i].Title == "" {
-			items[i].Title = listRecordTitle(def, s.store.GetListCache(def.ID), items[i].RecordID)
+			cache, _, _ := s.ListData(def.ID)
+			items[i].Title = listRecordTitle(def, cache, items[i].RecordID)
 		}
 	}
 	return items, nil
@@ -522,10 +530,7 @@ type ListItem struct {
 func (s *WorkbenchService) AllListItems() []ListItem {
 	var out []ListItem
 	for _, def := range s.store.ListListDefs() {
-		if def.Kind == model.ListKindDevelopment {
-			continue
-		}
-		cache := s.store.GetListCache(def.ID)
+		cache, _, _ := s.ListData(def.ID)
 		if cache == nil {
 			continue
 		}

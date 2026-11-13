@@ -30,8 +30,28 @@ func TestDispatchTask_MultiTasksAndSourceItems(t *testing.T) {
 		t.Fatal(err)
 	}
 	svc.WaitListSync(d.ID, 5*time.Second)
-	if items := svc.AllListItems(); len(items) != 2 || items[1].Title != "需求二" || items[0].ListName != "需求" {
-		t.Fatalf("候选条目不对: %+v", items)
+	var items []ListItem
+	devItems := 0
+	for _, it := range svc.AllListItems() {
+		if it.ListID == model.DevListID {
+			devItems++
+			continue
+		}
+		items = append(items, it)
+	}
+	if len(items) != 2 || items[1].Title != "需求二" || items[0].ListName != "需求" || devItems == 0 {
+		t.Fatalf("候选条目不对（开发清单条目也应作为通用条目出现）: %+v dev=%d", items, devItems)
+	}
+
+	// 以通用清单方式选开发清单条目（list_id=dev）发起：并入开发项绑定
+	byItem, _, err := svc.DispatchTask(testAdmin, model.DispatchTaskReq{
+		SourceItems: []model.SourceItem{{ListID: model.DevListID, RecordID: "rec_demo_001"}},
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !slices.Equal(byItem.TaskIDs, []string{"task_001"}) { // mock 开发项 ID 非 task_bt_ 前缀，真实数据会镜像进 SourceItems
+		t.Fatalf("按 dev 条目发起绑定不对: ids=%v items=%+v", byItem.TaskIDs, byItem.SourceItems)
 	}
 
 	// 开发清单条目与可配置清单条目混选：拒绝（问题45：不能跨清单发起会话）
