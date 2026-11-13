@@ -14,6 +14,7 @@ type ListDef struct {
 	SummaryField   string    `json:"summary_field,omitempty"`   // 留空时追加到说明类文本字段
 	TitleField     string    `json:"title_field,omitempty"`     // 发起会话时作为标题的字段；空=第一个文本字段
 	AssigneeField  string    `json:"assignee_field,omitempty"`  // 负责人字段：「和我相关」按它判断；空=不提供该筛选
+	ParentField    string    `json:"parent_field,omitempty"`    // 父子关联字段（单向/双向关联本表）：设置后清单按树形显示；空=平铺
 	PromptTemplate string    `json:"prompt_template,omitempty"` // 首次发起会话指令模板，支持 {字段名} 变量
 	Editable       bool      `json:"editable"`                  // 允许创建和编辑记录
 	Kind           string    `json:"kind,omitempty"`            // development uses the task-oriented view

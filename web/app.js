@@ -5400,7 +5400,8 @@ function dispItemLabel(it) {
 // 会话关联的可配置清单条目（兼容旧的单来源字段）
 function convSourceItems(c) {
   if (!c) return [];
-  const items = Array.isArray(c.source_items) ? c.source_items.slice() : [];
+  // 开发清单条目（list_id=dev）过渡期仍按 task_ids 展示，这里排除，避免重复
+  const items = Array.isArray(c.source_items) ? c.source_items.filter(it => it.list_id !== DEV_LIST_ID) : [];
   if (c.source_list_id && c.source_record_id && !items.some(it => it.list_id === c.source_list_id && it.record_id === c.source_record_id)) {
     items.unshift({ list_id: c.source_list_id, record_id: c.source_record_id, title: '' });
   }

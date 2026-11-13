@@ -170,8 +170,14 @@ func (s *Store) load() error {
 	}
 	s.data = parsed
 	s.ensureMapsLocked()
-	s.migrateBindingsLocked()
+	devMigrated := s.migrateBindingsLocked()
 	changed := s.migrateUserAuthLocked()
+	if devMigrated {
+		if err := s.backupBeforeDevMigrationLocked(data); err != nil {
+			return fmt.Errorf("迁移开发清单绑定前备份数据文件失败: %w", err)
+		}
+		changed = true
+	}
 	if s.discardLegacyDevDocLocked() {
 		changed = true
 	}
@@ -620,7 +626,8 @@ func convBelongsToTask(c *model.Conversation, taskID, taskCodeUpper string) bool
 
 // migrateBindingsLocked 旧数据（只有 task_id / task_code）迁移为绑定列表；只有编号的旧绑定按编号找回开发项 ID。
 // 只改内存，下次写入时一并落盘。调用方须持有写锁。
-func (s *Store) migrateBindingsLocked() {
+func (s *Store) migrateBindingsLocked() bool {
+	devChanged := false
 	for _, c := range s.data.Conversations {
 		if c == nil {
 			continue
@@ -630,9 +637,23 @@ func (s *Store) migrateBindingsLocked() {
 				c.TaskID = t.ID
 			}
 		}
+		before := c.DevRecordIDs()
 		c.NormalizeBinding()
 		c.NormalizeSources()
+		if !slices.Equal(before, c.DevRecordIDs()) {
+			devChanged = true
+		}
 	}
+	return devChanged
+}
+
+// backupBeforeDevMigrationLocked 开发清单绑定首次镜像进 source_items 前，把原数据文件复制一份 <file>.bak-q48（已存在则不覆盖）。
+func (s *Store) backupBeforeDevMigrationLocked(raw []byte) error {
+	bak := s.filePath + ".bak-q48"
+	if _, err := os.Stat(bak); err == nil {
+		return nil
+	}
+	return writeFileAtomic(bak, raw, 0o600)
 }
 
 func (s *Store) taskByCodeLocked(code string) *model.Task {

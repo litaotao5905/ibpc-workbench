@@ -238,7 +238,8 @@ type Conversation struct {
 	// 旧字段，读取时由 NormalizeSources 迁移进 SourceItems 后清空。
 	SourceListID   string `json:"source_list_id,omitempty"`
 	SourceRecordID string `json:"source_record_id,omitempty"`
-	// SourceItems 关联的可配置清单条目（多对多；开发清单条目仍走 TaskIDs）
+	// SourceItems 关联的清单条目（多对多）。开发清单条目（list_id="dev"）由 NormalizeBinding 按 TaskIDs 镜像生成，
+	// 过渡期 TaskIDs 仍是开发清单绑定的权威来源。
 	SourceItems []SourceItem `json:"source_items,omitempty"`
 
 	Title         string    `json:"title"`                    // 会话主题
@@ -317,13 +318,13 @@ func (c *Conversation) NormalizeSources() {
 	c.SourceItems = NormalizeSourceItems(items)
 }
 
-// NormalizeSourceItems 去掉空项、开发清单项与重复项（按 清单ID+record_id），保留先后顺序；重复项保留首个非空标题
+// NormalizeSourceItems 去掉空项与重复项（按 清单ID+record_id），保留先后顺序；重复项保留首个非空标题
 func NormalizeSourceItems(items []SourceItem) []SourceItem {
 	var out []SourceItem
 	idx := map[string]int{}
 	for _, it := range items {
 		it.ListID, it.RecordID, it.Title = strings.TrimSpace(it.ListID), strings.TrimSpace(it.RecordID), strings.TrimSpace(it.Title)
-		if it.ListID == "" || it.RecordID == "" || it.ListID == DevListID {
+		if it.ListID == "" || it.RecordID == "" {
 			continue
 		}
 		k := it.ListID + "\x00" + it.RecordID
@@ -444,10 +445,59 @@ func (c *Conversation) NormalizeBinding() {
 	if len(ids) == 0 {
 		// 没有任何开发项 ID：保留只识别出编号的旧绑定（TaskCode），由编号匹配归属
 		c.TaskIDs, c.TaskCodes, c.TaskID = nil, nil, ""
+		c.syncDevSourceItems()
 		return
 	}
 	c.TaskIDs, c.TaskCodes = ids, codes
 	c.TaskID, c.TaskCode = ids[0], codes[0]
+	c.syncDevSourceItems()
+}
+
+// DevTaskIDPrefix 开发清单条目在 TaskIDs 里的 ID 前缀（task_bt_<record_id>）
+const DevTaskIDPrefix = "task_bt_"
+
+// syncDevSourceItems 按 TaskIDs 重建 SourceItems 中的开发清单条目（list_id="dev"，record_id=多维表格 record_id），
+// 其他清单条目保持不变。保留已有标题快照，标题为空时用开发编号兜底。幂等。
+func (c *Conversation) syncDevSourceItems() {
+	titles := map[string]string{}
+	var others []SourceItem
+	for _, it := range c.SourceItems {
+		if it.ListID == DevListID {
+			if it.Title != "" {
+				titles[it.RecordID] = it.Title
+			}
+			continue
+		}
+		others = append(others, it)
+	}
+	var dev []SourceItem
+	for i, id := range c.TaskIDs {
+		rid, ok := strings.CutPrefix(id, DevTaskIDPrefix)
+		if !ok || rid == "" {
+			continue
+		}
+		title := titles[rid]
+		if title == "" && i < len(c.TaskCodes) {
+			title = c.TaskCodes[i]
+		}
+		dev = append(dev, SourceItem{ListID: DevListID, RecordID: rid, Title: title})
+	}
+	if len(dev) == 0 && len(others) == 0 {
+		c.SourceItems = nil
+		return
+	}
+	c.SourceItems = append(dev, others...)
+}
+
+// DevRecordIDs 会话绑定的开发清单条目 record_id（按绑定顺序）
+func (c *Conversation) DevRecordIDs() []string {
+	var out []string
+	for _, it := range c.SourceItems {
+		if it.ListID == DevListID {
+			out = append(out, it.RecordID)
+		}
+	}
+	return out
 }
 
 func isNoTask(id string) bool {

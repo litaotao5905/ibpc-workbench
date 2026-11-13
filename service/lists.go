@@ -29,6 +29,7 @@ type ListDefInput struct {
 	SummaryField   *string `json:"summary_field"`
 	TitleField     string  `json:"title_field"`
 	AssigneeField  *string `json:"assignee_field"`
+	ParentField    *string `json:"parent_field"`
 	PromptTemplate string  `json:"prompt_template"`
 	Editable       *bool   `json:"editable"`
 	AllowDispatch  *bool   `json:"allow_dispatch"`
@@ -258,6 +259,9 @@ func (s *WorkbenchService) UpdateList(actor Actor, id string, in ListDefInput) (
 		if in.AssigneeField != nil {
 			d.AssigneeField = strings.TrimSpace(*in.AssigneeField)
 		}
+		if in.ParentField != nil {
+			d.ParentField = strings.TrimSpace(*in.ParentField)
+		}
 		d.PromptTemplate = strings.TrimSpace(in.PromptTemplate)
 		if in.Editable != nil {
 			d.Editable = *in.Editable
@@ -309,6 +313,9 @@ func (s *WorkbenchService) updateDevelopmentList(_ Actor, current *model.ListDef
 	}
 	out, err := s.store.UpdateListDef(current.ID, func(d *model.ListDef) {
 		d.PromptTemplate = strings.TrimSpace(in.PromptTemplate)
+		if in.ParentField != nil {
+			d.ParentField = strings.TrimSpace(*in.ParentField)
+		}
 		if url != "" {
 			d.SourceURL = url
 		}

@@ -131,7 +131,12 @@ func (s *WorkbenchService) summaryDestination(actor Actor, admin bool, conv *mod
 
 func (s *WorkbenchService) summaryDestinationWithField(actor Actor, admin bool, conv *model.Conversation, target SummaryTarget, chosenField string) (summaryDestination, error) {
 	conv.NormalizeSources()
-	candidates := append([]model.SourceItem(nil), conv.SourceItems...)
+	var candidates []model.SourceItem
+	for _, it := range conv.SourceItems {
+		if it.ListID != model.DevListID { // 开发清单条目下面按已同步的开发项补入（过渡期）
+			candidates = append(candidates, it)
+		}
+	}
 	tasks := make(map[string]*model.Task)
 	if conv.HasBinding() {
 		for _, task := range s.store.GetAllTasks() {

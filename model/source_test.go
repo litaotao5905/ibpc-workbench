@@ -9,7 +9,7 @@ func TestNormalizeSources_MigratesLegacyAndDedupes(t *testing.T) {
 	if c.SourceListID != "" || c.SourceRecordID != "" {
 		t.Fatalf("旧字段应清空: %+v", c)
 	}
-	if len(c.SourceItems) != 2 || c.SourceItems[0] != (SourceItem{"l1", "r1", "甲"}) || c.SourceItems[1].RecordID != "r2" {
+	if len(c.SourceItems) != 3 || c.SourceItems[0] != (SourceItem{"l1", "r1", "甲"}) || c.SourceItems[1] != (SourceItem{ListID: "dev", RecordID: "x"}) || c.SourceItems[2].RecordID != "r2" {
 		t.Fatalf("迁移/去重不对: %+v", c.SourceItems)
 	}
 	if !c.HasSource("l2", "r2") || c.HasSource("l2", "r9") {
