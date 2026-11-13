@@ -25,8 +25,9 @@ func (h *Handler) handleConversationSummary(w http.ResponseWriter, r *http.Reque
 		return
 	}
 	var req struct {
-		Action  string `json:"action"`
-		Summary string `json:"summary"`
+		Action       string `json:"action"`
+		Summary      string `json:"summary"`
+		SummaryField string `json:"summary_field"`
 		service.SummaryTarget
 	}
 	if err := json.NewDecoder(r.Body).Decode(&req); err != nil {
@@ -46,7 +47,7 @@ func (h *Handler) handleConversationSummary(w http.ResponseWriter, r *http.Reque
 		}
 		h.json(w, http.StatusOK, map[string]interface{}{"code": 0, "data": map[string]string{"summary": summary}})
 	case "apply":
-		target, err := h.svc.ApplyConversationSummary(ctx, actor, u.Role == model.RoleAdmin, convID, req.SummaryTarget, req.Summary)
+		target, err := h.svc.ApplyConversationSummaryWithField(ctx, actor, u.Role == model.RoleAdmin, convID, req.SummaryTarget, req.Summary, req.SummaryField)
 		if err != nil {
 			h.summaryError(w, err)
 			return

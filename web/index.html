@@ -418,6 +418,10 @@
             <select id="conversationSummaryTarget" class="form-select" required></select>
           </div>
           <div class="form-group">
+            <label for="conversationSummaryField">写入字段</label>
+            <select id="conversationSummaryField" class="form-select"></select>
+          </div>
+          <div class="form-group">
             <label for="conversationSummaryText">总结正文（最多 150 字）</label>
             <textarea id="conversationSummaryText" rows="5" required></textarea>
           </div>
@@ -773,7 +777,7 @@
 
             <!-- Pane: 菜单管理（可配置清单） -->
             <div class="pane admin-only" id="settingsPaneLists">
-              <p class="section-intro">在左侧「开发清单」下方增加只读清单菜单。粘贴多维表格数据表链接（<code>/base/…?table=tbl…</code> 或知识库 <code>/wiki/…?table=tbl…</code>），保存后立即同步一次，之后每 5 分钟后台同步。开发清单固定在第 1 位，不在此管理。</p>
+              <p class="section-intro">在左侧「开发清单」下方增加只读清单菜单。粘贴多维表格数据表链接（<code>/base/…?table=tbl…</code> 或知识库 <code>/wiki/…?table=tbl…</code>），保存后立即同步一次，之后每 5 分钟后台同步。支持添加多维表格清单并自定义排序与回写字段。</p>
               <div class="gl-admin-bar"><button type="button" class="btn btn-primary btn-sm" id="glAdminAdd">＋ 新增清单</button></div>
               <div id="glAdminTable" class="member-table-wrap"></div>
               <form id="glAdminForm" class="gl-admin-form" hidden>

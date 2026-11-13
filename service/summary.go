@@ -126,6 +126,10 @@ type summaryDestination struct {
 }
 
 func (s *WorkbenchService) summaryDestination(actor Actor, admin bool, conv *model.Conversation, target SummaryTarget) (summaryDestination, error) {
+	return s.summaryDestinationWithField(actor, admin, conv, target, "")
+}
+
+func (s *WorkbenchService) summaryDestinationWithField(actor Actor, admin bool, conv *model.Conversation, target SummaryTarget, chosenField string) (summaryDestination, error) {
 	conv.NormalizeSources()
 	candidates := append([]model.SourceItem(nil), conv.SourceItems...)
 	tasks := make(map[string]*model.Task)
@@ -175,11 +179,16 @@ func (s *WorkbenchService) summaryDestination(actor Actor, admin bool, conv *mod
 		}
 		dest.appToken, dest.tableID = def.AppToken, def.TableID
 		fields = s.store.GetListCache(def.ID).Fields
-		if def.SummaryField != "" {
+		if chosenField != "" {
+			names = []string{chosenField}
+		} else if def.SummaryField != "" {
 			names = []string{def.SummaryField}
 		}
 	}
-	dest.appendText = item.ListID == model.DevListID || len(names) == 0
+	if chosenField != "" && item.ListID == model.DevListID {
+		names = []string{chosenField}
+	}
+	dest.appendText = (item.ListID == model.DevListID && chosenField == "") || len(names) == 0
 	if dest.appendText {
 		names = append(names, "说明", "描述", "备注", "需求说明", "任务描述", "需求描述", "详细说明")
 	}
@@ -208,6 +217,10 @@ func summaryTextField(f model.ListField) bool {
 }
 
 func (s *WorkbenchService) ApplyConversationSummary(ctx context.Context, actor Actor, admin bool, convID string, target SummaryTarget, text string) (SummaryTarget, error) {
+	return s.ApplyConversationSummaryWithField(ctx, actor, admin, convID, target, text, "")
+}
+
+func (s *WorkbenchService) ApplyConversationSummaryWithField(ctx context.Context, actor Actor, admin bool, convID string, target SummaryTarget, text string, chosenField string) (SummaryTarget, error) {
 	text, err := validateSummary(text)
 	if err != nil {
 		return SummaryTarget{}, err
@@ -229,7 +242,7 @@ func (s *WorkbenchService) ApplyConversationSummary(ctx context.Context, actor A
 			return
 		}
 		var dest summaryDestination
-		dest, err = s.summaryDestination(actor, admin, conv, target)
+		dest, err = s.summaryDestinationWithField(actor, admin, conv, target, chosenField)
 		if err != nil {
 			return
 		}

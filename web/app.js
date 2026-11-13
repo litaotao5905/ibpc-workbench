@@ -466,9 +466,12 @@ function setupMarkedRenderer() {
     gfm: true,
     breaks: true,
     renderer: {
-      // 原始 HTML（块级与行内）一律按文本转义输出
+      // 允许安全的分隔符与换行标签，其余一律按文本转义
       html(tokenOrHtml) {
-        return escapeHTML(tokenText(tokenOrHtml));
+        const raw = tokenText(tokenOrHtml).trim();
+        if (/^<hr\s*\/?>$/i.test(raw)) return '<hr/>';
+        if (/^<br\s*\/?>$/i.test(raw)) return '<br/>';
+        return escapeHTML(raw);
       },
       link(tokenOrHref, title, text) {
         const isTok = tokenOrHref && typeof tokenOrHref === 'object';
@@ -538,6 +541,12 @@ function setupMarkedRenderer() {
 // 若不处理，后面那一行单独的闭合 ``` 会被当成新的开口 fence，后续正文（含 GFM 表格）会整段掉进 TEXT 代码块。
 function normalizeMarkdownSource(src) {
   let s = String(src ?? '');
+  // 将行首全角空格转为两个半角空格，制表符转为 4 个空格，保护列表缩进
+  s = s.replace(/^[\u3000]+/gm, m => '  '.repeat(m.length));
+  s = s.replace(/\t/g, '    ');
+  // 保护在行内单独出现的 <hr> 或 <hr/> 前后换行，避免粘在段落文本中
+  s = s.replace(/([^\n])\s*(<hr\s*\/?>)/gi, '$1\n\n$2');
+  s = s.replace(/(<hr\s*\/?>)\s*([^\n])/gi, '$1\n\n$2');
   // 行中开口 fence（如「重新编译：```plain_text」）拆到下一行
   s = s.replace(/([^\n`])```([\w+-]*)[ \t]*(?:\n|$)/g, '$1\n\n```$2\n');
   // GFM 表格前补空行，避免粘在上一段落后无法识别
@@ -7288,7 +7297,7 @@ function glRenderAdmin() {
   if (!box) return;
   const lists = state.lists || [];
   box.innerHTML = `<table class="member-table gl-admin-table"><thead><tr><th>顺序</th><th>名称</th><th>数据表</th><th>标题字段</th><th>允许编辑</th><th>发起会话</th><th>操作</th></tr></thead><tbody>
-    <tr class="gl-fixed"><td>1</td><td>开发清单</td><td colspan="2">内置（固定第 1 位）</td><td>是</td><td>是</td><td>—</td></tr>
+    <tr class="gl-fixed"><td>1</td><td>开发清单</td><td><code>${escapeHTML(state.config?.bitable?.table_id || "开发清单")}</code></td><td>任务编号</td><td>是</td><td>是</td><td><button type="button" class="btn btn-secondary btn-sm" onclick="switchSettingsTab('bitable'); document.getElementById('cfgBitableTableId')?.focus();">配置表与映射</button></td></tr>
     ${lists.map((l, i) => `<tr data-gl-id="${escapeHTML(l.id)}"><td>${i + 2}</td><td>${escapeHTML(l.name)}</td>
       <td><code>${escapeHTML(l.table_id)}</code>${l.view_id ? ` / <code>${escapeHTML(l.view_id)}</code>` : ''}</td>
       <td>${escapeHTML(l.title_field || '（默认）')}</td><td>${l.editable ? '是' : '否'}</td><td>${l.allow_dispatch ? '是' : '否'}</td>
@@ -7310,6 +7319,7 @@ function bindConversationSummary() {
   const dialog = document.getElementById('conversationSummaryDialog');
   const form = document.getElementById('conversationSummaryForm');
   const target = document.getElementById('conversationSummaryTarget');
+  const fieldSelect = document.getElementById('conversationSummaryField');
   const text = document.getElementById('conversationSummaryText');
   const status = document.getElementById('conversationSummaryStatus');
   const generate = document.getElementById('conversationSummaryGenerate');
@@ -7334,7 +7344,11 @@ function bindConversationSummary() {
     const selected = targets[Number(target.value)];
     const requestId = ++request;
     const body = { action, target_list_id: selected.listId, record_id: selected.recordId };
-    if (action === 'apply') body.summary = text.value.trim();
+    if (action === 'apply') {
+      body.summary = text.value.trim();
+      const chosenField = fieldSelect ? fieldSelect.value : '';
+      if (chosenField) body.summary_field = chosenField;
+    }
     busy = action;
     status.textContent = action === 'generate' ? '正在读取话题消息并生成总结…' : '正在写入多维表格…';
     update();
@@ -7370,6 +7384,26 @@ function bindConversationSummary() {
     busy = '';
     text.value = '';
     target.replaceChildren(...targets.map((item, i) => new Option(item.label, String(i))));
+    async function updateFieldOptions() {
+      if (!fieldSelect) return;
+      const curTarget = targets[Number(target.value)];
+      if (!curTarget) return;
+      fieldSelect.innerHTML = '<option value="">默认（自动追加到说明/描述/备注）</option>';
+      try {
+        let fieldList = [];
+        if (curTarget.listId === DEV_LIST_ID) {
+          fieldList = (state.bitableFields || []).map(f => f.name || f.field_name);
+        } else {
+          const { json } = await apiFetch('/api/lists/' + encodeURIComponent(curTarget.listId) + '/data');
+          fieldList = (json.data?.fields || []).filter(f => !f.read_only).map(f => f.name);
+        }
+        fieldList.forEach(name => {
+          if (name) fieldSelect.appendChild(new Option(name, name));
+        });
+      } catch (e) {}
+    }
+    target.onchange = updateFieldOptions;
+    void updateFieldOptions();
     dialog.showModal();
     void submit('generate');
   });

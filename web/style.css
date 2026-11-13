@@ -1106,7 +1106,8 @@ input[type="checkbox"] { width: 14px; height: 14px; margin: 0; accent-color: var
   font-size: var(--fs-small);
   font-weight: 500;
 }
-.msg-bubble hr { border: 0; border-top: 1px solid var(--border); margin: 12px 0; }
+.msg-bubble hr { border: 0; border-top: 1px solid var(--border); margin: 14px 0; clear: both; }
+.msg-bubble { tab-size: 4; -moz-tab-size: 4; }
 .msg-bubble .md-table-wrap {
   margin: 8px 0;
   max-width: 100%;
