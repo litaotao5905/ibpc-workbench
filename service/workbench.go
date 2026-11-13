@@ -59,6 +59,9 @@ const (
 // bitableRefreshLead 后台同步先让出令牌锁，让同一次打开页面的会话列表先完成，未读标记不排在整表拉取后面。
 var bitableRefreshLead = time.Second
 
+// errActorLockBusy 后台任务没能拿到飞书令牌锁：跳过本轮，不算错误。
+var errActorLockBusy = errors.New("飞书令牌锁正忙，本轮跳过")
+
 type WorkbenchService struct {
 	cfg            *config.AppConfig
 	store          *storage.Store
@@ -533,7 +536,12 @@ func (s *WorkbenchService) runBitableRefresh(openID string, gen uint64) {
 		return
 	}
 	log.Printf("🔄 后台刷新开发清单（页面先显示本地缓存）")
-	s.actorMu.Lock()
+	if !s.actorMu.TryLock() {
+		// 后台任务不排队等锁：锁被别人占着就跳过本轮，下个周期或下次页面打开再来，
+		// 否则一串后台同步会越积越多，把页面请求与登录一起拖慢。
+		log.Printf("ℹ️ 后台刷新开发清单跳过本轮：飞书令牌锁被其他同步占用")
+		return
+	}
 	defer s.actorMu.Unlock()
 	if openID != "" {
 		s.activateLocked(openID)
@@ -1450,7 +1458,10 @@ func (s *WorkbenchService) runThreadSync(conv model.Conversation, openID string,
 	}()
 
 	remote, err := func() ([]*model.Message, error) {
-		s.actorMu.Lock()
+		if !s.actorMu.TryLock() {
+			// 同一理由：消息同步是后台任务，锁被占用就跳过，下次轮询再拉，不排队。
+			return nil, errActorLockBusy
+		}
 		defer s.actorMu.Unlock()
 		if openID != "" {
 			s.activateLocked(openID)
@@ -1464,6 +1475,9 @@ func (s *WorkbenchService) runThreadSync(conv model.Conversation, openID string,
 		return s.fetchThreadMessages(conv.ThreadID, conv.RootMessageID)
 	}()
 	if err != nil {
+		if errors.Is(err, errActorLockBusy) {
+			return
+		}
 		if incremental {
 			log.Printf("⚠️ 增量拉取飞书话题消息失败 (会话 %s)，保留本地消息: %v", conv.ID, err)
 		} else {
@@ -1511,7 +1525,9 @@ func (s *WorkbenchService) TriggerNewMessageCheck() {
 			s.newCheckLastRun = time.Now()
 			s.newCheckMu.Unlock()
 		}()
-		s.actorMu.Lock()
+		if !s.actorMu.TryLock() {
+			return // 后台任务不排队：锁忙就跳过本轮，30 秒后再试
+		}
 		defer s.actorMu.Unlock()
 		s.checkNewMessagesOnce()
 	}()

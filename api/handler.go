@@ -303,16 +303,30 @@ func (h *Handler) guard(next http.HandlerFunc, public bool) http.HandlerFunc {
 	}
 }
 
-// isLocalRead 是否为不访问飞书、只读本地缓存的 GET。写操作和会话列表仍要走飞书令牌锁。
+// isLocalRead 是否为不访问飞书、只读本地缓存的 GET。写操作和确需飞书的读仍要走飞书令牌锁。
+//
+// 后台同步（开发清单 / 清单 / 会话消息）会在 actorMu 内连续调飞书，一轮要十几秒到几十秒。
+// 页面首屏要的会话列表、清单定义与缓存数据、授权状态、个人配置都只读本地缓存，
+// 一旦漏掉就会被整轮同步堵在后面，表现为「刷新页面非常慢」（2026-11-13 反馈）。
 func isLocalRead(r *http.Request) bool {
 	if r.Method != http.MethodGet {
 		return false
 	}
 	switch r.URL.Path {
 	case "/api/auth/me", "/api/config", "/api/tasks",
-		"/api/bitable/fields", "/api/bitable/status-options", "/api/user-avatars":
+		"/api/bitable/fields", "/api/bitable/status-options", "/api/user-avatars",
+		// 会话列表、置顶、可配置清单（定义 / 缓存数据 / 条目）、单元格同步状态、
+		// 本人私密开发信息文档：全部只读本地存储。
+		// 注：/api/feishu/auth/status 依赖中间件按登录用户装载令牌（AuthInfo/GetUserAuth），不能放进来。
+		"/api/conversations", "/api/conversation-pins",
+		"/api/lists", "/api/list-items",
+		"/api/cell-sync", "/api/dev-doc":
 		return true
 	default:
+		// 清单详情/数据（/api/lists/<id>、/api/lists/<id>/data）只读缓存；POST 的 /sync 走不到这里。
+		if strings.HasPrefix(r.URL.Path, "/api/lists/") {
+			return true
+		}
 		return isCachedMessageRead(r)
 	}
 }
