@@ -321,7 +321,7 @@ input[type="checkbox"] { width: 14px; height: 14px; margin: 0; accent-color: var
 .app-container { display: flex; height: 100vh; overflow: hidden; }
 
 .app-sidebar {
-  width: 96px;
+  width: 192px;
   flex-shrink: 0;
   display: flex;
   flex-direction: column;
