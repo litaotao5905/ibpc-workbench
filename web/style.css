@@ -2681,3 +2681,7 @@ body:not(.is-project-mgr) .project-mgr-only { display: none !important; }
 .gl-tree-tog { border: 0; background: none; cursor: pointer; width: 16px; padding: 0; line-height: 20px; color: var(--text-secondary, #666); flex: none; }
 .gl-tree-sp { display: inline-block; width: 16px; flex: none; }
 .gl-tree-ctx { color: var(--text-tertiary, #999); }
+
+.src-detail-card .src-kv { align-items: flex-start; gap: 8px; }
+.src-detail-card .src-kv .detail-k { flex: 0 0 84px; color: var(--text-weak, #8a8f98); }
+.src-detail-card .src-v { flex: 1; min-width: 0; white-space: pre-wrap; word-break: break-word; }

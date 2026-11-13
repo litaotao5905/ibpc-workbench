@@ -3765,6 +3765,12 @@ function renderTaskDetailSidebar() {
   if (WS.tab === 'workspace') renderWorkspace();
 
   const task = state.selectedTask;
+  const srcItems = convSourceItems(currentConv());
+  if (!task && srcItems.length) {
+    el.detailPanelBody.innerHTML = focusTaskSelectHTML() + srcItemsDetailHTML(srcItems);
+    syncFocusTaskSelect();
+    return;
+  }
   if (!task) {
     el.detailPanelBody.innerHTML = focusTaskSelectHTML() + `
       <div class="detail-general-banner">
@@ -8079,4 +8085,40 @@ function bindProjectHandlers() {
       showToast('网络异常: ' + err.message, 'error');
     }
   });
+}
+
+
+// 会话右侧：绑定的清单条目逐条显示全部字段（任何清单都适用）。清单数据按需拉取并缓存在 SRC_DETAIL。
+const SRC_DETAIL = { data: {}, loading: {} };
+function srcDetailData(listId) {
+  if (SRC_DETAIL.data[listId] || SRC_DETAIL.loading[listId]) return SRC_DETAIL.data[listId] || null;
+  SRC_DETAIL.loading[listId] = true;
+  apiFetch(`/api/lists/${encodeURIComponent(listId)}/data`).then(({ json }) => {
+    if (json.code === 0) SRC_DETAIL.data[listId] = json.data;
+  }).catch(() => {}).finally(() => {
+    SRC_DETAIL.loading[listId] = false;
+    if (SRC_DETAIL.data[listId]) renderTaskDetailSidebar();
+  });
+  return null;
+}
+function srcItemsDetailHTML(items) {
+  return items.map(it => {
+    const data = srcDetailData(it.list_id);
+    const recs = data?.records || [];
+    const idx = recs.findIndex(r => r.record_id === it.record_id);
+    const rec = idx >= 0 ? recs[idx] : null;
+    const no = idx >= 0 ? `${listNameOf(it.list_id)} #${idx + 1}` : listNameOf(it.list_id);
+    let body;
+    if (!data) body = '<div class="text-weak">加载中…</div>';
+    else if (!rec) body = '<div class="text-weak">该条目已不在清单中（可能已删除或无权查看）</div>';
+    else body = (data.fields || []).map(f => {
+      const v = String(rec.fields?.[f.name] ?? '').trim();
+      return `<div class="detail-kv src-kv"><span class="detail-k">${escapeHTML(f.name)}</span><span class="src-v">${v ? escapeHTML(v) : '<span class="text-weak">-</span>'}</span></div>`;
+    }).join('');
+    return `<div class="detail-card src-detail-card">
+      <div class="detail-code-row"><span class="code-pill">${escapeHTML(no)}</span></div>
+      <div class="detail-task-title">${escapeHTML(srcItemTitle(it))}</div>
+      ${body}
+    </div>`;
+  }).join('');
 }
