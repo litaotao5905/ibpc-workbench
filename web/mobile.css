@@ -476,17 +476,32 @@
   .method-tips code,
   #oauthCallbackUrlText { word-break: break-all; }
 
+  input:not([type]),
   input[type="text"],
   input[type="number"],
   input[type="password"],
   input[type="search"],
+  input[type="url"],
+  input[type="email"],
+  input[type="tel"],
+  input[type="date"],
+  input[type="datetime-local"],
+  input[type="time"],
   select,
   textarea { font-size: 16px; }
+  input:not([type]),
   input[type="text"],
   input[type="number"],
   input[type="password"],
   input[type="search"],
+  input[type="url"],
+  input[type="email"],
+  input[type="tel"],
+  input[type="date"],
+  input[type="datetime-local"],
+  input[type="time"],
   select { height: 44px; }
+  .form-group label.form-check { height: 44px; }
   input[type="checkbox"] { width: 20px; height: 20px; }
 
   /* 新建会话：整页弹层，底部按钮好按 */

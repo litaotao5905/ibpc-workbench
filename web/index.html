@@ -6,8 +6,8 @@
   <meta name="format-detection" content="telephone=no">
   <meta name="theme-color" content="#3370FF">
   <title>iBPC 开发工作台 - 百胜集团人才发展与蓝筹数字化系统</title>
-  <link rel="stylesheet" href="/style.css?v=20261113merge">
-  <link rel="stylesheet" href="/mobile.css?v=20261102yum">
+  <link rel="stylesheet" href="/style.css?v=20261113q47">
+  <link rel="stylesheet" href="/mobile.css?v=20261113q47">
   <link rel="icon" type="image/png" sizes="32x32" href="/favicon-yumchina.png?v=20261102yum">
   <link rel="icon" type="image/png" sizes="64x64" href="/icons/icon-64.png?v=20261102yum">
   <link rel="icon" type="image/png" sizes="192x192" href="/icons/icon-192.png?v=20261102yum">
@@ -555,14 +555,14 @@
             <div class="pane" id="settingsPaneProjectProfile">
               <p class="section-intro" id="projectProfileTitle"></p>
               <div class="form-grid-2">
-                <div class="form-group"><label for="projectProfileName">开发人员筛选标识</label><input id="projectProfileName" placeholder="留空沿用个人默认标识"></div>
-                <div class="form-group"><label for="projectProfileHost">项目专属开发机</label><input id="projectProfileHost" placeholder="留空沿用默认开发机"></div>
+                <div class="form-group"><label for="projectProfileName">开发人员筛选标识</label><input id="projectProfileName" type="text" placeholder="留空沿用个人默认标识"></div>
+                <div class="form-group"><label for="projectProfileHost">项目专属开发机</label><input id="projectProfileHost" type="text" placeholder="留空沿用默认开发机"></div>
                 <div class="form-group"><label for="projectProfilePort">SSH 端口</label><input id="projectProfilePort" type="number" placeholder="22"></div>
-                <div class="form-group"><label for="projectProfileUser">SSH 账号</label><input id="projectProfileUser"></div>
+                <div class="form-group"><label for="projectProfileUser">SSH 账号</label><input id="projectProfileUser" type="text"></div>
                 <div class="form-group"><label for="projectProfilePassword">SSH 密码</label><input id="projectProfilePassword" type="password" autocomplete="new-password" placeholder="保持不变请留空"></div>
                 <div class="form-group"><label for="projectProfileKey">SSH 私钥</label><textarea id="projectProfileKey" rows="2" autocomplete="off" placeholder="保持不变请留空"></textarea></div>
-                <div class="form-group"><label for="projectProfileDir">远程工作目录</label><input id="projectProfileDir"></div>
-                <div class="form-group"><label><input id="projectUseDefaultHost" type="checkbox"> 沿用个人默认开发机</label></div>
+                <div class="form-group"><label for="projectProfileDir">远程工作目录</label><input id="projectProfileDir" type="text"></div>
+                <div class="form-group form-group-check"><label class="form-check"><input id="projectUseDefaultHost" type="checkbox"> 沿用个人默认开发机</label></div>
               </div>
               <section class="form-section">
                 <div class="form-section-head"><h4>项目专属 Git 仓库与凭据</h4><button type="button" class="btn btn-secondary btn-sm" data-repo-add>＋ 添加仓库</button></div>
@@ -571,7 +571,7 @@
             </div>
             <div class="pane admin-only" id="settingsPaneSystem">
               <div class="form-grid-2">
-                <div class="form-group"><label for="cfgAppId">飞书 App ID</label><input id="cfgAppId"></div>
+                <div class="form-group"><label for="cfgAppId">飞书 App ID</label><input id="cfgAppId" type="text"></div>
                 <div class="form-group"><label for="cfgAppSecret">飞书 App Secret</label><input id="cfgAppSecret" type="password" autocomplete="new-password" placeholder="保持不变请留空"></div>
                 <div class="form-group span-2"><label for="cfgOAuthRedirect">OAuth 回调地址</label><input id="cfgOAuthRedirect" type="url"></div>
               </div>
@@ -696,8 +696,8 @@
             <div class="pane project-admin-only" id="settingsPaneMapping">
               <p class="section-intro">列名取自当前多维表格，输入时可从下拉里选；表头有变化时这里的候选会随之更新。「任务名称、需求描述、状态、截止日期、负责人、所属模块」可填多个列，用逗号分隔：任务名称/需求描述/所属模块取第一个有值的列，截止日期取最晚的一个，负责人合并所有列。「开发编号列」「排序列」留空：编号显示为表格里的位置序号 #1、#2…（会随表格增删变化），不使用拖动排序（改为点表头排序）。</p>
               <div class="form-grid-2">
-                <div class="form-group"><label for="cfgBitableAppToken">多维表格 App Token</label><input id="cfgBitableAppToken"></div>
-                <div class="form-group"><label for="cfgBitableViewId">视图 ID</label><input id="cfgBitableViewId" placeholder="可选"></div>
+                <div class="form-group"><label for="cfgBitableAppToken">多维表格 App Token</label><input id="cfgBitableAppToken" type="text"></div>
+                <div class="form-group"><label for="cfgBitableViewId">视图 ID</label><input id="cfgBitableViewId" type="text" placeholder="可选"></div>
                   <div class="form-group">
                     <label for="cfgBitableTableId">关联数据表（表名 / Table ID）</label>
                     <div class="input-with-btn">
@@ -707,8 +707,8 @@
                     <small class="form-hint">支持表名、tbl ID，或直接粘贴浏览器打开该工作表时的完整链接</small>
                     <div id="detectedTablesContainer" style="display:none;"></div>
                   </div>
-                <div class="form-group"><label for="cfgGroupChatId">协同群 ID</label><input id="cfgGroupChatId"></div>
-                <div class="form-group"><label for="cfgGroupName">协同群名称</label><input id="cfgGroupName"></div>
+                <div class="form-group"><label for="cfgGroupChatId">协同群 ID</label><input id="cfgGroupChatId" type="text"></div>
+                <div class="form-group"><label for="cfgGroupName">协同群名称</label><input id="cfgGroupName" type="text"></div>
                 <div class="form-group"><label><input type="checkbox" id="cfgBitableEnabled"> 启用多维表格同步</label></div>
               </div>
               <datalist id="mapFieldList"></datalist>
@@ -797,9 +797,9 @@
                   <input type="text" id="projFDesc" placeholder="简要描述该项目范围与背景" />
                 </div>
                 <div class="form-group"><label for="projFRepo">项目公共 Git 仓库</label><input type="text" id="projFRepo" placeholder="HTTPS 或 SSH 仓库地址"></div>
-                <div class="form-group"><label for="projFHost">项目公共开发机</label><input id="projFHost"></div>
-                <div class="form-group"><label for="projFMembers">成员 Open ID</label><input id="projFMembers" placeholder="逗号分隔"></div>
-                <div class="form-group admin-only"><label for="projFAdmins">项目管理员 Open ID</label><input id="projFAdmins" placeholder="逗号分隔"></div>
+                <div class="form-group"><label for="projFHost">项目公共开发机</label><input id="projFHost" type="text"></div>
+                <div class="form-group"><label for="projFMembers">成员 Open ID</label><input id="projFMembers" type="text" placeholder="逗号分隔"></div>
+                <div class="form-group admin-only"><label for="projFAdmins">项目管理员 Open ID</label><input id="projFAdmins" type="text" placeholder="逗号分隔"></div>
                 <div class="gl-form-actions">
                   <button type="button" class="btn btn-secondary btn-sm" id="projFCancel">取消</button>
                   <button type="submit" class="btn btn-primary btn-sm" id="projFSave">保存项目</button>

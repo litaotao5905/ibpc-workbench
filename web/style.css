@@ -136,10 +136,18 @@ code, .mono { font-family: var(--font-mono); }
 }
 @keyframes spin { to { transform: rotate(360deg); } }
 
-/* 表单控件 */
+/* 表单控件（新增 input 类型须加进这里，否则落回浏览器默认样式；无 type 的 input 也会命中） */
+input:not([type]),
 input[type="text"],
 input[type="number"],
 input[type="password"],
+input[type="search"],
+input[type="url"],
+input[type="email"],
+input[type="tel"],
+input[type="date"],
+input[type="datetime-local"],
+input[type="time"],
 select,
 textarea {
   width: 100%;
@@ -151,9 +159,17 @@ textarea {
   outline: none;
   transition: border-color .15s, box-shadow .15s;
 }
+input:not([type]),
 input[type="text"],
 input[type="number"],
 input[type="password"],
+input[type="search"],
+input[type="url"],
+input[type="email"],
+input[type="tel"],
+input[type="date"],
+input[type="datetime-local"],
+input[type="time"],
 select {
   height: var(--control-h);
   padding: 0 12px;
@@ -167,7 +183,7 @@ select {
   cursor: pointer;
   text-overflow: ellipsis;
 }
-textarea { padding: 8px 12px; line-height: 1.6; resize: vertical; }
+textarea { padding: 8px 12px; line-height: 1.6; resize: vertical; min-height: var(--control-h); }
 input::placeholder, textarea::placeholder { color: var(--text-3); }
 input:hover, select:hover, textarea:hover { border-color: var(--border-strong); }
 input:focus, select:focus, textarea:focus {
@@ -179,6 +195,9 @@ input[type="checkbox"] { width: 14px; height: 14px; margin: 0; accent-color: var
 
 .form-group { display: flex; flex-direction: column; gap: 6px; min-width: 0; }
 .form-group label { font-size: 13px; font-weight: 500; color: var(--text); }
+/* 表单网格里的复选框行：与同行输入框底部对齐 */
+.form-group.form-group-check { justify-content: flex-end; }
+.form-group label.form-check { display: inline-flex; align-items: center; gap: 8px; height: var(--control-h); font-weight: 400; cursor: pointer; }
 .form-group .label-sub { font-weight: 400; color: var(--text-3); }
 .form-hint { font-size: var(--fs-small); color: var(--text-3); line-height: 1.5; }
 .form-grid-2 { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 16px 24px; }
@@ -856,7 +875,7 @@ input[type="checkbox"] { width: 14px; height: 14px; margin: 0; accent-color: var
 }
 .topic-bind-tag-x:hover { background: var(--primary-bg-hover); }
 .topic-bind-empty { color: var(--text-3); font-size: 12px; line-height: 22px; }
-.topic-bind-search {
+input.topic-bind-search {
   height: 32px;
   padding: 0 10px;
   border: 1px solid var(--border);
@@ -865,7 +884,7 @@ input[type="checkbox"] { width: 14px; height: 14px; margin: 0; accent-color: var
   background: var(--surface);
   color: var(--text);
 }
-.topic-bind-search:focus { outline: none; border-color: var(--primary); box-shadow: 0 0 0 3px var(--primary-ring); }
+input.topic-bind-search:focus { outline: none; border-color: var(--primary); box-shadow: 0 0 0 3px var(--primary-ring); }
 .topic-bind-list {
   display: flex;
   flex-direction: column;
@@ -2294,7 +2313,6 @@ body.img-viewer-open { overflow: hidden; }
 .gl-admin-table tr.gl-fixed td { color: var(--text-3, #8a8f99); }
 .gl-admin-form { margin-top: 14px; padding: 14px; border: 1px solid #e5e7eb; border-radius: 10px; display: flex; flex-direction: column; gap: 10px; max-width: 640px; }
 .gl-admin-form h4 { margin: 0; font-size: 14px; }
-.gl-admin-form input[type=text], .gl-admin-form select { height: 32px; padding: 0 8px; border: 1px solid #d0d5dd; border-radius: 6px; }
 .gl-check { display: flex; gap: 6px; align-items: center; font-size: 13px; }
 .gl-form-actions { display: flex; gap: 8px; justify-content: flex-end; }
 .thread-src-pill { background: #f0f5ff; color: #3b5bdb; }
