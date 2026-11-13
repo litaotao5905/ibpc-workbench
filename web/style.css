@@ -396,18 +396,22 @@ input[type="checkbox"] { width: 14px; height: 14px; margin: 0; accent-color: var
 
 /* 导航图标统一灰蓝，选中态统一红色（参考图） */
 
-.sidebar-footer { padding: 10px; border-top: 1px solid #eef3f8; background: #fbfbfd; display: flex; flex-direction: column; gap: 8px; align-items: stretch; }
+.sidebar-footer { padding: 8px 10px 12px; border-top: 0; background: transparent; display: flex; flex-direction: column; gap: 2px; align-items: stretch; }
 .dev-status-card {
   display: flex;
   align-items: center;
-  gap: 8px;
-  padding: 8px 10px;
-  border: 1px solid var(--border);
-  border-radius: var(--radius-md);
+  gap: 10px;
+  width: 100%;
+  height: 40px;
+  padding: 0 10px;
+  border: 0;
+  border-radius: 8px;
+  background: transparent;
+  color: var(--text-2);
   cursor: pointer;
-  transition: border-color .15s, background-color .15s;
+  transition: background-color .15s, color .15s;
 }
-.dev-status-card:hover { border-color: var(--primary); background: var(--primary-bg); }
+.dev-status-card:hover { background: #f5f7fa; color: var(--text); }
 .status-indicator-dot {
   width: 8px;
   height: 8px;
@@ -1798,61 +1802,7 @@ input[type="checkbox"] { width: 14px; height: 14px; margin: 0; accent-color: var
 .input-form:has(textarea:disabled) { background: var(--bg-hover); }
 
 
-/* ---------- Icon-rail sidebar compact footer ---------- */
-.app-sidebar .dev-status-card {
-  width: auto;
-  height: auto;
-  padding: 8px 10px;
-  justify-content: flex-start;
-  border-radius: 8px;
-  border-color: #e3e7f0;
-  background: #fff;
-}
-.app-sidebar .dev-status-card .status-indicator-dot { margin: 0; }
-.app-sidebar .user-profile {
-  width: auto;
-  padding: 6px 4px;
-  justify-content: flex-start;
-  gap: 10px;
-}
-.app-sidebar .user-profile .avatar-wrap { margin: 0; }
-.btn-logout { width: 100%; }
-
-
-/* 侧栏改为横向图标+文字后，名称常显，不再需要悬停气泡 */
-
-.app-sidebar [data-tooltip]:hover::after,
-.app-sidebar [data-tooltip]:focus-visible::after {
-  transform: translateY(-50%) translateX(0);
-}
-.app-sidebar .sidebar-footer {
-  width: 100%;
-  max-width: 100%;
-  min-width: 0;
-  box-sizing: border-box;
-  padding: 8px 8px 10px;
-  align-items: center;
-  overflow: visible;
-}
-.app-sidebar .btn-logout {
-  display: flex;
-  align-self: center;
-  width: 44px;
-  max-width: 100%;
-  min-width: 0;
-  height: auto;
-  min-height: 40px;
-  margin: 0;
-  padding: 4px 2px;
-  border-radius: 12px;
-  font-size: 11px;
-  font-weight: 500;
-  line-height: 1.15;
-  white-space: normal;
-  text-align: center;
-  word-break: break-all;
-  overflow: hidden;
-}
+/* 旧的窄栏底部尺寸已由文末「侧栏账户行」覆盖 */
 
 /* 登录门：管理员专属入口 / 成员说明 / 成员表 */
 body:not(.is-admin) .admin-only { display: none !important; }
@@ -2013,17 +1963,94 @@ body.is-admin .member-only { display: none !important; }
 .sync-spin { animation: sync-rot 1s linear infinite; }
 @keyframes sync-rot { to { transform: rotate(360deg); } }
 
-/* 侧栏底部：开发机 / 用户 / 退出登录，与菜单项同宽、文字不换行 */
-.app-sidebar .sidebar-footer { gap: 10px; padding: 12px 8px 14px; }
-.app-sidebar .dev-status-card { width: 80px; height: 34px; flex-direction: row; gap: 6px; padding: 0 6px; border-radius: 10px; justify-content: center; }
-.dev-mini-label { display: none; }
-.app-sidebar .dev-mini-label { display: inline; font-size: 12px; color: var(--text-2); white-space: nowrap; }
-.app-sidebar .user-profile { width: 80px; flex-direction: column; align-items: center; gap: 4px; padding: 2px 0; }
-.app-sidebar .user-profile .user-details { display: flex; width: 100%; align-items: center; }
-.app-sidebar .user-profile .user-details .name { width: 100%; font-size: 12px; text-align: center; line-height: 16px; }
+/* 侧栏账户行：与上方菜单同一行高、对齐和图标槽 */
+.app-sidebar .sidebar-footer {
+  gap: 2px;
+  padding: 4px 10px 12px;
+  align-items: stretch;
+  background: transparent;
+  border-top: 0;
+}
+.app-sidebar .dev-status-card,
+.app-sidebar .user-profile,
+.app-sidebar .btn-logout {
+  display: flex;
+  flex-direction: row;
+  align-items: center;
+  justify-content: flex-start;
+  align-self: stretch;
+  gap: 10px;
+  width: 100%;
+  height: 40px;
+  min-height: 40px;
+  margin: 0;
+  padding: 0 10px;
+  border: 0;
+  border-radius: 8px;
+  background: transparent;
+  box-shadow: none;
+  color: var(--text-2);
+  font-size: 14px;
+  font-weight: 400;
+  line-height: 20px;
+  white-space: nowrap;
+  word-break: normal;
+  text-align: left;
+}
+.app-sidebar .dev-status-card:hover,
+.app-sidebar .user-profile:hover,
+.app-sidebar .user-profile[role="button"]:hover,
+.app-sidebar .btn.btn-secondary.btn-logout:hover:not(:disabled) {
+  background: #f5f7fa;
+  color: var(--text);
+  border-color: transparent;
+}
+.app-sidebar .status-indicator-dot {
+  width: 8px;
+  height: 8px;
+  margin: 0 5px;
+  box-shadow: 0 0 0 2px var(--success-bg);
+}
+.app-sidebar .dev-mini-label {
+  display: inline;
+  flex-shrink: 0;
+  font-size: 14px;
+  line-height: 20px;
+  color: inherit;
+}
+.app-sidebar .dev-status-card .card-text {
+  flex-direction: row;
+  align-items: center;
+  min-width: 0;
+  overflow: hidden;
+}
+.app-sidebar .host-name,
+.app-sidebar .branch-name { display: none; }
+.app-sidebar .card-chevron { color: #8292a9; flex-shrink: 0; }
+.app-sidebar .user-profile .user-details {
+  display: flex;
+  flex-direction: column;
+  align-items: flex-start;
+  min-width: 0;
+  flex: 1;
+}
+.app-sidebar .user-profile .user-details .name {
+  width: auto;
+  max-width: 100%;
+  font-size: 14px;
+  font-weight: 400;
+  line-height: 20px;
+  text-align: left;
+  color: inherit;
+}
 .app-sidebar .user-profile .user-details .role { display: none; }
-.app-sidebar .btn-logout { width: 80px; min-height: 32px; height: 32px; padding: 0; border-radius: 10px; font-size: 12px; line-height: 1; white-space: nowrap; word-break: normal; }
-
+.app-sidebar .avatar {
+  width: 18px;
+  height: 18px;
+  font-size: 10px;
+}
+.app-sidebar .btn-logout .nav-icon { color: #8292a9; }
+.app-sidebar .btn-logout:hover .nav-icon { color: #5b6b82; }
 /* 右侧编辑抽屉 */
 .btn-row-edit { margin-right: 6px; }
 .edit-drawer-mask { position: fixed; inset: 0; background: rgba(31,35,41,.35); z-index: 900; }
