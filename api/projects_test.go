@@ -6,6 +6,7 @@ import (
 	"net/http"
 	"net/http/httptest"
 	"testing"
+	"time"
 
 	"ibpc-workbench/config"
 	"ibpc-workbench/model"
@@ -187,7 +188,9 @@ func TestProjectGroupChatBoundOnceAndUnique(t *testing.T) {
 }
 
 func TestDevelopmentListEditableInMenuManagement(t *testing.T) {
-	_, mux, _, _ := newAuthStack(t, true)
+	h, mux, _, _ := newAuthStack(t, true)
+	// 改清单定义会异步触发同步并写数据目录：等它结束再让 t.TempDir 清理，否则偶发 directory not empty
+	defer h.svc.WaitListSync("dev", 5*time.Second)
 	admin := mockAdminCookie(t, mux)
 	if w := do(mux, http.MethodPut, "/api/lists/dev", `{"name":"改名无效","title_field":"功能点","assignee_field":"开发负责人","parent_field":"父记录","prompt_template":"处理 {功能点}"}`, admin); w.Code != http.StatusOK {
 		t.Fatalf("update development list: %d %s", w.Code, w.Body.String())
