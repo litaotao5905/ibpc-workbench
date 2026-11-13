@@ -4,20 +4,21 @@ import "time"
 
 // ListDef 可配置清单定义：左侧菜单中「开发清单」下方的一项，对应一张飞书多维表格（只读展示）。
 type ListDef struct {
-	ID            string    `json:"id"`
-	Name          string    `json:"name"`
-	Icon          string    `json:"icon,omitempty"`
-	Order         int       `json:"order"`
-	AppToken      string    `json:"app_token"`
-	TableID       string    `json:"table_id"`
-	ViewID        string    `json:"view_id,omitempty"`
-	TitleField    string    `json:"title_field,omitempty"` // 发起会话时作为标题的字段；空=第一个文本字段
-	PromptTemplate string   `json:"prompt_template,omitempty"` // 首次发起会话指令模板，支持 {字段名} 变量
-	Editable      bool      `json:"editable"`              // 允许编辑（本期只存配置，页面仍只读）
-	AllowDispatch bool      `json:"allow_dispatch"`        // 行上显示「发起会话」
-	SourceURL     string    `json:"source_url,omitempty"`  // 管理员粘贴的原始链接
-	CreatedAt     time.Time `json:"created_at"`
-	UpdatedAt     time.Time `json:"updated_at"`
+	ID             string    `json:"id"`
+	Name           string    `json:"name"`
+	Icon           string    `json:"icon,omitempty"`
+	Order          int       `json:"order"`
+	AppToken       string    `json:"app_token"`
+	TableID        string    `json:"table_id"`
+	ViewID         string    `json:"view_id,omitempty"`
+	SummaryField   string    `json:"summary_field,omitempty"`   // 留空时追加到说明类文本字段
+	TitleField     string    `json:"title_field,omitempty"`     // 发起会话时作为标题的字段；空=第一个文本字段
+	PromptTemplate string    `json:"prompt_template,omitempty"` // 首次发起会话指令模板，支持 {字段名} 变量
+	Editable       bool      `json:"editable"`                  // 允许编辑（本期只存配置，页面仍只读）
+	AllowDispatch  bool      `json:"allow_dispatch"`            // 行上显示「发起会话」
+	SourceURL      string    `json:"source_url,omitempty"`      // 管理员粘贴的原始链接
+	CreatedAt      time.Time `json:"created_at"`
+	UpdatedAt      time.Time `json:"updated_at"`
 }
 
 // ListField 清单字段定义（同步时写入）

@@ -74,9 +74,25 @@ func (b *BitableService) ResolveWikiNode(node string) (string, error) {
 // readOnlyFieldTypes 公式、查找引用、创建/修改时间与人、自动编号
 var readOnlyFieldTypes = map[int]bool{19: true, 20: true, 1001: true, 1002: true, 1003: true, 1004: true, 1005: true}
 
+// FetchGenericFields reads the field definitions of a configured list.
+func (b *BitableService) FetchGenericFields(appToken, tableID string) ([]model.ListField, error) {
+	defs, err := b.listFieldDefs(appToken, tableID)
+	if err != nil {
+		return nil, err
+	}
+	fields := make([]model.ListField, 0, len(defs))
+	for _, d := range defs {
+		fields = append(fields, model.ListField{
+			Name: d.FieldName, Type: d.Type, UIType: d.UIType, Primary: d.IsPrimary,
+			ReadOnly: readOnlyFieldTypes[d.Type], Options: d.optionNames(),
+		})
+	}
+	return fields, nil
+}
+
 // FetchGenericTable 拉取任意数据表的字段定义与全部记录（值已格式化为展示文本）。使用当前身份。
 func (b *BitableService) FetchGenericTable(appToken, tableID, viewID string) ([]model.ListField, []model.ListRecord, error) {
-	defs, err := b.listFieldDefs(appToken, tableID)
+	fields, err := b.FetchGenericFields(appToken, tableID)
 	if err != nil {
 		return nil, nil, err
 	}
@@ -84,14 +100,9 @@ func (b *BitableService) FetchGenericTable(appToken, tableID, viewID string) ([]
 	if err != nil {
 		return nil, nil, err
 	}
-	fields := make([]model.ListField, 0, len(defs))
-	types := map[string]int{}
-	for _, d := range defs {
-		fields = append(fields, model.ListField{
-			Name: d.FieldName, Type: d.Type, UIType: d.UIType, Primary: d.IsPrimary,
-			ReadOnly: readOnlyFieldTypes[d.Type], Options: d.optionNames(),
-		})
-		types[d.FieldName] = d.Type
+	types := make(map[string]int, len(fields))
+	for _, field := range fields {
+		types[field.Name] = field.Type
 	}
 	records := make([]model.ListRecord, 0, len(items))
 	for _, it := range items {

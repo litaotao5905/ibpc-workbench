@@ -310,6 +310,7 @@
                     <span class="sync-dot"></span>
                     <span class="sync-text">实时同步</span>
                   </span>
+                  <button type="button" class="btn btn-secondary btn-sm" id="btnConversationSummary" hidden>生成会话总结</button>
                   <button id="btnToggleDetailSidebar" class="btn-toggle-detail active" title="显示/隐藏右侧详情面板">
                     <svg class="i" width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round">
                       <rect x="3" y="3" width="18" height="18" rx="2"></rect>
@@ -408,6 +409,26 @@
         </div>
       </section>
 
+      <dialog id="conversationSummaryDialog" class="conversation-summary-dialog" aria-labelledby="conversationSummaryTitle">
+        <form id="conversationSummaryForm">
+          <h3 id="conversationSummaryTitle">会话总结</h3>
+          <div class="form-group">
+            <label for="conversationSummaryTarget">回写条目</label>
+            <select id="conversationSummaryTarget" class="form-select" required></select>
+          </div>
+          <div class="form-group">
+            <label for="conversationSummaryText">总结正文（最多 150 字）</label>
+            <textarea id="conversationSummaryText" rows="5" required></textarea>
+          </div>
+          <p id="conversationSummaryStatus" role="status" aria-live="polite"></p>
+          <div class="gl-form-actions">
+            <button type="button" class="btn btn-secondary btn-sm" id="conversationSummaryClose">关闭</button>
+            <button type="button" class="btn btn-secondary btn-sm" id="conversationSummaryGenerate">重新生成</button>
+            <button type="submit" class="btn btn-primary btn-sm" id="conversationSummaryApply" disabled>确认写入多维表格</button>
+          </div>
+        </form>
+      </dialog>
+
       <!-- 视图 3: 个人配置 -->
       <section id="viewSettings" class="view-page">
         <header class="page-header">
@@ -458,7 +479,7 @@
           <p class="m-admin-desktop-note admin-only">字段映射和成员管理请在桌面浏览器中操作。手机上仍可保存自己的开发机、Git，以及完成飞书个人授权。</p>
 
           <div class="settings-panes-card">
-            <p class="member-only settings-scope-note" id="settingsScopeNote">你是成员。这里只能保存自己的开发机与 Git；飞书应用、多维表格和成员名单由管理员维护。「和我相关」按下面的「我的姓名」过滤（默认是你的飞书姓名）。</p>
+            <p class="member-only settings-scope-note" id="settingsScopeNote">你是成员。这里可以保存自己的开发机与 Git；飞书应用、多维表格和成员名单由管理员维护。「和我相关」默认使用你的飞书姓名。</p>
             <!-- Pane 1: 开发机与 Git -->
             <div class="pane active" id="settingsPaneDeveloper">
               <div class="security-banner">
@@ -471,7 +492,7 @@
               <section class="form-section">
                 <h4 class="form-section-title">基本信息</h4>
                 <div class="form-grid-2">
-                  <div class="form-group">
+                  <div class="form-group admin-only">
                     <label for="cfgCurrentUser">我的姓名 / 开发者过滤标识</label>
                     <input type="text" id="cfgCurrentUser" placeholder="例如: 张三" />
                     <small class="form-hint">用于过滤开发清单中“和我相关”的开发任务。默认是你的飞书姓名；多维表格里「开发人员」写的是别的名字时，改成那个名字再保存</small>
@@ -759,6 +780,10 @@
                 <div class="form-group"><label>名称</label><input type="text" id="glFName" maxlength="20" placeholder="菜单显示名称（≤20 字）" /></div>
                 <div class="form-group"><label>多维表格链接 <span class="label-sub" id="glFUrlHint"></span></label><input type="text" id="glFUrl" placeholder="https://xxx.feishu.cn/base/…?table=tbl…&view=vew…" /></div>
                 <div class="form-group"><label>标题字段 <span class="label-sub">发起会话时作为标题；空=第一个文本字段</span></label><select id="glFTitle" class="form-select"></select></div>
+                <div class="form-group">
+                  <label for="glFSummary">会话总结回写字段</label>
+                  <select id="glFSummary" class="form-select"></select>
+                </div>
                 <div class="form-group">
                   <label>首次发起会话提示内容模板 <span class="label-sub">留空使用系统默认摘要；点击下方标签插入变量</span></label>
                   <div id="glFPromptVars" class="gl-prompt-vars"></div>

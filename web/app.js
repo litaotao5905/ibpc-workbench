@@ -110,7 +110,7 @@ async function apiFetch(url, opts = {}) {
   if (!res.ok && json && typeof json === 'object' && !json.msg) {
     json.msg = `HTTP ${res.status}`;
   }
-  if (json && json.need_login) {
+  if (res.status === 401 && json?.need_login === true) {
     window.location.replace('/login');
   }
   return { ok: res.ok, status: res.status, json: json || {} };
@@ -579,7 +579,7 @@ function handleCopyClick(btn) {
   if (kind === 'code') {
     text = codeSnippets[btn.dataset.snippetId] || '';
   } else if (kind === 'msg') {
-    const m = state.messages[Number(btn.dataset.msgIdx)];
+    const m = state.messages.find(message => messageKey(message) === btn.dataset.msgId);
     if (m) text = m.sender_type === 'user' ? (m.content || '') : sanitizeMessageContent(m.content || '');
   } else if (kind === 'task-code') {
     text = taskNo(state.selectedTask) || '';
@@ -1049,6 +1049,7 @@ async function init() {
   void extras.then(() => {
     if (state.config) updateSidebarProfile(state.config);
     if (state.currentView === 'tasks' && !taskTableEditing()) renderTasksTable();
+    if (state.currentView === 'conversations') renderTopicBinding();
   });
   loadDevDoc();
   await loadAllConversations(convPrefetch);
@@ -1083,6 +1084,7 @@ async function init() {
 
 // 事件绑定
 function bindEvents() {
+  bindConversationSummary();
   // 左侧主菜单切换
   el.navItems.forEach(item => {
     item.addEventListener('click', () => {
@@ -2656,7 +2658,7 @@ async function changeTaskStatusOption(taskId, option, selectEl) {
     });
     if (json.code === 0) {
       applyUpdatedTask(taskId, json.data, option);
-      showToast(`开发状态已更新为「${option}」，并已回写多维表格`, 'success');
+      showToast(json.msg || '开发状态已更新', 'success');
       if (state.selectedConvId) await loadConversationMessages(state.selectedConvId);
     } else if (handleNeedAuth(status, json, '修改开发状态')) {
       rollback();
@@ -2946,6 +2948,7 @@ function renderTopicBinding() {
   const bar = el.topicBindBar;
   if (!bar) return;
   const conv = currentConv();
+  document.getElementById('btnConversationSummary').hidden = summaryTargets(conv).length === 0;
   if (!conv) {
     renderTopicSources(null);
     bar.hidden = true;
@@ -3133,6 +3136,9 @@ function setChatInputEnabled(enabled, hint) {
 function showNoConversationState() {
   syncDraftTo('');
   state.selectedConvId = null;
+  state.pendingConvRestore = false;
+  clearTimeout(state.incrementalTimer);
+  clearTimeout(state.incrementalTimer2);
   state.messages = [];
   state.msgRenderSig = '';
   if (el.chatConvTitle) {
@@ -3694,7 +3700,9 @@ async function selectConversation(convId, opts = {}) {
   if (opts.persist !== false) persistUIState();
 
   if (WS.tab === 'workspace') renderWorkspace();
+  renderTopicBinding();
   await loadConversationMessages(convId, false);
+  if (state.selectedConvId !== convId) return;
   renderConversationsList();
   renderTopicBinding();
   updateUnreadBadges();
@@ -3899,14 +3907,22 @@ async function loadConversationMessages(convId, isPolling = false) {
   if (state.selectedConvId !== convId) return;
 
   const { ok, status, json } = resp;
+  if (status === 404) {
+    delete state.messageCache[convId];
+    state.allConversations = (state.allConversations || []).filter(conv => conv.id !== convId);
+    state.conversations = (state.conversations || []).filter(conv => conv.id !== convId);
+    try { localStorage.removeItem('selected_conv'); } catch (_) { /* 忽略 */ }
+    showNoConversationState();
+    showToast('该会话不存在或已被删除，请选择其他会话', 'info');
+    return;
+  }
   if (!ok || json.code !== 0 || !Array.isArray(json.data)) {
-    const reason = status === 404 ? '该会话不存在或已被删除，请选择其他会话' : (json.msg || '消息数据格式异常');
+    const reason = json.msg || '消息数据格式异常';
     if (state.messages.length === 0) {
       renderMessageLoadError(reason);
     } else if (!isPolling) {
       showToast(reason, 'error');
     }
-    if (status === 404) setChatInputEnabled(false, '该会话不存在，请选择或新建会话');
     return;
   }
 
@@ -4097,7 +4113,7 @@ function botCardHTML(html, kind) {
   return html.replace(/^\s*<p>\s*<strong>([\s\S]*?)<\/strong>\s*<\/p>/, `<div class="bot-card-head card-${kind}">$1</div>`);
 }
 
-function messageRowHTML(m, idx) {
+function messageRowHTML(m) {
   const timeStr = escapeHTML(formatTime(m.created_at));
   if (m.sender_type === 'system') {
     return `
@@ -4122,7 +4138,7 @@ function messageRowHTML(m, idx) {
           </div>
           <div class="msg-bubble">
             <div class="msg-bubble-toolbar">
-              <button class="btn-bubble-copy" type="button" data-copy="msg" data-msg-idx="${idx}" title="复制完整消息">
+              <button class="btn-bubble-copy" type="button" data-copy="msg" data-msg-id="${escapeHTML(messageKey(m))}" title="复制完整消息">
                 ${ICONS.copy}<span>复制</span>
               </button>
             </div>
@@ -4156,7 +4172,7 @@ function messageRowHTML(m, idx) {
         </div>
         <div class="msg-bubble${cardKind ? ' bot-card card-' + cardKind : ''}">
           <div class="msg-bubble-toolbar">
-            <button class="btn-bubble-copy" type="button" data-copy="msg" data-msg-idx="${idx}" title="复制完整消息">
+            <button class="btn-bubble-copy" type="button" data-copy="msg" data-msg-id="${escapeHTML(messageKey(m))}" title="复制完整消息">
               ${ICONS.copy}<span>复制</span>
             </button>
           </div>
@@ -4169,8 +4185,8 @@ function messageRowHTML(m, idx) {
   `;
 }
 
-function rowsHTML(messages, startIdx) {
-  return messages.map((m, i) => messageRowHTML(m, startIdx + i)).join('');
+function rowsHTML(messages) {
+  return messages.map(messageRowHTML).join('');
 }
 
 function snapshotRendered() {
@@ -4276,7 +4292,7 @@ function paintWindow(shell, count, stick) {
   const start = len - n;
   codeSnippets = {};
   state.historyArmed = false;
-  shell.list.innerHTML = rowsHTML(state.messages.slice(start), start);
+  shell.list.innerHTML = rowsHTML(state.messages.slice(start));
   state.renderedConvId = state.selectedConvId;
   state.renderedStart = start;
   state.renderedEnd = len;
@@ -4300,7 +4316,7 @@ function prependOlderPage() {
   state.msgPrependLock = true;
   const prevHeight = stream.scrollHeight;
   const prevTop = stream.scrollTop;
-  shell.list.insertAdjacentHTML('afterbegin', rowsHTML(state.messages.slice(newStart, state.renderedStart), newStart));
+  shell.list.insertAdjacentHTML('afterbegin', rowsHTML(state.messages.slice(newStart, state.renderedStart)));
   state.renderedStart = newStart;
   snapshotRendered();
   syncSentinel(shell);
@@ -4356,7 +4372,7 @@ function renderMessages(opts) {
   }
   const prevEnd = state.renderedEnd;
   if (len > prevEnd) {
-    shell.list.insertAdjacentHTML('beforeend', rowsHTML(state.messages.slice(prevEnd), prevEnd));
+    shell.list.insertAdjacentHTML('beforeend', rowsHTML(state.messages.slice(prevEnd)));
     state.renderedEnd = len;
     snapshotRendered();
     if (stick) shell.stream.scrollTop = shell.stream.scrollHeight;
@@ -4585,7 +4601,7 @@ async function wsLoadLinks(scope) {
 }
 
 // 取某节点的下一层（首页或更多）；结果存在 WS.kids[key]
-async function wsLoadKids(key, n, more) {
+async function wsLoadKids(key, n, more, refresh = false) {
   const cur = WS.kids[key] || { items: [], next: '' };
   if (cur.loading) return;
   WS.kids[key] = { ...cur, loading: true, err: '' };
@@ -4599,17 +4615,26 @@ async function wsLoadKids(key, n, more) {
     q.set('parent', n.token || '');
   }
   if (more && cur.next) q.set('page', cur.next);
+  if (refresh) q.set('refresh', 'true');
   try {
-    const { json } = await apiFetch('/api/workspace/browse?' + q.toString());
+    const url = '/api/workspace/browse?' + q.toString();
+    let json;
+    for (let attempt = 0; attempt < 90; attempt++) {
+      ({ json } = await apiFetch(url, { timeout: refresh || more ? 175000 : 15000 }));
+      if (!json.loading) break;
+      await new Promise(resolve => setTimeout(resolve, attempt < 3 ? 500 : 1500));
+    }
+    if (json.loading) throw new Error('目录仍在同步，请稍后刷新');
     if (json.code === 0) {
       const items = (json.data || []);
       items.forEach(c => { WS.nodes[wsNodeKey(key.split('|')[0], c)] = c; });
-      WS.kids[key] = { items: (more ? cur.items : []).concat(items), next: json.next_page || '', loaded: true };
+      WS.kids[key] = { items: (more ? cur.items : []).concat(items), next: json.next_page || '', updatedAt: more ? cur.updatedAt : json.updated_at };
     } else {
-      WS.kids[key] = { items: cur.items, next: '', loaded: true, err: json.msg || '读取失败', needScope: !!json.need_scope };
+      const denied = json.need_auth || json.need_scope;
+      WS.kids[key] = { ...cur, loading: false, items: denied ? [] : cur.items, err: json.msg || '读取失败' };
     }
   } catch (e) {
-    WS.kids[key] = { items: cur.items, next: '', loaded: true, err: '读取失败：' + e.message };
+    WS.kids[key] = { ...cur, loading: false, err: '读取失败：' + e.message };
   }
   wsRefresh();
 }
@@ -4650,12 +4675,18 @@ function wsRowsHTML(ctx, nodes, depth, opts) {
   }).join('');
 }
 
+function workspaceSyncLabel(value) {
+  if (!value) return '';
+  const minutes = Math.max(0, Math.floor((Date.now() - new Date(value).getTime()) / 60000));
+  return minutes ? '上次同步：' + minutes + ' 分钟前' : '上次同步：刚刚';
+}
+
 function renderWorkspace() {
   const panel = document.getElementById('workspacePanel');
   if (!panel) return;
   const scopes = wsScopes();
   if (!scopes.length) { panel.innerHTML = '<div class="ws-hint">请先选择一个会话</div>'; return; }
-  panel.innerHTML = scopes.map(sc => {
+  const sections = scopes.map(sc => {
     if (WS.links[sc.scope] === undefined) { WS.links[sc.scope] = null; wsLoadLinks(sc.scope).then(wsRefresh); }
     const list = WS.links[sc.scope] || [];
     const body = WS.links[sc.scope] === null
@@ -4667,6 +4698,11 @@ function renderWorkspace() {
       }).join('') : '<div class="ws-hint">还没有关联。点「＋ 关联」选择飞书里的文件夹、文件或知识库。</div>');
     return `<div class="ws-section"><div class="ws-section-head"><span class="ws-section-title">${escapeHTML(sc.title)}</span><button type="button" class="ws-add" data-ws-add="${escapeHTML(sc.scope)}">＋ 关联</button></div>${body}</div>`;
   }).join('');
+  const keys = Object.keys(WS.nodes).filter(key => scopes.some(sc => key.startsWith(sc.scope + '#')) && WS.open[key]);
+  const pages = keys.map(key => WS.kids[key]).filter(Boolean);
+  const updated = pages.map(page => page.updatedAt || '').sort().pop();
+  const loading = pages.some(page => page.loading);
+  panel.innerHTML = `<div class="ws-section-head ws-refresh-bar"><span role="status">${workspaceSyncLabel(updated)}</span><button type="button" class="ws-add" data-ws-refresh${loading ? ' disabled' : ''}>刷新目录</button></div>${sections}`;
 }
 
 // ---- 选择框 ----
@@ -4696,7 +4732,9 @@ function wsPickerRootNode(src) {
 function wsEnsurePickerRoot() {
   const root = wsPickerRootNode(WS.picker.src);
   const key = wsNodeKey('picker', root);
-  if (!WS.kids[key]) wsLoadKids(key, root, false);
+  if (!WS.kids[key] || WS.kids[key].err || Date.now() - new Date(WS.kids[key].updatedAt).getTime() >= 15 * 60000) {
+    wsLoadKids(key, root, false);
+  }
 }
 function renderWsPicker() {
   const box = document.getElementById('wsPicker');
@@ -4839,7 +4877,7 @@ function installWorkspaceDrag() {
       const key = t.row.dataset.wsNode;
       delete WS.kids[key];
       WS.open[key] = true;
-      wsLoadKids(key, t.n, false);
+      wsLoadKids(key, t.n, false, true);
     } catch (err) {
       showToast('复制失败: ' + err.message, 'error');
     }
@@ -4850,6 +4888,18 @@ function installWorkspaceHandlers() {
   document.addEventListener('click', async (e) => {
     const tab = e.target.closest('[data-dtab]');
     if (tab) { applyDetailTab(tab.dataset.dtab); return; }
+    if (e.target.closest('[data-ws-refresh]')) {
+      for (const { scope } of wsScopes()) {
+        const roots = (WS.links[scope] || []).map(link => wsNodeKey(scope + '#' + link.id, link));
+        const open = Object.keys(WS.nodes).filter(key => key.startsWith(scope + '#') && WS.open[key]);
+        const keys = [...new Set([...roots.filter(key => WS.nodes[key]?.expandable), ...open])];
+        for (const key of keys) {
+          WS.open[key] = true;
+          await wsLoadKids(key, WS.nodes[key], false, true);
+        }
+      }
+      return;
+    }
     const add = e.target.closest('[data-ws-add]');
     if (add) { openWsPicker(add.dataset.wsAdd); return; }
     if (e.target.closest('[data-ws-close]') || e.target.classList.contains('ws-picker-mask')) { closeWsPicker(); return; }
@@ -4876,8 +4926,10 @@ function installWorkspaceHandlers() {
       const n = WS.nodes[key];
       if (!n) return;
       WS.open[key] = !WS.open[key];
-      if (WS.open[key] && !WS.kids[key]) wsLoadKids(key, n, false);
-      else wsRefresh();
+      const page = WS.kids[key];
+      if (WS.open[key] && (!page || page.err || Date.now() - new Date(page.updatedAt).getTime() >= 15 * 60000)) {
+        wsLoadKids(key, n, false);
+      } else wsRefresh();
     }
   });
 }
@@ -6373,22 +6425,28 @@ async function detectAvailableTables() {
 function selectDetectedTable(tableId, tableName) {
   if (el.cfgBitableTableId) {
     el.cfgBitableTableId.value = tableName || tableId || '';
-    detectAvailableTables();
+    el.detectedTablesContainer.querySelectorAll('[data-table-idx]').forEach(button => {
+      const table = state.detectedTables[Number(button.dataset.tableIdx)];
+      const selected = table?.table_id === tableId;
+      button.classList.toggle('btn-primary', selected);
+      button.classList.toggle('btn-secondary', !selected);
+    });
   }
 }
 
 async function loadSession() {
   try {
-    const { status, json } = await apiFetch('/api/auth/me');
-    if (json?.need_login || status === 401 || json.code !== 0 || !json.data) {
-      window.location.replace('/login');
+    const { ok, status, json } = await apiFetch('/api/auth/me');
+    if (status === 401 && json.need_login === true) return false;
+    if (!ok || json.code !== 0 || !json.data) {
+      showToast(json.msg || '暂时无法获取登录状态，请刷新重试', 'error');
       return false;
     }
     state.sessionUser = json.data;
     applySessionChrome();
     return true;
   } catch (err) {
-    window.location.replace('/login');
+    showToast('暂时无法获取登录状态，请刷新重试', 'error');
     return false;
   }
 }
@@ -6400,10 +6458,11 @@ function applySessionChrome() {
 
 async function logoutWorkbench(e) {
   if (e) e.stopPropagation();
-  clearUIState();
   try {
     await apiFetch('/api/auth/logout', { method: 'POST' });
   } catch (_) { /* 仍然离开控制台 */ }
+  clearUIState();
+  try { localStorage.removeItem(TASK_CACHE_KEY); } catch (_) { /* 忽略 */ }
   window.location.replace('/login');
 }
 
@@ -7139,10 +7198,105 @@ function glRenderAdmin() {
   </tbody></table>`;
 }
 
+function summaryTargets(conv) {
+  if (!conv) return [];
+  return [
+    ...convSourceItems(conv).map(it => ({ listId: it.list_id, recordId: it.record_id, label: srcItemText(it) })),
+    ...boundTasksOfConv(conv).filter(task => task.bitable_record_id).map(task => ({
+      listId: DEV_LIST_ID, recordId: task.bitable_record_id, label: '开发清单 · ' + (task.title || task.code),
+    })),
+  ];
+}
+
+function bindConversationSummary() {
+  const dialog = document.getElementById('conversationSummaryDialog');
+  const form = document.getElementById('conversationSummaryForm');
+  const target = document.getElementById('conversationSummaryTarget');
+  const text = document.getElementById('conversationSummaryText');
+  const status = document.getElementById('conversationSummaryStatus');
+  const generate = document.getElementById('conversationSummaryGenerate');
+  const apply = document.getElementById('conversationSummaryApply');
+  let request = 0;
+  let convId = '';
+  let targets = [];
+  let busy = '';
+
+  function update() {
+    const count = Array.from(text.value.trim()).length;
+    generate.disabled = !!busy;
+    apply.disabled = !!busy || count === 0 || count > 150;
+    text.disabled = !!busy;
+    target.disabled = busy === 'apply';
+    document.getElementById('conversationSummaryClose').disabled = busy === 'apply';
+    text.setCustomValidity(count > 150 ? '总结正文最多 150 字' : '');
+  }
+
+  async function submit(action) {
+    if (busy || !convId) return;
+    const selected = targets[Number(target.value)];
+    const requestId = ++request;
+    const body = { action, target_list_id: selected.listId, record_id: selected.recordId };
+    if (action === 'apply') body.summary = text.value.trim();
+    busy = action;
+    status.textContent = action === 'generate' ? '正在读取话题消息并生成总结…' : '正在写入多维表格…';
+    update();
+    try {
+      const url = '/api/conversations/' + encodeURIComponent(convId) + '/summary';
+      const { ok, json } = await apiFetch(url, { method: 'POST', body: JSON.stringify(body), timeout: 175000 });
+      if (request !== requestId || !dialog.open) return;
+      if (!ok || json.code !== 0) throw new Error(json.msg || '会话总结处理失败');
+      if (action === 'generate') {
+        text.value = json.data.summary;
+        status.textContent = Array.from(text.value).length + ' / 150 字';
+      } else {
+        dialog.close();
+        showToast('会话总结已写入多维表格', 'success');
+        if (selected.listId === DEV_LIST_ID) void loadTasks();
+        else if (gl.id === selected.listId) void glFetch();
+      }
+    } catch (error) {
+      if (request === requestId && dialog.open) status.textContent = error.message;
+    } finally {
+      if (request === requestId) {
+        busy = '';
+        update();
+      }
+    }
+  }
+
+  document.getElementById('btnConversationSummary').addEventListener('click', () => {
+    const conv = currentConv();
+    targets = summaryTargets(conv);
+    if (!targets.length) return;
+    convId = conv.id;
+    busy = '';
+    text.value = '';
+    target.replaceChildren(...targets.map((item, i) => new Option(item.label, String(i))));
+    dialog.showModal();
+    void submit('generate');
+  });
+  generate.addEventListener('click', () => void submit('generate'));
+  text.addEventListener('input', () => {
+    status.textContent = Array.from(text.value.trim()).length + ' / 150 字';
+    update();
+  });
+  form.addEventListener('submit', (e) => {
+    e.preventDefault();
+    void submit('apply');
+  });
+  document.getElementById('conversationSummaryClose').addEventListener('click', () => {
+    if (busy !== 'apply') dialog.close();
+  });
+  dialog.addEventListener('cancel', (e) => {
+    if (busy === 'apply') e.preventDefault();
+  });
+}
+
 async function glOpenForm(id) {
   gl.editId = id;
   const def = id ? glDef(id) : null;
   const form = document.getElementById('glAdminForm');
+  form.hidden = true;
   document.getElementById('glFormTitle').textContent = def ? `编辑清单「${def.name}」` : '新增清单';
   document.getElementById('glFName').value = def?.name || '';
   document.getElementById('glFUrl').value = def?.source_url || '';
@@ -7150,13 +7304,21 @@ async function glOpenForm(id) {
   document.getElementById('glFEditable').checked = !!def?.editable;
   document.getElementById('glFDispatch').checked = def ? !!def.allow_dispatch : true;
   const sel = document.getElementById('glFTitle');
-  let names = [];
+  let fields = [];
   if (def) {
     try {
       const { json } = await apiFetch(`/api/lists/${encodeURIComponent(id)}/data`);
-      names = (json.data?.fields || []).map(f => f.name);
+      fields = json.data?.fields || [];
     } catch (e) { /* 无字段时只有默认 */ }
   }
+  if (gl.editId !== id) return;
+  const names = fields.map(f => f.name);
+  const summary = document.getElementById('glFSummary');
+  const summaryField = def?.summary_field || '';
+  const summaryNames = fields.filter(f => !f.read_only && (f.type === 1 || (!f.type && f.ui_type === 'Text'))).map(f => f.name);
+  if (summaryField && !summaryNames.includes(summaryField)) summaryNames.unshift(summaryField);
+  summary.replaceChildren(new Option('自动追加到说明、描述或备注', ''), ...summaryNames.map(name => new Option(name, name)));
+  summary.value = summaryField;
   const cur = def?.title_field || '';
   if (cur && !names.includes(cur)) names.unshift(cur);
   sel.innerHTML = `<option value="">（默认：第一个文本字段）</option>` + names.map(n => `<option value="${escapeHTML(n)}"${n === cur ? ' selected' : ''}>${escapeHTML(n)}</option>`).join('');
@@ -7187,6 +7349,7 @@ async function glSaveForm() {
   if (!id && !body.url) { showToast('请粘贴多维表格链接', 'info'); return; }
   const def = id ? glDef(id) : null;
   if (def && body.url === (def.source_url || '')) body.url = ''; // 链接未改：不重新解析
+  if (!body.url) body.summary_field = document.getElementById('glFSummary').value;
   const btn = document.getElementById('glFSave');
   btn.disabled = true;
   try {

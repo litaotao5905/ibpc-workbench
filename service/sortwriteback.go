@@ -18,15 +18,15 @@ type sortWriteback struct {
 	pending  map[string]float64 // 等待回写：record_id → 排序值
 	inflight map[string]float64 // 正在回写
 	running  bool
+	debounce time.Duration
 }
 
-var (
-	sortWritebackDebounce = 300 * time.Millisecond
-	sortWritebackBackoff  = []time.Duration{time.Second, 3 * time.Second, 10 * time.Second}
-)
+const sortWritebackDebounce = 300 * time.Millisecond
+
+var sortWritebackBackoff = []time.Duration{time.Second, 3 * time.Second, 10 * time.Second}
 
 func (s *WorkbenchService) swb() *sortWriteback {
-	s.sortWBInitOnce.Do(func() { s.sortWB = &sortWriteback{} })
+	s.sortWBInitOnce.Do(func() { s.sortWB = &sortWriteback{debounce: sortWritebackDebounce} })
 	return s.sortWB
 }
 
@@ -55,7 +55,7 @@ func (s *WorkbenchService) queueSortWriteback(field string, values map[string]fl
 func (s *WorkbenchService) runSortWriteback() {
 	w := s.swb()
 	for {
-		time.Sleep(sortWritebackDebounce)
+		time.Sleep(w.debounce)
 		w.mu.Lock()
 		if len(w.pending) == 0 {
 			w.running = false

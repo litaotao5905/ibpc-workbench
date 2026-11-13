@@ -373,11 +373,57 @@ func (c *AppConfig) marshalForDiskLocked() ([]byte, error) {
 	if c.mockOverridden && out.Server.Mock {
 		out.Server.Mock = c.mockFileVal
 	}
-	data, err := yaml.Marshal(&out)
-	if err != nil {
+	var updated yaml.Node
+	if err := updated.Encode(&out); err != nil {
 		return nil, fmt.Errorf("序列化配置失败: %w", err)
 	}
-	return data, nil
+	raw, err := os.ReadFile(c.filePath)
+	if os.IsNotExist(err) {
+		return yaml.Marshal(&updated)
+	}
+	if err != nil {
+		return nil, fmt.Errorf("读取原有配置失败: %w", err)
+	}
+	var original yaml.Node
+	if err := yaml.Unmarshal(raw, &original); err != nil {
+		return nil, fmt.Errorf("解析原有配置失败: %w", err)
+	}
+	if len(original.Content) == 0 || original.Content[0].Kind != yaml.MappingNode {
+		return yaml.Marshal(&updated)
+	}
+	mergeConfigYAML(original.Content[0], &updated)
+	return yaml.Marshal(&original)
+}
+
+// mergeConfigYAML updates recognized configuration keys in the original document tree.
+func mergeConfigYAML(existing, updated *yaml.Node) {
+	if existing.Kind != yaml.MappingNode || updated.Kind != yaml.MappingNode {
+		if existing.Kind == yaml.ScalarNode && updated.Kind == yaml.ScalarNode &&
+			existing.Tag == updated.Tag && existing.Value == updated.Value {
+			return
+		}
+		replacement := *updated
+		replacement.HeadComment, replacement.LineComment, replacement.FootComment =
+			existing.HeadComment, existing.LineComment, existing.FootComment
+		replacement.Anchor = existing.Anchor
+		if existing.Kind == yaml.ScalarNode && updated.Kind == yaml.ScalarNode && existing.Tag == updated.Tag {
+			replacement.Style = existing.Style
+		}
+		*existing = replacement
+		return
+	}
+	indices := make(map[string]int, len(existing.Content)/2)
+	for i := 0; i < len(existing.Content); i += 2 {
+		indices[existing.Content[i].Value] = i + 1
+	}
+	for i := 0; i < len(updated.Content); i += 2 {
+		key, value := updated.Content[i], updated.Content[i+1]
+		if index, ok := indices[key.Value]; ok {
+			mergeConfigYAML(existing.Content[index], value)
+		} else {
+			existing.Content = append(existing.Content, key, value)
+		}
+	}
 }
 
 // Save 保存当前配置至文件（原子写，权限 0600，不写入环境变量注入的值）

@@ -393,10 +393,10 @@ func TestTokenFor_LegacyTokenWithoutOpenIDBelongsToSeedAdmin(t *testing.T) {
 	if err := store.SaveUserAuth(&model.FeishuUserAuth{AccessToken: "legacy"}); err != nil {
 		t.Fatal(err)
 	}
-	if got := svc.tokenForLocked(testAdmin.OpenID); got == nil || got.AccessToken != "legacy" {
+	if got := svc.personalAuth(testAdmin.OpenID); got == nil || got.AccessToken != "legacy" {
 		t.Errorf("遗留令牌应归种子管理员: %+v", got)
 	}
-	if got := svc.tokenForLocked(testMemberA.OpenID); got != nil {
+	if got := svc.personalAuth(testMemberA.OpenID); got != nil {
 		t.Errorf("遗留令牌不能给其他人使用: %+v", got)
 	}
 }

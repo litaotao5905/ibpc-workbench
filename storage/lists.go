@@ -198,6 +198,28 @@ func (s *Store) SaveListData(id string, fields []model.ListField, records []mode
 	return s.save()
 }
 
+// SetListRecordField 更新缓存中的一个字段，保留其他记录和同步状态。
+func (s *Store) SetListRecordField(id, recordID, field, value string) error {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	cache := s.data.ListCaches[id]
+	if cache == nil {
+		return nil
+	}
+	for i := range cache.Records {
+		rec := &cache.Records[i]
+		if rec.RecordID != recordID {
+			continue
+		}
+		if rec.Fields == nil {
+			rec.Fields = make(map[string]string)
+		}
+		rec.Fields[field] = value
+		return s.save()
+	}
+	return nil
+}
+
 // SaveListError 同步失败：保留旧数据，只记错误
 func (s *Store) SaveListError(id, msg string, at time.Time) error {
 	s.mu.Lock()

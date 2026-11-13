@@ -13,6 +13,7 @@ import (
 	"mime"
 	"net/http"
 	"net/url"
+	"slices"
 	"strconv"
 	"strings"
 	"sync"
@@ -303,11 +304,20 @@ func (h *Handler) guard(next http.HandlerFunc, public bool) http.HandlerFunc {
 		}
 		// 只读本地数据不能排在飞书令牌锁后面。后台同步（开发清单、话题消息、新消息检查）会占着这把锁打飞书。
 		// 开发清单、字段、状态选项和登录身份都只读缓存；飞书刷新在后台进行，或由「刷新多维表格」显式触发。
+		if r.Method == http.MethodPost && isConversationSummaryPath(r.URL.Path) {
+			_ = http.NewResponseController(w).SetWriteDeadline(time.Now().Add(syncWriteTimeout))
+			next(w, r)
+			return
+		}
 		if isLocalRead(r) {
 			next(w, r)
 			return
 		}
-		h.svc.WithActor(user.OpenID, func() {
+		openID := user.OpenID
+		if r.URL.Path == "/api/tasks-sync" {
+			openID = model.SeedAdminOpenID
+		}
+		h.svc.WithActor(openID, func() {
 			next(w, r)
 		})
 	}
@@ -330,7 +340,7 @@ func isLocalRead(r *http.Request) bool {
 		// 注：/api/feishu/auth/status 依赖中间件按登录用户装载令牌（AuthInfo/GetUserAuth），不能放进来。
 		"/api/conversations", "/api/conversation-pins",
 		"/api/lists", "/api/list-items",
-		"/api/cell-sync", "/api/dev-doc":
+		"/api/cell-sync", "/api/dev-doc", "/api/workspace/links", "/api/workspace/browse":
 		return true
 	default:
 		// 清单详情/数据（/api/lists/<id>、/api/lists/<id>/data）只读缓存；POST 的 /sync 走不到这里。
@@ -584,7 +594,7 @@ func (h *Handler) handleSyncBitable(w http.ResponseWriter, r *http.Request) {
 
 	onlyMine := r.URL.Query().Get("only_mine") == "true"
 	forceRefresh := r.URL.Query().Get("force") != "false"
-	count, reused, err := h.svc.SyncFromBitableAfter(onlyMine, forceRefresh, syncRequestedAt(r.Context()))
+	count, reused, err := h.svc.SyncFromBitableAfter(false, forceRefresh, syncRequestedAt(r.Context()))
 	if reused {
 		log.Printf("🔄 手动刷新多维表格：排队期间已有全量同步完成，直接返回最新结果（%d 项）", count)
 	}
@@ -593,6 +603,10 @@ func (h *Handler) handleSyncBitable(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
+	if onlyMine {
+		actor := service.ActorFromUser(userFrom(r))
+		count = len(h.svc.GetTasksFor(true, "", actor.Name, actor.OpenID))
+	}
 	fields := h.svc.GetBitableFields()
 
 	h.json(w, http.StatusOK, map[string]interface{}{
@@ -787,11 +801,11 @@ func (h *Handler) updateTaskStatusOption(w http.ResponseWriter, taskID, option s
 		h.error(w, http.StatusInternalServerError, "更新任务状态失败: "+err.Error())
 		return
 	}
-	h.json(w, http.StatusOK, map[string]interface{}{
-		"code": 0,
-		"msg":  "状态已更新并回写多维表格",
-		"data": updated,
-	})
+	msg := "状态已更新并回写多维表格"
+	if h.svc.IsOffline() {
+		msg = "状态已更新（离线模拟，未回写飞书）"
+	}
+	h.json(w, http.StatusOK, map[string]interface{}{"code": 0, "msg": msg, "data": updated})
 }
 
 // handleStatusOptions 返回多维表格「开发状态」列的真实选项与列名
@@ -908,7 +922,7 @@ func (h *Handler) handleConversationsList(w http.ResponseWriter, r *http.Request
 		convs := h.svc.GetGeneralConversations()
 		h.json(w, http.StatusOK, map[string]interface{}{
 			"code": 0,
-			"data": convs,
+			"data": h.visibleConversations(r, convs),
 		})
 		return
 	}
@@ -917,7 +931,7 @@ func (h *Handler) handleConversationsList(w http.ResponseWriter, r *http.Request
 		convs := h.svc.GetTaskConversations(taskID)
 		h.json(w, http.StatusOK, map[string]interface{}{
 			"code": 0,
-			"data": convs,
+			"data": h.visibleConversations(r, convs),
 		})
 		return
 	}
@@ -925,7 +939,17 @@ func (h *Handler) handleConversationsList(w http.ResponseWriter, r *http.Request
 	allConvs := h.svc.GetAllConversations()
 	h.json(w, http.StatusOK, map[string]interface{}{
 		"code": 0,
-		"data": allConvs,
+		"data": h.visibleConversations(r, allConvs),
+	})
+}
+
+func (h *Handler) visibleConversations(r *http.Request, convs []*model.Conversation) []*model.Conversation {
+	if len(convs) == 0 {
+		return convs
+	}
+	actor := service.ActorFromUser(userFrom(r))
+	return slices.DeleteFunc(convs, func(conv *model.Conversation) bool {
+		return h.svc.ConversationUnavailable(conv.ID, actor.OpenID)
 	})
 }
 
@@ -971,7 +995,12 @@ func (h *Handler) handleConversations(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
-	// 仅支持 /api/conversations/{id}/messages，其余子路径一律 404
+	if len(parts) == 2 && parts[1] == "summary" {
+		h.handleConversationSummary(w, r, convID)
+		return
+	}
+
+	// 其余子路径仅支持 /api/conversations/{id}/messages
 	if len(parts) != 2 || parts[1] != "messages" {
 		h.error(w, http.StatusNotFound, "接口不存在")
 		return
@@ -992,6 +1021,10 @@ func (h *Handler) handleConversations(w http.ResponseWriter, r *http.Request) {
 		openID := ""
 		if u := userFrom(r); u != nil {
 			openID = u.OpenID
+		}
+		if h.svc.ConversationUnavailable(convID, openID) {
+			h.error(w, http.StatusNotFound, "飞书话题已被删除")
+			return
 		}
 		msgs, syncing := h.svc.GetConversationMessages(convID, openID)
 		h.json(w, http.StatusOK, map[string]interface{}{
@@ -1585,16 +1618,24 @@ func (h *Handler) handleWorkspaceBrowse(w http.ResponseWriter, r *http.Request) 
 		return
 	}
 	q := r.URL.Query()
-	nodes, next, err := h.svc.BrowseWorkspace(service.ActorFromUser(userFrom(r)), q.Get("source"), q.Get("space"), q.Get("parent"), q.Get("page"))
+	refresh := q.Get("refresh") == "true"
+	if refresh {
+		_ = http.NewResponseController(w).SetWriteDeadline(time.Now().Add(syncWriteTimeout))
+	}
+	page, loading, err := h.svc.BrowseCachedWorkspace(r.Context(), service.ActorFromUser(userFrom(r)), q.Get("source"), q.Get("space"), q.Get("parent"), q.Get("page"), refresh)
 	if err != nil {
-		if errors.Is(err, feishu.ErrDrivePermission) {
+		if errors.Is(err, feishu.ErrDrivePermission) || feishu.IsPermissionError(err) {
 			h.json(w, http.StatusOK, map[string]interface{}{"code": 1, "msg": err.Error(), "need_scope": true})
 			return
 		}
 		h.serviceError(w, http.StatusInternalServerError, "读取目录失败: ", err)
 		return
 	}
-	h.json(w, http.StatusOK, map[string]interface{}{"code": 0, "data": nodes, "next_page": next})
+	if loading {
+		h.json(w, http.StatusAccepted, map[string]interface{}{"code": 0, "loading": true})
+		return
+	}
+	h.json(w, http.StatusOK, map[string]interface{}{"code": 0, "data": page.Nodes, "next_page": page.Next, "updated_at": page.UpdatedAt})
 }
 
 // handleWorkspaceLinks GET ?scope= 列出我的关联；POST {scope, link} 新增关联

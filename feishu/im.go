@@ -1,9 +1,12 @@
 package feishu
 
 import (
+	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"log"
+	"net/http"
 	"net/url"
 	"strconv"
 	"strings"
@@ -466,6 +469,16 @@ func isThreadReply(it rawFeishuMessage) bool {
 	return it.RootID != "" && it.RootID != it.MessageID
 }
 
+var ErrThreadDeleted = errors.New("飞书话题已被删除")
+
+func threadHistoryError(err error) error {
+	var response *apiError
+	if errors.As(err, &response) && (response.HTTPStatus == http.StatusNotFound || response.Code == 230110 || response.Code == 99992354) {
+		return fmt.Errorf("%w: %v", ErrThreadDeleted, err)
+	}
+	return err
+}
+
 // listMessages 按 has_more/page_token 翻页拉取消息列表（最多 maxPages 页）
 func (s *IMService) listMessages(q url.Values, maxPages int) ([]rawFeishuMessage, error) {
 	var all []rawFeishuMessage
@@ -510,7 +523,7 @@ func (s *IMService) fetchMessagePage(q url.Values, pageToken string) ([]rawFeish
 		return nil, false, "", fmt.Errorf("解析消息列表失败: %w", err)
 	}
 	if resp.Code != 0 {
-		return nil, false, "", fmt.Errorf("飞书消息列表接口错误 [code=%d]: %s", resp.Code, resp.Msg)
+		return nil, false, "", &apiError{Code: resp.Code, Msg: resp.Msg}
 	}
 	return resp.Data.Items, resp.Data.HasMore, resp.Data.PageToken, nil
 }
@@ -536,7 +549,7 @@ func (s *IMService) fetchRawMessage(messageID string) (*rawFeishuMessage, error)
 		return nil, fmt.Errorf("解析消息失败: %w", err)
 	}
 	if rawResp.Code != 0 {
-		return nil, fmt.Errorf("拉取消息接口错误 [code=%d]: %s", rawResp.Code, rawResp.Msg)
+		return nil, &apiError{Code: rawResp.Code, Msg: rawResp.Msg}
 	}
 	if len(rawResp.Data.Items) == 0 {
 		return nil, nil
@@ -548,6 +561,15 @@ func (s *IMService) fetchRawMessage(messageID string) (*rawFeishuMessage, error)
 // FetchThreadMessages 拉取指定话题下的消息列表（根消息 + 全部回复），失败时返回错误。
 // 仅用于本地还没有飞书消息游标的冷缓存；已有缓存时用 FetchThreadIncremental。
 func (s *IMService) FetchThreadMessages(threadID, rootMessageID string) ([]*model.Message, error) {
+	return s.fetchThreadHistory(context.Background(), threadID, rootMessageID, maxMessagePages)
+}
+
+// FetchFullThreadHistory follows all pages for a user-requested summary.
+func (s *IMService) FetchFullThreadHistory(ctx context.Context, threadID, rootMessageID string) ([]*model.Message, error) {
+	return s.fetchThreadHistory(ctx, threadID, rootMessageID, 0)
+}
+
+func (s *IMService) fetchThreadHistory(ctx context.Context, threadID, rootMessageID string, maxPages int) ([]*model.Message, error) {
 	if rootMessageID == "" && threadID == "" {
 		return nil, nil
 	}
@@ -559,7 +581,10 @@ func (s *IMService) FetchThreadMessages(threadID, rootMessageID string) ([]*mode
 	if rootMessageID != "" {
 		rootRaw, err := s.fetchRawMessage(rootMessageID)
 		if err != nil {
-			return nil, fmt.Errorf("拉取话题根消息失败: %w", err)
+			return nil, fmt.Errorf("拉取话题根消息失败: %w", threadHistoryError(err))
+		}
+		if rootRaw != nil && rootRaw.Deleted {
+			return nil, ErrThreadDeleted
 		}
 		if rootRaw != nil {
 			if threadID == "" && rootRaw.ThreadID != "" {
@@ -577,17 +602,30 @@ func (s *IMService) FetchThreadMessages(threadID, rootMessageID string) ([]*mode
 		q.Set("container_id_type", "thread")
 		q.Set("container_id", threadID)
 		q.Set("page_size", "50")
-		items, err := s.listMessages(q, maxMessagePages)
-		if err != nil {
-			return nil, fmt.Errorf("拉取话题回复失败: %w", err)
-		}
-		for _, item := range items {
-			if seenMsgIDs[item.MessageID] {
-				continue
+		pageToken := ""
+		for page := 0; maxPages == 0 || page < maxPages; page++ {
+			if err := ctx.Err(); err != nil {
+				return nil, err
 			}
-			msg := s.parseFeishuMessage(item)
-			messages = append(messages, msg)
-			seenMsgIDs[msg.ID] = true
+			items, more, next, err := s.fetchMessagePage(q, pageToken)
+			if err != nil {
+				return nil, fmt.Errorf("拉取话题回复失败: %w", threadHistoryError(err))
+			}
+			for _, item := range items {
+				if item.Deleted || seenMsgIDs[item.MessageID] {
+					continue
+				}
+				msg := s.parseFeishuMessage(item)
+				messages = append(messages, msg)
+				seenMsgIDs[msg.ID] = true
+			}
+			if !more || next == "" {
+				break
+			}
+			if next == pageToken {
+				return nil, fmt.Errorf("飞书话题回复分页令牌未更新")
+			}
+			pageToken = next
 		}
 	}
 
@@ -624,7 +662,7 @@ func (s *IMService) FetchThreadIncremental(threadID, rootMessageID string, since
 		for page := 0; page < threadIncrementalMaxPages; page++ {
 			items, hasMore, next, err := s.fetchMessagePage(q, pageToken)
 			if err != nil {
-				return nil, fmt.Errorf("增量拉取话题消息失败: %w", err)
+				return nil, fmt.Errorf("增量拉取话题消息失败: %w", threadHistoryError(err))
 			}
 			reachedOld := false
 			for _, item := range items {
@@ -653,7 +691,10 @@ func (s *IMService) FetchThreadIncremental(threadID, rootMessageID string, since
 	if includeRoot && rootMessageID != "" && !seen[rootMessageID] {
 		rootRaw, err := s.fetchRawMessage(rootMessageID)
 		if err != nil {
-			return nil, fmt.Errorf("拉取话题根消息失败: %w", err)
+			return nil, fmt.Errorf("拉取话题根消息失败: %w", threadHistoryError(err))
+		}
+		if rootRaw != nil && rootRaw.Deleted {
+			return nil, ErrThreadDeleted
 		}
 		if rootRaw != nil && rootRaw.MessageID != "" && !seen[rootRaw.MessageID] {
 			msg := s.parseFeishuMessage(*rootRaw)
@@ -734,6 +775,7 @@ func (s *IMService) FetchThreadLatest(threadID string) (string, time.Time, error
 }
 
 type rawFeishuMessage struct {
+	Deleted        bool   `json:"deleted"`
 	MessageID      string `json:"message_id"`
 	RootID         string `json:"root_id"`
 	ParentID       string `json:"parent_id"`

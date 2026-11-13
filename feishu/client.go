@@ -6,8 +6,10 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"math/rand/v2"
 	"mime/multipart"
 	"net/http"
+	"strconv"
 	"strings"
 	"sync"
 	"time"
@@ -80,6 +82,12 @@ type apiError struct {
 
 func (e *apiError) Error() string {
 	return fmt.Sprintf("飞书 API 返回错误 [HTTP %d, code=%d]: %s", e.HTTPStatus, e.Code, e.Msg)
+}
+
+// IsPermissionError reports a permission failure returned by Feishu.
+func IsPermissionError(err error) bool {
+	var apiErr *apiError
+	return errors.As(err, &apiErr) && apiErr.HTTPStatus == http.StatusForbidden
 }
 
 // tokenInvalidCodes 飞书判定访问令牌无效/过期的业务错误码
@@ -496,11 +504,49 @@ func (c *Client) DoTenantRequest(method, path string, body any) ([]byte, error) 
 // DoRequestWithToken 指定 Token 发送飞书 API 请求。
 // 网络错误原样返回（带「网络」前缀）；HTTP >= 400 返回 *apiError（携带 HTTP 状态码与飞书 code），同时返回响应体。
 func (c *Client) DoRequestWithToken(method, path string, body any, token string) ([]byte, error) {
+	const maxRetries = 3
+	for attempt := 0; ; attempt++ {
+		data, err, retryAfter := c.requestWithToken(method, path, body, token)
+		if attempt == maxRetries || !isRateLimited(data, err) {
+			return data, err
+		}
+		delay := 200 * time.Millisecond << attempt
+		delay += time.Duration(rand.Int64N(int64(delay / 2)))
+		if retryAfter > delay {
+			delay = retryAfter
+		}
+		if delay > 5*time.Second {
+			return data, err
+		}
+		time.Sleep(delay)
+	}
+}
+
+func isRateLimited(data []byte, err error) bool {
+	const frequencyLimit = 99991400
+	var response *apiError
+	if errors.As(err, &response) {
+		return response.Code == frequencyLimit || (response.HTTPStatus == http.StatusTooManyRequests && response.Code != 99991403)
+	}
+	return err == nil && bytes.Contains(data, []byte("99991400")) && responseCode(data) == frequencyLimit
+}
+
+func responseCode(data []byte) int {
+	var response struct {
+		Code int `json:"code"`
+	}
+	if json.Unmarshal(data, &response) != nil {
+		return 0
+	}
+	return response.Code
+}
+
+func (c *Client) requestWithToken(method, path string, body any, token string) ([]byte, error, time.Duration) {
 	var bodyReader io.Reader
 	if body != nil {
 		b, err := json.Marshal(body)
 		if err != nil {
-			return nil, err
+			return nil, err, 0
 		}
 		bodyReader = bytes.NewReader(b)
 	}
@@ -508,7 +554,7 @@ func (c *Client) DoRequestWithToken(method, path string, body any, token string)
 	url := fmt.Sprintf("%s%s", c.cfg.Feishu.BaseURL, path)
 	req, err := http.NewRequest(method, url, bodyReader)
 	if err != nil {
-		return nil, err
+		return nil, err, 0
 	}
 
 	if token != "" {
@@ -518,15 +564,22 @@ func (c *Client) DoRequestWithToken(method, path string, body any, token string)
 
 	resp, err := c.httpClient.Do(req)
 	if err != nil {
-		return nil, &netError{err: err}
+		return nil, &netError{err: err}, 0
 	}
 	defer resp.Body.Close()
 
 	respData, err := io.ReadAll(resp.Body)
 	if err != nil {
-		return nil, &netError{err: err}
+		return nil, &netError{err: err}, 0
 	}
 
+	var retryAfter time.Duration
+	header := resp.Header.Get("Retry-After")
+	if seconds, err := strconv.ParseInt(header, 10, 32); err == nil && seconds > 0 {
+		retryAfter = time.Duration(seconds) * time.Second
+	} else if at, err := http.ParseTime(header); err == nil {
+		retryAfter = time.Until(at)
+	}
 	if resp.StatusCode >= 400 {
 		ae := &apiError{HTTPStatus: resp.StatusCode}
 		var r struct {
@@ -548,10 +601,10 @@ func (c *Client) DoRequestWithToken(method, path string, body any, token string)
 		if ae.Msg == "" {
 			ae.Msg = truncateForLog(string(respData), 300)
 		}
-		return respData, ae
+		return respData, ae, retryAfter
 	}
 
-	return respData, nil
+	return respData, nil, retryAfter
 }
 
 // netError 网络层错误（连接失败、超时、读取响应失败）

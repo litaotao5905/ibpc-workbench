@@ -66,6 +66,8 @@ type WorkbenchService struct {
 	cfg            *config.AppConfig
 	store          *storage.Store
 	projectStore   *storage.ProjectStore
+	workspaceCache *storage.WorkspaceCacheStore
+	workspaceSync  workspaceSync
 	client         *feishu.Client
 	bitableService *feishu.BitableService
 	imService      *feishu.IMService
@@ -89,6 +91,7 @@ type WorkbenchService struct {
 	threadMu      sync.Mutex
 	threadLastRun map[string]time.Time
 	threadRunning map[string]bool
+	threadMissing map[[2]string]time.Time
 
 	// 其他会话新消息检查：30 秒节流 + 单飞，后台 goroutine 执行，不阻塞会话列表接口
 	newCheckMu      sync.Mutex
@@ -192,7 +195,17 @@ func NewWorkbenchService(cfg *config.AppConfig, store *storage.Store) *Workbench
 		return "", avatar
 	})
 
+	workspaceCache, err := storage.NewWorkspaceCacheStore(snap.Server.DataDir)
+	if err != nil {
+		log.Printf("读取工作区目录缓存失败: %v", err)
+	}
 	svc := &WorkbenchService{
+		workspaceCache: workspaceCache,
+		workspaceSync: workspaceSync{
+			pending:  make(map[storage.WorkspaceDirectory]*workspaceLoad),
+			failures: make(map[storage.WorkspaceDirectory]workspaceLoadError),
+			visited:  make(map[storage.WorkspaceDirectory]time.Time),
+		},
 		cfg:            cfg,
 		store:          store,
 		projectStore:   storage.NewProjectStore(cfg.Server.DataDir),
@@ -205,6 +218,7 @@ func NewWorkbenchService(cfg *config.AppConfig, store *storage.Store) *Workbench
 		deleteDevDoc:   driveSecureSvc.DeleteDoc,
 		threadLastRun:  make(map[string]time.Time),
 		threadRunning:  make(map[string]bool),
+		threadMissing:  make(map[[2]string]time.Time),
 
 		fetchThreadLatest:      imSvc.FetchThreadLatest,
 		fetchThreadMessages:    imSvc.FetchThreadMessages,
@@ -279,6 +293,7 @@ func (s *WorkbenchService) ForceStartupSync() {
 	defer s.finishBitableSync()
 	s.actorMu.Lock()
 	defer s.actorMu.Unlock()
+	s.activateLocked(model.SeedAdminOpenID)
 	log.Printf("🔄 服务启动自检: 正在强制从飞书多维表格同步最新列定义与开发项...")
 	count, err := s.SyncFromBitable(false, true)
 	if err != nil {
@@ -509,10 +524,10 @@ func (s *WorkbenchService) ListTasks(onlyMine bool, status, actorName, actorOpen
 	if tasks == nil {
 		tasks = []*model.Task{}
 	}
-	return tasks, s.triggerBitableRefresh(actorOpenID)
+	return tasks, s.triggerBitableRefresh()
 }
 
-func (s *WorkbenchService) triggerBitableRefresh(openID string) bool {
+func (s *WorkbenchService) triggerBitableRefresh() bool {
 	snap := s.cfg.Snapshot()
 	if isOffline(&snap) || !bitableConfigured(&snap) {
 		return false
@@ -520,11 +535,11 @@ func (s *WorkbenchService) triggerBitableRefresh(openID string) bool {
 	if !s.markBitableRunning() {
 		return s.bitableSyncInFlight()
 	}
-	go s.runBitableRefresh(openID, s.bitableGeneration())
+	go s.runBitableRefresh(s.bitableGeneration())
 	return true
 }
 
-func (s *WorkbenchService) runBitableRefresh(openID string, gen uint64) {
+func (s *WorkbenchService) runBitableRefresh(gen uint64) {
 	defer func() {
 		if r := recover(); r != nil {
 			log.Printf("⚠️ 后台刷新开发清单异常: %v", r)
@@ -546,9 +561,7 @@ func (s *WorkbenchService) runBitableRefresh(openID string, gen uint64) {
 		return
 	}
 	defer s.actorMu.Unlock()
-	if openID != "" {
-		s.activateLocked(openID)
-	}
+	s.activateLocked(model.SeedAdminOpenID)
 	if _, err := s.SyncFromBitable(false, false); err != nil {
 		log.Printf("⚠️ 后台刷新开发清单失败（页面仍使用本地缓存）: %v", err)
 	}
@@ -637,6 +650,11 @@ func (s *WorkbenchService) UpdateTaskStatus(taskID string, status model.TaskStat
 		return task, writebackErr
 	}
 	return task, nil
+}
+
+func (s *WorkbenchService) IsOffline() bool {
+	snap := s.cfg.Snapshot()
+	return isOffline(&snap)
 }
 
 // GetStatusOptions 「开发状态」列的可选项。
@@ -990,16 +1008,16 @@ func (s *WorkbenchService) DispatchTask(actor Actor, req model.DispatchTaskReq) 
 		Title:         title,
 		SourceItems:   srcItems,
 		RootMessageID: rootMsgID,
-		ThreadID:       threadID,
-		ChatID:         snap.Feishu.GroupChatID,
-		CreatorID:      creatorID,
-		CreatorName:    creatorName,
-		CreatorAvatar:  creatorAvatar,
-		Status:         "active",
-		MessageCount:   1,
-		LastMessageAt:  now,
-		CreatedAt:      now,
-		UpdatedAt:      now,
+		ThreadID:      threadID,
+		ChatID:        snap.Feishu.GroupChatID,
+		CreatorID:     creatorID,
+		CreatorName:   creatorName,
+		CreatorAvatar: creatorAvatar,
+		Status:        "active",
+		MessageCount:  1,
+		LastMessageAt: now,
+		CreatedAt:     now,
+		UpdatedAt:     now,
 	}
 
 	if secureDoc != nil {
@@ -1377,6 +1395,20 @@ func (s *WorkbenchService) endThreadFetch(convID string) {
 	s.threadLastRun[convID] = time.Now()
 }
 
+// ConversationUnavailable caches a confirmed remote deletion for the reader who saw it.
+func (s *WorkbenchService) ConversationUnavailable(convID, openID string) bool {
+	s.threadMu.Lock()
+	defer s.threadMu.Unlock()
+	key := [2]string{convID, openID}
+	if at, found := s.threadMissing[key]; found {
+		if time.Since(at) < 15*time.Minute {
+			return true
+		}
+		delete(s.threadMissing, key)
+	}
+	return false
+}
+
 // GetConversationMessages 获取会话历史消息（打开或刷新当前会话）。
 // 立刻返回内存里的本地缓存，不等飞书，也不为清未读去重写整个数据文件。
 // openID 是当前登录用户，后台同步用它切换个人令牌；读缓存本身不需要飞书令牌锁。
@@ -1408,8 +1440,9 @@ func (s *WorkbenchService) GetConversationMessages(convID, openID string) ([]*mo
 
 	convCopy := *conv
 	since, incremental := incrementalCursor(&convCopy, local)
-	// 没有 thread_id 时增量列表无从发起，退回全量（全量会先读根消息上的 thread_id）
-	if incremental && strings.TrimSpace(convCopy.ThreadID) == "" {
+	// 缺少有效 thread_id 时，先从根消息获取，再读取话题回复。
+	if !strings.HasPrefix(convCopy.ThreadID, "omt_") {
+		convCopy.ThreadID = ""
 		incremental = false
 	}
 	includeRoot := incremental && convCopy.RootMessageID != "" && !hasFeishuMessageID(local, convCopy.RootMessageID)
@@ -1434,6 +1467,9 @@ func incrementalCursor(conv *model.Conversation, msgs []*model.Message) (time.Ti
 			latest = m.CreatedAt
 			found = true
 		}
+	}
+	if found {
+		latest = latest.Add(-2 * time.Minute)
 	}
 	return latest, found
 }
@@ -1479,6 +1515,17 @@ func (s *WorkbenchService) runThreadSync(conv model.Conversation, openID string,
 	}()
 	if err != nil {
 		if errors.Is(err, errActorLockBusy) {
+			return
+		}
+		if errors.Is(err, feishu.ErrThreadDeleted) {
+			s.threadMu.Lock()
+			for key, at := range s.threadMissing {
+				if time.Since(at) >= 15*time.Minute {
+					delete(s.threadMissing, key)
+				}
+			}
+			s.threadMissing[[2]string{conv.ID, openID}] = time.Now()
+			s.threadMu.Unlock()
 			return
 		}
 		if incremental {

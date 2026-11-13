@@ -676,3 +676,37 @@ func TestDeleteDoc(t *testing.T) {
 		t.Errorf("mock 模式应直接成功: %v", err)
 	}
 }
+
+func TestRequestRateLimitRetries(t *testing.T) {
+	var calls atomic.Int32
+	remote := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		switch calls.Add(1) {
+		case 1:
+			writeJSON(w, http.StatusTooManyRequests, map[string]any{"code": 0})
+		case 2, 3:
+			writeJSON(w, http.StatusOK, map[string]any{"code": 99991400})
+		default:
+			writeJSON(w, http.StatusOK, map[string]any{"code": 0})
+		}
+	}))
+	defer remote.Close()
+	client := newUserAuthedClient(newTestConfig(remote.URL))
+	data, err := client.DoUserRequest(http.MethodGet, "/test", nil)
+	if err != nil || responseCode(data) != 0 || calls.Load() != 4 {
+		t.Fatalf("request = %s, %v after %d attempts", data, err, calls.Load())
+	}
+}
+
+func TestRequestMonthlyQuotaDoesNotRetry(t *testing.T) {
+	var calls atomic.Int32
+	remote := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		calls.Add(1)
+		writeJSON(w, http.StatusTooManyRequests, map[string]any{"code": 99991403})
+	}))
+	defer remote.Close()
+	client := newUserAuthedClient(newTestConfig(remote.URL))
+	_, err := client.DoUserRequest(http.MethodGet, "/test", nil)
+	if err == nil || calls.Load() != 1 {
+		t.Fatalf("monthly quota result: %v after %d attempts", err, calls.Load())
+	}
+}

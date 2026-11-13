@@ -2518,3 +2518,18 @@ img.cell-thumb:hover { transform: scale(1.06); box-shadow: 0 4px 12px rgba(16, 2
   text-overflow: ellipsis;
   white-space: nowrap;
 }
+
+#btnConversationSummary[hidden] { display: none; }
+.conversation-summary-dialog {
+  width: min(30rem, calc(100vw - 2rem));
+  border: 1px solid #dfe3eb;
+  border-radius: 12px;
+  padding: 20px;
+  color: inherit;
+}
+.conversation-summary-dialog::backdrop { background: rgb(20 30 48 / 45%); }
+.conversation-summary-dialog h3 { margin: 0 0 16px; }
+.conversation-summary-dialog textarea { width: 100%; resize: vertical; }
+.conversation-summary-dialog [role="status"] { min-height: 1.5em; }
+
+.ws-refresh-bar { padding: 8px; font-size: .75rem; }

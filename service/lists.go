@@ -23,13 +23,14 @@ const listSyncTimeout = 3 * time.Minute
 
 // ListDefInput 新增 / 修改清单的请求体。Editable / AllowDispatch 为 nil 时取默认（新增）或保持不变（修改）。
 type ListDefInput struct {
-	Name           string `json:"name"`
-	Icon           string `json:"icon"`
-	URL            string `json:"url"`
-	TitleField     string `json:"title_field"`
-	PromptTemplate string `json:"prompt_template"`
-	Editable       *bool  `json:"editable"`
-	AllowDispatch  *bool  `json:"allow_dispatch"`
+	Name           string  `json:"name"`
+	Icon           string  `json:"icon"`
+	URL            string  `json:"url"`
+	SummaryField   *string `json:"summary_field"`
+	TitleField     string  `json:"title_field"`
+	PromptTemplate string  `json:"prompt_template"`
+	Editable       *bool   `json:"editable"`
+	AllowDispatch  *bool   `json:"allow_dispatch"`
 }
 
 // listSyncState 清单同步单飞状态
@@ -142,6 +143,21 @@ func (s *WorkbenchService) CreateList(actor Actor, in ListDefInput) (*model.List
 		TitleField: strings.TrimSpace(in.TitleField), PromptTemplate: strings.TrimSpace(in.PromptTemplate),
 		AllowDispatch: true, SourceURL: strings.TrimSpace(in.URL),
 	}
+	if in.SummaryField != nil {
+		d.SummaryField = strings.TrimSpace(*in.SummaryField)
+		if d.SummaryField != "" {
+			if s.cfg.Snapshot().Server.Mock {
+				return nil, fmt.Errorf("离线模拟模式无法验证回写字段")
+			}
+			fields, err := s.bitableService.FetchGenericFields(l.AppToken, l.TableID)
+			if err != nil {
+				return nil, err
+			}
+			if !hasSummaryField(fields, d.SummaryField) {
+				return nil, fmt.Errorf("请选择数据表中的可写文本字段")
+			}
+		}
+	}
 	if in.Editable != nil {
 		d.Editable = *in.Editable
 	}
@@ -159,7 +175,8 @@ func (s *WorkbenchService) CreateList(actor Actor, in ListDefInput) (*model.List
 // UpdateList 修改清单；URL 为空表示不改数据表。保存后立即触发一次同步。
 // 调用方须持有 actorMu（HTTP 请求中间件已按登录用户加锁并装载令牌），故这里用 resolveListLinkLocked。
 func (s *WorkbenchService) UpdateList(actor Actor, id string, in ListDefInput) (*model.ListDef, error) {
-	if s.store.GetListDef(id) == nil {
+	current := s.store.GetListDef(id)
+	if current == nil {
 		return nil, ErrListNotFound
 	}
 	name, err := normListName(in.Name)
@@ -174,6 +191,19 @@ func (s *WorkbenchService) UpdateList(actor Actor, id string, in ListDefInput) (
 		}
 		link = &l
 	}
+	var summaryField *string
+	if in.SummaryField != nil {
+		name := strings.TrimSpace(*in.SummaryField)
+		if name != "" {
+			if link != nil && (link.AppToken != current.AppToken || link.TableID != current.TableID) {
+				return nil, fmt.Errorf("请先保存新数据表并完成同步，再选择会话总结回写字段")
+			}
+			if name != current.SummaryField && !hasSummaryField(s.store.GetListCache(id).Fields, name) {
+				return nil, fmt.Errorf("请选择数据表中的可写文本字段")
+			}
+		}
+		summaryField = &name
+	}
 	out, err := s.store.UpdateListDef(id, func(d *model.ListDef) {
 		d.Name = name
 		d.Icon = strings.TrimSpace(in.Icon)
@@ -185,7 +215,13 @@ func (s *WorkbenchService) UpdateList(actor Actor, id string, in ListDefInput) (
 		if in.AllowDispatch != nil {
 			d.AllowDispatch = *in.AllowDispatch
 		}
+		if summaryField != nil {
+			d.SummaryField = *summaryField
+		}
 		if link != nil {
+			if d.AppToken != link.AppToken || d.TableID != link.TableID {
+				d.SummaryField = ""
+			}
 			d.AppToken, d.TableID, d.ViewID = link.AppToken, link.TableID, link.ViewID
 			d.SourceURL = strings.TrimSpace(in.URL)
 		}

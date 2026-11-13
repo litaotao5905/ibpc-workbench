@@ -772,6 +772,33 @@ func (b *BitableService) UpdateRecordFieldsIn(appToken, tableID, recordID string
 	return b.putRecordFields(appToken, realTableID, recordID, fields)
 }
 
+// FetchRecordFieldsIn 读取指定记录的当前字段值。
+func (b *BitableService) FetchRecordFieldsIn(appToken, tableID, recordID string) (map[string]interface{}, error) {
+	realTableID, err := b.resolveTableID(appToken, tableID)
+	if err != nil {
+		return nil, err
+	}
+	path := fmt.Sprintf("/open-apis/bitable/v1/apps/%s/tables/%s/records/%s", url.PathEscape(appToken), url.PathEscape(realTableID), url.PathEscape(recordID))
+	raw, err := b.client.DoRequest("GET", path, nil)
+	if err != nil {
+		return nil, requestErr("多维表格记录", err)
+	}
+	var resp struct {
+		Code int    `json:"code"`
+		Msg  string `json:"msg"`
+		Data struct {
+			Record bitableRecordItem `json:"record"`
+		} `json:"data"`
+	}
+	if err := json.Unmarshal(raw, &resp); err != nil {
+		return nil, fmt.Errorf("解析多维表格记录失败: %w", err)
+	}
+	if resp.Code != 0 || resp.Data.Record.RecordID == "" {
+		return nil, fmt.Errorf("读取多维表格记录失败 [code=%d]: %s", resp.Code, resp.Msg)
+	}
+	return resp.Data.Record.Fields, nil
+}
+
 // putRecordFields 更新一条记录的指定字段
 func (b *BitableService) putRecordFields(appToken, tableID, recordID string, fields map[string]interface{}) error {
 	path := fmt.Sprintf("/open-apis/bitable/v1/apps/%s/tables/%s/records/%s", url.PathEscape(appToken), url.PathEscape(tableID), url.PathEscape(recordID))

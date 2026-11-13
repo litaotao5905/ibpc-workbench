@@ -57,7 +57,7 @@ func (s *WorkbenchService) WithActor(openID string, fn func()) {
 // activateLocked 按 open_id 装载个人令牌。调用方须持有 actorMu。
 // 令牌未变化时不调用 SetUserAuth，以免冲掉刷新失败冷却。
 func (s *WorkbenchService) activateLocked(openID string) {
-	next := s.tokenForLocked(openID)
+	next := s.personalAuth(openID)
 	cur := s.client.GetUserAuth()
 	if samePersonalAuth(cur, next) {
 		return
@@ -65,7 +65,8 @@ func (s *WorkbenchService) activateLocked(openID string) {
 	s.client.SetUserAuth(next)
 }
 
-func (s *WorkbenchService) tokenForLocked(openID string) *model.FeishuUserAuth {
+// personalAuth reads the current user's stored credentials, including the legacy administrator slot.
+func (s *WorkbenchService) personalAuth(openID string) *model.FeishuUserAuth {
 	openID = strings.TrimSpace(openID)
 	if openID == "" {
 		return nil
@@ -97,23 +98,11 @@ func (s *WorkbenchService) persistPersonalAuth(auth *model.FeishuUserAuth) error
 		log.Printf("⚠️ 保存个人授权信息失败: %v", err)
 		return err
 	}
-	openID := ""
-	if auth != nil {
-		openID = auth.OpenID
+	if auth != nil && (auth.OpenID == model.SeedAdminOpenID || auth.OpenID == "") {
+		go s.ForceStartupSync()
+	} else {
+		s.triggerBitableRefresh()
 	}
-	go func() {
-		s.actorMu.Lock()
-		defer s.actorMu.Unlock()
-		if openID != "" {
-			s.activateLocked(openID)
-		}
-		count, syncErr := s.SyncFromBitable(false, true)
-		if syncErr != nil {
-			log.Printf("⚠️ 个人授权后同步多维表格失败: %v", syncErr)
-		} else {
-			log.Printf("✅ 个人授权后成功同步多维表格: 已加载 %d 项开发项", count)
-		}
-	}()
 	return nil
 }
 
