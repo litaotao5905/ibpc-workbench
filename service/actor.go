@@ -12,6 +12,8 @@ var (
 	// ErrNoActor 写操作缺少当前登录用户
 	ErrNoActor = errors.New("缺少当前登录用户")
 	// ErrDevProfileEmpty 附带开发环境，但本人还没有保存开发机与 Git 信息
+	// ErrCrossListItems 新建会话选的条目来自多个清单（一个会话只能关联同一清单的条目）
+	ErrCrossListItems  = errors.New("不能跨清单发起会话：所选条目须来自同一个清单")
 	ErrDevProfileEmpty = errors.New("还没有保存个人开发机与 Git 信息，请先到「个人配置」填写并保存")
 	// ErrRemoteMessageNotFound 飞书里话题的根消息已不存在（被删除或失效），无法再往这个话题发消息
 	ErrRemoteMessageNotFound = errors.New("该话题的根消息已在飞书群中被删除或失效，无法继续发送，请新建会话")

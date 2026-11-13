@@ -2321,6 +2321,7 @@ body.img-viewer-open { overflow: hidden; }
 .sel-bar[hidden] { display: none; }
 .th-sel, .td-sel { width: 34px; text-align: center; padding-left: 6px !important; padding-right: 0 !important; }
 .td-sel input, .th-sel input { cursor: pointer; }
+.disp-list-select { width: 100%; }
 .disp-pick { position: relative; border: 1px solid var(--border, #e5e7eb); border-radius: 8px; padding: 6px; background: #fff; }
 .disp-pick .topic-bind-search { width: 100%; box-sizing: border-box; }
 .disp-pick-tags { margin-bottom: 6px; display: flex; flex-wrap: wrap; gap: 4px; }

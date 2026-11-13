@@ -950,6 +950,9 @@ func (s *WorkbenchService) DispatchTask(actor Actor, req model.DispatchTaskReq) 
 	if err != nil {
 		return nil, nil, err
 	}
+	if !sameListItems(len(boundIDs), srcItems) {
+		return nil, nil, ErrCrossListItems
+	}
 	totalItems := len(boundIDs) + len(srcItems)
 
 	title := strings.TrimSpace(req.ConversationTitle)
@@ -2296,4 +2299,21 @@ func (s *WorkbenchService) GetUserAvatars() map[string]string {
 // GetProjectMembers 获取所有缓存的项目成员
 func (s *WorkbenchService) GetProjectMembers() map[string]model.UserProfileInfo {
 	return s.store.GetProjectMembers()
+}
+
+// sameListItems 新建会话关联的条目须来自同一个清单：开发清单条目（devCount）与可配置清单条目不能混选，
+// 可配置清单条目之间也须是同一个清单
+func sameListItems(devCount int, src []model.SourceItem) bool {
+	if len(src) == 0 {
+		return true
+	}
+	if devCount > 0 {
+		return false
+	}
+	for _, it := range src[1:] {
+		if it.ListID != src[0].ListID {
+			return false
+		}
+	}
+	return true
 }
