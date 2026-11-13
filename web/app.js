@@ -5523,11 +5523,9 @@ function updateModalPromptForTask(taskId) {
     if (el.dispPromptLabel) {
       el.dispPromptLabel.textContent = '首次协同指令 / 提问内容（含FS功能文档）：';
     }
-    const fsDocLine = fsDoc.url 
-      ? `FS功能文档: ${fsDoc.url}` 
-      : 'FS功能文档: [待在开发清单维护FS文档链接]';
+    const fsDocLine = fsDoc.url ? `FS功能文档: ${fsDoc.url}\n` : '';
 
-    el.dispPrompt.value = `【开发任务协同】\n${task.code_hidden ? '' : '开发编号: ' + task.code + '\n'}任务名称: ${task.title}\n${fsDocLine}\n需求描述: ${task.description || task.title}\n\n请先仔细研读上述FS功能文档与业务需求，梳理核心实现方案、表结构变更及接口逻辑！`;
+    el.dispPrompt.value = `【开发任务协同】\n${task.code_hidden ? '' : '开发编号: ' + task.code + '\n'}任务名称: ${task.title}\n${fsDocLine}需求描述: ${task.description || task.title}\n\n请先仔细研读上述FS功能文档与业务需求，梳理核心实现方案、表结构变更及接口逻辑！`;
   } else {
     if (el.dispPromptLabel) {
       el.dispPromptLabel.textContent = `第 ${nextSeq} 轮协同指令 / 提问内容（已关联前期交接）：`;
@@ -5749,6 +5747,24 @@ function selectedDispatchRepoIds() {
 
 // 填充配置表单
 function populateSettingsForm(cfg) {
+  // 动态渲染「项目基础设施」卡片
+  const presetTableLink = document.getElementById('presetBitableLink');
+  const presetTableToken = document.getElementById('presetBitableToken');
+  const presetGroupName = document.getElementById('presetGroupName');
+  if (presetTableLink && presetTableToken && cfg.bitable) {
+    const token = cfg.bitable.app_token || '';
+    presetTableToken.textContent = token || '未配置';
+    if (token) {
+      presetTableLink.href = `https://open.feishu.cn/base/${token}`;
+      presetTableLink.style.display = 'inline-flex';
+    } else {
+      presetTableLink.style.display = 'none';
+    }
+  }
+  if (presetGroupName && cfg.feishu) {
+    presetGroupName.textContent = cfg.feishu.group_name || '未配置';
+  }
+
   if (cfg.developer) {
     el.cfgServerHost.value = cfg.developer.server?.host || '';
     el.cfgServerPort.value = cfg.developer.server?.port || 22;
@@ -6012,10 +6028,16 @@ function renderFeishuAuthStatus(data) {
   if (el.sbUserProfile) el.sbUserProfile.title = `飞书个人授权：${sbText}（点击查看）`;
   if (window.ibpcMobile) window.ibpcMobile.syncSession();
   if (el.sendIdentityHint) {
-    el.sendIdentityHint.classList.toggle('is-warn', mode !== 'authed');
-    el.sendIdentityHint.textContent = mode === 'authed'
-      ? '消息将以你本人身份发送到飞书群话题'
-      : (mode === 'reauth' ? '个人授权已失效，需重新授权后才能发送' : '未授权：无法以个人身份发送消息');
+    const isMock = state.config?.server?.mock;
+    if (isMock) {
+      el.sendIdentityHint.classList.remove('is-warn');
+      el.sendIdentityHint.textContent = '离线模拟模式：以本地模拟身份发送，不会发到飞书群';
+    } else {
+      el.sendIdentityHint.classList.toggle('is-warn', mode !== 'authed');
+      el.sendIdentityHint.textContent = mode === 'authed'
+        ? '消息将以你本人身份发送到飞书群话题'
+        : (mode === 'reauth' ? '个人授权已失效，需重新授权后才能发送' : '未授权：无法以个人身份发送消息');
+    }
   }
 
   // 醒目提示条：未授权 / 需重新授权
