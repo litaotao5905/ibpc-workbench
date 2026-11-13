@@ -2127,7 +2127,10 @@ body.img-viewer-open { overflow: hidden; }
 .img-viewer-counter { margin-right: auto; color: #fff; font-size: 14px; font-variant-numeric: tabular-nums; }
 .img-viewer-btn { color: #fff; background: rgba(255,255,255,.14); border: 0; border-radius: 6px; padding: 6px 12px; font-size: 14px; line-height: 1; cursor: pointer; text-decoration: none; }
 .img-viewer-btn:hover { background: rgba(255,255,255,.28); }
-.img-viewer-close { font-size: 22px; padding: 4px 12px; }
+/* 图片预览顶部操作按钮 */
+.img-viewer-btn { display: inline-flex; align-items: center; justify-content: center; height: 32px; color: #fff; background: rgba(255,255,255,.16); border: 0; border-radius: 6px; padding: 0 14px; font-size: 13px; font-weight: 500; line-height: 32px; cursor: pointer; text-decoration: none; user-select: none; }
+.img-viewer-btn:hover { background: rgba(255,255,255,.28); color: #fff; }
+.img-viewer-close { font-size: 20px; line-height: 1; width: 32px; padding: 0; border-radius: 6px; }
 .img-viewer-stage { max-width: 92vw; max-height: calc(100vh - 110px); margin-top: 24px; display: flex; align-items: center; justify-content: center; overflow: auto; }
 .img-viewer-img { max-width: 92vw; max-height: calc(100vh - 110px); object-fit: contain; border-radius: 4px; background: #fff; cursor: zoom-in; box-shadow: 0 8px 40px rgba(0,0,0,.5); }
 .img-viewer.is-actual .img-viewer-stage { align-items: flex-start; justify-content: flex-start; }
@@ -2357,26 +2360,6 @@ img.cell-thumb {
 img.cell-thumb:hover { transform: scale(1.06); box-shadow: 0 4px 12px rgba(16, 24, 40, .18); }
 .gl-table .gl-cell-media { white-space: nowrap; overflow: hidden; }
 .data-table td.td-media { white-space: nowrap; overflow: hidden; }
-
-/* ---------- 图片放大查看 ---------- */
-.img-viewer {
-  position: fixed; inset: 0; z-index: 4000;
-  display: flex; flex-direction: column; align-items: center; justify-content: center; gap: 12px;
-  padding: 48px; background: rgba(16, 24, 40, .82); cursor: zoom-out;
-}
-.img-viewer[hidden] { display: none; }
-.img-viewer img {
-  max-width: 92vw; max-height: 82vh; border-radius: 8px;
-  background: #fff; box-shadow: 0 18px 50px rgba(0, 0, 0, .45); cursor: default;
-}
-.img-viewer-cap { color: #fff; font-size: 13px; line-height: 18px; max-width: 80vw; text-align: center; word-break: break-all; }
-.img-viewer-close {
-  position: absolute; top: 18px; right: 22px;
-  width: 36px; height: 36px; border: 0; border-radius: 50%;
-  background: rgba(255, 255, 255, .16); color: #fff; font-size: 22px; line-height: 1; cursor: pointer;
-}
-.img-viewer-close:hover { background: rgba(255, 255, 255, .3); }
-body.img-viewer-open { overflow: hidden; }
 
 /* 已有关联会话按钮样式 */
 .gl-btn-conv {
