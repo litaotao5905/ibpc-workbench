@@ -59,9 +59,9 @@
       side.dataset.phoneReady = '1';
     }
     document.body.classList.remove('m-conv-detail');
-    var activeTab = document.querySelector('.settings-tab-btn.active');
+    var activeTab = document.querySelector('#settingsTabs .settings-tab-btn.active');
     if (activeTab && activeTab.classList.contains('admin-only')) {
-      var devTab = document.querySelector('.settings-tab-btn[data-tab="developer"]');
+      var devTab = document.querySelector('#settingsTabs .settings-tab-btn[data-tab="developer"]');
       if (devTab) devTab.click();
     }
     syncSession();

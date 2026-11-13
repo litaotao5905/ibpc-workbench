@@ -6,7 +6,7 @@
   <meta name="format-detection" content="telephone=no">
   <meta name="theme-color" content="#3370FF">
   <title>iBPC 开发工作台 - 百胜集团人才发展与蓝筹数字化系统</title>
-  <link rel="stylesheet" href="/style.css?v=20261113q47">
+  <link rel="stylesheet" href="/style.css?v=20261113q48">
   <link rel="stylesheet" href="/mobile.css?v=20261113q47">
   <link rel="icon" type="image/png" sizes="32x32" href="/favicon-yumchina.png?v=20261102yum">
   <link rel="icon" type="image/png" sizes="64x64" href="/icons/icon-64.png?v=20261102yum">
@@ -46,14 +46,24 @@
           <span class="nav-label">我的会话</span>
         </button>
         <div id="navLists" class="nav-lists"></div>
-        <button class="nav-item project-admin-only" data-view="project-settings" data-tooltip="项目配置" aria-label="项目配置">
+        <button class="nav-item project-mgr-only" data-view="project-settings" data-tooltip="项目管理" aria-label="项目管理">
           <span class="nav-icon" aria-hidden="true">
             <svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round">
               <circle cx="12" cy="12" r="3"></circle>
               <path d="M19.4 15a1.65 1.65 0 0 0 .33 1.82l.06.06a2 2 0 1 1-2.83 2.83l-.06-.06a1.65 1.65 0 0 0-1.82-.33 1.65 1.65 0 0 0-1 1.51V21a2 2 0 1 1-4 0v-.09A1.65 1.65 0 0 0 9 19.4a1.65 1.65 0 0 0-1.82.33l-.06.06a2 2 0 1 1-2.83-2.83l.06-.06A1.65 1.65 0 0 0 4.68 15a1.65 1.65 0 0 0-1.51-1H3a2 2 0 1 1 0-4h.09A1.65 1.65 0 0 0 4.6 9a1.65 1.65 0 0 0-.33-1.82l-.06-.06a2 2 0 1 1 2.83-2.83l.06.06A1.65 1.65 0 0 0 9 4.68a1.65 1.65 0 0 0 1-1.51V3a2 2 0 1 1 4 0v.09a1.65 1.65 0 0 0 1 1.51 1.65 1.65 0 0 0 1.82-.33l.06-.06a2 2 0 1 1 2.83 2.83l-.06.06A1.65 1.65 0 0 0 19.4 9a1.65 1.65 0 0 0 1.51 1H21a2 2 0 1 1 0 4h-.09a1.65 1.65 0 0 0-1.51 1z"></path>
             </svg>
           </span>
-          <span class="nav-label">项目配置</span>
+          <span class="nav-label">项目管理</span>
+        </button>
+        <button class="nav-item admin-only" data-view="system-settings" data-tooltip="系统配置" aria-label="系统配置">
+          <span class="nav-icon" aria-hidden="true">
+            <svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round">
+              <rect x="3" y="4" width="18" height="7" rx="1.5"></rect>
+              <rect x="3" y="13" width="18" height="7" rx="1.5"></rect>
+              <path d="M7 7.5h.01M7 16.5h.01"></path>
+            </svg>
+          </span>
+          <span class="nav-label">系统配置</span>
         </button>
       </nav>
 
@@ -451,42 +461,17 @@
         </header>
 
         <div class="settings-content-wrapper">
-          <!-- 项目基础设施（内置） -->
-          <div class="system-preset-card" data-settings-scope="project">
-            <div class="preset-header">
-              <span class="preset-title">项目基础设施</span>
-
-            </div>
-            <div class="preset-grid">
-              <div class="preset-item">
-                <span class="preset-label">飞书多维表格</span>
-                <a id="presetBitableLink" href="#" target="_blank" class="preset-link" title="点击在飞书打开多维表格">
-                  <span class="mono" id="presetBitableToken">加载中...</span>
-                  <span class="link-tag">开发清单 ↗</span>
-                </a>
-              </div>
-              <div class="preset-item">
-                <span class="preset-label">飞书协同群</span>
-                <span class="preset-text" id="presetGroupName">加载中...</span>
-              </div>
-            </div>
-          </div>
-
-          <div class="settings-tabs">
+          <div class="settings-tabs" id="settingsTabs">
             <button class="settings-tab-btn active" data-tab="developer" data-settings-scope="personal">默认开发环境</button>
             <button class="settings-tab-btn" data-tab="feishuAuth" data-settings-scope="personal">飞书个人授权</button>
             <button class="settings-tab-btn" data-tab="projectProfile" data-settings-scope="personal">本项目开发环境</button>
             <button class="settings-tab-btn admin-only" data-tab="system" data-settings-scope="system">飞书应用</button>
-            <button class="settings-tab-btn project-admin-only" data-settings-scope="project" data-tab="mapping">字段映射</button>
-            <button class="settings-tab-btn project-admin-only" data-settings-scope="project" data-tab="columns">列显示</button>
             <button class="settings-tab-btn admin-only" data-settings-scope="system" data-tab="members">成员管理</button>
-            <button class="settings-tab-btn project-admin-only" data-settings-scope="project" data-tab="lists">菜单管理</button>
-            <button class="settings-tab-btn project-admin-only" data-settings-scope="project" data-tab="projects">项目资料</button>
             <button class="settings-tab-btn admin-only" data-settings-scope="system" data-tab="ai">AI 能力</button>
           </div>
-          <p class="m-admin-desktop-note admin-only">字段映射和成员管理请在桌面浏览器中操作。手机上仍可保存自己的开发机、Git，以及完成飞书个人授权。</p>
+          <p class="m-admin-desktop-note admin-only">成员管理请在桌面浏览器中操作。手机上仍可保存自己的开发机、Git，以及完成飞书个人授权。</p>
 
-          <div class="settings-panes-card">
+          <div class="settings-panes-card" id="settingsPanesCard">
             <p class="settings-scope-note" id="settingsScopeNote" hidden></p>
             <!-- Pane 1: 开发机与 Git -->
             <div class="pane active" id="settingsPaneDeveloper">
@@ -692,76 +677,6 @@
               </div>
             </div>
 
-            <!-- Pane 3: 字段映射（仅管理员） -->
-            <div class="pane project-admin-only" id="settingsPaneMapping">
-              <p class="section-intro">列名取自当前多维表格，输入时可从下拉里选；表头有变化时这里的候选会随之更新。「任务名称、需求描述、状态、截止日期、负责人、所属模块」可填多个列，用逗号分隔：任务名称/需求描述/所属模块取第一个有值的列，截止日期取最晚的一个，负责人合并所有列。「开发编号列」「排序列」留空：编号显示为表格里的位置序号 #1、#2…（会随表格增删变化），不使用拖动排序（改为点表头排序）。</p>
-              <div class="form-grid-2">
-                <div class="form-group"><label for="cfgBitableAppToken">多维表格 App Token</label><input id="cfgBitableAppToken" type="text"></div>
-                <div class="form-group"><label for="cfgBitableViewId">视图 ID</label><input id="cfgBitableViewId" type="text" placeholder="可选"></div>
-                  <div class="form-group">
-                    <label for="cfgBitableTableId">关联数据表（表名 / Table ID）</label>
-                    <div class="input-with-btn">
-                      <input type="text" id="cfgBitableTableId" placeholder="开发清单 或 tbl...，也可粘贴浏览器完整链接" />
-                      <button type="button" class="btn btn-secondary" id="btnDetectTables" title="探测当前凭证可见的所有数据表">探测数据表</button>
-                    </div>
-                    <small class="form-hint">支持表名、tbl ID，或直接粘贴浏览器打开该工作表时的完整链接</small>
-                    <div id="detectedTablesContainer" style="display:none;"></div>
-                  </div>
-                <div class="form-group"><label for="cfgGroupChatId">协同群 ID</label><input id="cfgGroupChatId" type="text"></div>
-                <div class="form-group"><label for="cfgGroupName">协同群名称</label><input id="cfgGroupName" type="text"></div>
-                <div class="form-group"><label><input type="checkbox" id="cfgBitableEnabled"> 启用多维表格同步</label></div>
-              </div>
-              <datalist id="mapFieldList"></datalist>
-              <div class="form-grid-2">
-                <div class="form-group">
-                  <label for="mapCode">开发编号列（可空=动态序号）</label>
-                  <input type="text" id="mapCode" list="mapFieldList" placeholder="留空 = 动态序号 #n" />
-                </div>
-                <div class="form-group">
-                  <label for="mapTitle">任务名称列</label>
-                  <input type="text" id="mapTitle" list="mapFieldList" placeholder="开发项描述" />
-                </div>
-                <div class="form-group">
-                  <label for="mapDescription">需求描述列</label>
-                  <input type="text" id="mapDescription" list="mapFieldList" placeholder="备注" />
-                </div>
-                <div class="form-group">
-                  <label for="mapDeadline">截止日期列</label>
-                  <input type="text" id="mapDeadline" list="mapFieldList" placeholder="开发完成时间" />
-                </div>
-                <div class="form-group">
-                  <label for="mapStatus">状态列</label>
-                  <input type="text" id="mapStatus" list="mapFieldList" placeholder="开发状态" />
-                </div>
-                <div class="form-group">
-                  <label for="mapPriority">优先级列</label>
-                  <input type="text" id="mapPriority" list="mapFieldList" placeholder="优先级" />
-                </div>
-                <div class="form-group">
-                  <label for="mapAssignee">负责人列</label>
-                  <input type="text" id="mapAssignee" list="mapFieldList" placeholder="开发人员" />
-                </div>
-                <div class="form-group">
-                  <label for="mapModule">所属模块列</label>
-                  <input type="text" id="mapModule" list="mapFieldList" placeholder="功能菜单" />
-                </div>
-                <div class="form-group">
-                  <label for="mapSort">排序列（可空=不启用拖动排序）</label>
-                  <input type="text" id="mapSort" list="mapFieldList" placeholder="留空 = 点表头排序" />
-                </div>
-              </div>
-            </div>
-
-            <!-- 列显示（仅管理员，全员共用一份） -->
-            <div class="pane project-admin-only" id="settingsPaneColumns">
-              <p class="section-intro">开发清单显示哪些列、什么顺序，取自多维表格的全部字段，全员共用一份。「编号」「操作」固定，其余列都可自行勾选与排序；换了多维表格后，这里会自动列出新表的字段。文本、数字、日期、单选类字段可勾选「可编辑」：<b>设为可编辑的字段，在列表里修改后会同步回写多维表格</b>（管理员可改所有开发项，其他人只能改自己负责的；单选只能选已有选项）。「开发状态」已有专用下拉，人员、多选、勾选类字段暂不支持编辑。每行末尾的同步图标显示回写状态，失败时点图标重试。</p>
-              <div class="col-cfg-list" id="colCfgList"></div>
-              <div class="col-cfg-actions">
-                <button type="button" class="btn btn-primary" id="btnSaveColumns">保存列配置</button>
-                <button type="button" class="btn btn-secondary" id="btnResetColumns">恢复默认列</button>
-              </div>
-            </div>
-
             <!-- Pane 4: 成员管理（仅管理员） -->
             <div class="pane admin-only" id="settingsPaneMembers">
               <p class="section-intro">只有管理员和成员可以登录。种子管理员不可移除、不可降级。添加时填写对方的飞书 Open ID（形如 <code>ou_</code> 加十六进制），对方下次用飞书登录即可进入。</p>
@@ -775,68 +690,6 @@
                 <button type="submit" class="btn btn-primary">添加</button>
               </form>
               <div id="memberTable" class="member-table-wrap"></div>
-            </div>
-            <!-- Pane: 项目配置（类租户与默认工作区） -->
-            <div class="pane project-admin-only" id="settingsPaneProjects">
-              <p class="section-intro">管理工作台项目（租户）及每个项目的全局默认工作区文件夹/文件。全局默认项对项目所有成员只读可见，成员可在自己的会话中直接浏览使用，并基于个人飞书权限访问。</p>
-              <div class="gl-admin-bar">
-                <button type="button" class="btn btn-secondary btn-sm admin-only" id="btnSystemSettings">系统配置</button>
-                <button type="button" class="btn btn-primary btn-sm admin-only" id="btnProjAdminAdd">＋ 新建项目</button>
-              </div>
-              <div id="projAdminList" class="proj-admin-list"></div>
-
-              <!-- 项目编辑弹窗/表单 -->
-              <form id="projAdminForm" class="gl-admin-form" hidden>
-                <h4 id="projFormTitle">新建项目</h4>
-                <div class="form-group">
-                  <label>项目名称</label>
-                  <input type="text" id="projFName" maxlength="30" placeholder="例：肯德基企微商城" />
-                </div>
-                <div class="form-group">
-                  <label>项目描述</label>
-                  <input type="text" id="projFDesc" placeholder="简要描述该项目范围与背景" />
-                </div>
-                <div class="form-group"><label for="projFRepo">项目公共 Git 仓库</label><input type="text" id="projFRepo" placeholder="HTTPS 或 SSH 仓库地址"></div>
-                <div class="form-group"><label for="projFHost">项目公共开发机</label><input id="projFHost" type="text"></div>
-                <div class="form-group"><label for="projFMembers">成员 Open ID</label><input id="projFMembers" type="text" placeholder="逗号分隔"></div>
-                <div class="form-group admin-only"><label for="projFAdmins">项目管理员 Open ID</label><input id="projFAdmins" type="text" placeholder="逗号分隔"></div>
-                <div class="gl-form-actions">
-                  <button type="button" class="btn btn-secondary btn-sm" id="projFCancel">取消</button>
-                  <button type="submit" class="btn btn-primary btn-sm" id="projFSave">保存项目</button>
-                </div>
-              </form>
-            </div>
-
-            <!-- Pane: 菜单管理（可配置清单） -->
-            <div class="pane project-admin-only" id="settingsPaneLists">
-              <p class="section-intro">在左侧「开发清单」下方增加只读清单菜单。粘贴多维表格数据表链接（<code>/base/…?table=tbl…</code> 或知识库 <code>/wiki/…?table=tbl…</code>），保存后立即同步一次，之后每 5 分钟后台同步。支持添加多维表格清单并自定义排序与回写字段。</p>
-              <div class="gl-admin-bar"><button type="button" class="btn btn-primary btn-sm" id="glAdminAdd">＋ 新增清单</button></div>
-              <div id="glAdminTable" class="member-table-wrap"></div>
-              <form id="glAdminForm" class="gl-admin-form" hidden>
-                <h4 id="glFormTitle">新增清单</h4>
-                <div class="form-group"><label>名称</label><input type="text" id="glFName" maxlength="20" placeholder="菜单显示名称（≤20 字）" /></div>
-                <div class="form-group"><label>多维表格链接 <span class="label-sub" id="glFUrlHint"></span></label><input type="text" id="glFUrl" placeholder="https://xxx.feishu.cn/base/…?table=tbl…&view=vew…" /></div>
-                <div class="form-group"><label>标题字段 <span class="label-sub">发起会话时作为标题；空=第一个文本字段</span></label><select id="glFTitle" class="form-select"></select></div>
-                <div class="form-group">
-                  <label for="glFSummary">会话总结回写字段</label>
-                  <select id="glFSummary" class="form-select"></select>
-                </div>
-                <div class="form-group">
-                  <label>首次发起会话提示内容模板 <span class="label-sub">留空使用系统默认摘要；点击下方标签插入变量</span></label>
-                  <div id="glFPromptVars" class="gl-prompt-vars"></div>
-                  <textarea id="glFPrompt" rows="4" placeholder="例：【需求变更 - {编号}】
-模块：{页面/菜单}
-说明：{改前→改后}
-
-请评估对代码的影响："></textarea>
-                </div>
-                <label class="gl-check"><input type="checkbox" id="glFEditable" /> 允许新建和编辑条目</label>
-                <label class="gl-check"><input type="checkbox" id="glFDispatch" checked /> 允许发起会话</label>
-                <div class="gl-form-actions">
-                  <button type="button" class="btn btn-secondary btn-sm" id="glFCancel">取消</button>
-                  <button type="submit" class="btn btn-primary btn-sm" id="glFSave">保存并同步</button>
-                </div>
-              </form>
             </div>
             <!-- Pane: AI 能力（通用，管理员配置） -->
             <div class="pane admin-only" id="settingsPaneAi">
@@ -858,6 +711,107 @@
                 <div id="aiTestResult" class="ai-test-result" hidden></div>
                 <p class="field-hint" id="aiCfgMeta"></p>
               </form>
+            </div>
+          </div>
+
+          <!-- 项目管理：左侧项目列表，右侧按页签维护所选项目 -->
+          <div class="proj-mgmt" id="projMgmt" data-settings-scope="project" hidden>
+            <aside class="proj-mgmt-side">
+              <button type="button" class="btn btn-primary btn-sm admin-only proj-mgmt-add" id="btnProjAdminAdd">＋ 新建项目</button>
+              <div id="projMgmtList" class="proj-mgmt-list" role="listbox" aria-label="项目列表"></div>
+            </aside>
+            <div class="proj-mgmt-main">
+              <div class="proj-mgmt-head">
+                <h3 id="projMgmtTitle">项目</h3>
+                <span class="proj-mgmt-sub" id="projMgmtSub"></span>
+              </div>
+              <div class="settings-tabs proj-mgmt-tabs" id="projMgmtTabs">
+                <button type="button" class="settings-tab-btn proj-tab-btn active" data-ptab="basic">基本信息</button>
+                <button type="button" class="settings-tab-btn proj-tab-btn" data-ptab="members">成员</button>
+                <button type="button" class="settings-tab-btn proj-tab-btn" data-ptab="lists">菜单管理</button>
+                <button type="button" class="settings-tab-btn proj-tab-btn" data-ptab="links">默认工作区</button>
+                <button type="button" class="settings-tab-btn proj-tab-btn" data-ptab="env">公共开发环境</button>
+              </div>
+              <div class="settings-panes-card proj-mgmt-card">
+                <!-- 基本信息 -->
+                <form class="ppane active" id="projPaneBasic" data-ptab="basic" autocomplete="off">
+                  <div class="form-grid-2">
+                    <div class="form-group"><label for="projFName">项目名称</label><input type="text" id="projFName" maxlength="30" placeholder="例：肯德基企微商城" /></div>
+                    <div class="form-group"><label for="projFDesc">项目描述</label><input type="text" id="projFDesc" placeholder="简要描述该项目范围与背景" /></div>
+                    <div class="form-group span-2">
+                      <label for="projFGroup">飞书协同群 <span class="label-sub" id="projFGroupHint">新建时选择，关联后不可修改；一个群只能关联一个项目</span></label>
+                      <select id="projFGroup" class="form-select"></select>
+                      <div class="proj-group-fixed" id="projFGroupFixed" hidden></div>
+                    </div>
+                  </div>
+                  <div class="gl-form-actions">
+                    <button type="button" class="btn btn-secondary btn-sm" id="projFCancel" hidden>取消</button>
+                    <button type="submit" class="btn btn-primary btn-sm" id="projFSave">保存</button>
+                  </div>
+                </form>
+                <!-- 成员 -->
+                <div class="ppane" id="projPaneMembers" data-ptab="members">
+                  <p class="section-intro" id="projMembersIntro"></p>
+                  <form class="proj-member-add" id="projMemberAddForm" autocomplete="off">
+                    <input type="text" id="projMemberSearch" list="projMemberCandidates" placeholder="输入姓名或 open_id 选择工作台账号" />
+                    <datalist id="projMemberCandidates"></datalist>
+                    <select id="projMemberRole" class="form-select">
+                      <option value="member">成员</option>
+                      <option value="admin">项目管理员</option>
+                    </select>
+                    <button type="submit" class="btn btn-primary btn-sm">添加</button>
+                  </form>
+                  <div id="projMemberTable" class="member-table-wrap"></div>
+                </div>
+            <!-- Pane: 菜单管理（可配置清单） -->
+                <div class="ppane" id="settingsPaneLists" data-ptab="lists">
+              <p class="section-intro" id="projListsIntro">项目左侧的清单菜单。粘贴多维表格数据表链接（<code>/base/…?table=tbl…</code> 或知识库 <code>/wiki/…?table=tbl…</code>），保存后立即同步一次，之后每 5 分钟后台同步。支持添加多维表格清单并自定义排序与回写字段。开发清单可在这里更换数据表、标题字段和负责人字段。</p>
+              <div class="proj-lists-other" id="projListsOther" hidden></div>
+              <div class="gl-admin-bar"><button type="button" class="btn btn-primary btn-sm" id="glAdminAdd">＋ 新增清单</button></div>
+              <div id="glAdminTable" class="member-table-wrap"></div>
+              <form id="glAdminForm" class="gl-admin-form" hidden>
+                <h4 id="glFormTitle">新增清单</h4>
+                <div class="form-group"><label>名称</label><input type="text" id="glFName" maxlength="20" placeholder="菜单显示名称（≤20 字）" /></div>
+                <div class="form-group"><label>多维表格链接 <span class="label-sub" id="glFUrlHint"></span></label><input type="text" id="glFUrl" placeholder="https://xxx.feishu.cn/base/…?table=tbl…&view=vew…" /></div>
+                <div class="form-group"><label>标题字段 <span class="label-sub">发起会话时作为标题；空=第一个文本字段</span></label><select id="glFTitle" class="form-select"></select></div>
+                <div class="form-group" id="glFAssigneeRow" hidden><label for="glFAssignee">负责人字段 <span class="label-sub">「和我相关」按此字段判断</span></label><select id="glFAssignee" class="form-select"></select></div>
+                <div class="form-group" id="glFSummaryRow">
+                  <label for="glFSummary">会话总结回写字段</label>
+                  <select id="glFSummary" class="form-select"></select>
+                </div>
+                <div class="form-group">
+                  <label>首次发起会话提示内容模板 <span class="label-sub">留空使用系统默认摘要；点击下方标签插入变量</span></label>
+                  <div id="glFPromptVars" class="gl-prompt-vars"></div>
+                  <textarea id="glFPrompt" rows="4" placeholder="例：【需求变更 - {编号}】
+模块：{页面/菜单}
+说明：{改前→改后}
+
+请评估对代码的影响："></textarea>
+                </div>
+                <label class="gl-check" id="glFEditableRow"><input type="checkbox" id="glFEditable" /> 允许新建和编辑条目</label>
+                <label class="gl-check" id="glFDispatchRow"><input type="checkbox" id="glFDispatch" checked /> 允许发起会话</label>
+                <div class="gl-form-actions">
+                  <button type="button" class="btn btn-secondary btn-sm" id="glFCancel">取消</button>
+                  <button type="submit" class="btn btn-primary btn-sm" id="glFSave">保存并同步</button>
+                </div>
+              </form>
+            </div>
+                <!-- 默认工作区 -->
+                <div class="ppane" id="projPaneLinks" data-ptab="links">
+                  <p class="section-intro">项目全局默认工作区文件夹 / 文件：对项目所有成员只读可见，成员在会话中直接浏览使用，并基于个人飞书权限访问。</p>
+                  <div class="gl-admin-bar"><button type="button" class="btn btn-primary btn-sm" id="projLinkAdd">＋ 关联默认工作区</button></div>
+                  <div id="projLinkList" class="proj-gl-list"></div>
+                </div>
+                <!-- 公共开发环境 -->
+                <form class="ppane" id="projPaneEnv" data-ptab="env" autocomplete="off">
+                  <p class="section-intro">项目公共的 Git 仓库与开发机，供成员参考；个人凭据仍在「个人中心」维护。</p>
+                  <div class="form-grid-2">
+                    <div class="form-group"><label for="projFRepo">项目公共 Git 仓库</label><input type="text" id="projFRepo" placeholder="HTTPS 或 SSH 仓库地址" /></div>
+                    <div class="form-group"><label for="projFHost">项目公共开发机</label><input type="text" id="projFHost" placeholder="主机名或 IP" /></div>
+                  </div>
+                  <div class="gl-form-actions"><button type="submit" class="btn btn-primary btn-sm">保存</button></div>
+                </form>
+              </div>
             </div>
           </div>
         </div>
@@ -995,7 +949,7 @@
   </div>
 
   <script src="/file-preview.js"></script>
-  <script src="/app.js?v=20261113merge"></script>
-  <script src="/mobile.js?v=20261101bind"></script>
+  <script src="/app.js?v=20261113q48"></script>
+  <script src="/mobile.js?v=20261113q48"></script>
 </body>
 </html>

@@ -28,6 +28,7 @@ type ListDefInput struct {
 	URL            string  `json:"url"`
 	SummaryField   *string `json:"summary_field"`
 	TitleField     string  `json:"title_field"`
+	AssigneeField  *string `json:"assignee_field"`
 	PromptTemplate string  `json:"prompt_template"`
 	Editable       *bool   `json:"editable"`
 	AllowDispatch  *bool   `json:"allow_dispatch"`
@@ -57,13 +58,15 @@ func (s *WorkbenchService) ensureDevelopmentList() error {
 	snap := s.cfg.Snapshot()
 	def := model.ListDef{Kind: model.ListKindDevelopment, Name: "开发清单", AppToken: snap.Bitable.AppToken,
 		TableID: snap.Bitable.TableID, ViewID: snap.Bitable.ViewID, TitleField: snap.Bitable.FieldMapping.Title,
-		Order: 1, Editable: true, AllowDispatch: true}
+		AssigneeField: snap.Bitable.FieldMapping.Assignee, Order: 1, Editable: true, AllowDispatch: true}
 	if prior := s.store.GetListDef(model.DevListID); prior != nil {
-		if prior.AppToken == def.AppToken && prior.TableID == def.TableID && prior.ViewID == def.ViewID && prior.TitleField == def.TitleField {
+		if prior.AppToken == def.AppToken && prior.TableID == def.TableID && prior.ViewID == def.ViewID &&
+			prior.TitleField == def.TitleField && prior.AssigneeField == def.AssigneeField {
 			return nil
 		}
 		_, err := s.store.UpdateListDef(prior.ID, func(item *model.ListDef) {
 			item.AppToken, item.TableID, item.ViewID, item.TitleField = def.AppToken, def.TableID, def.ViewID, def.TitleField
+			item.AssigneeField = def.AssigneeField
 		})
 		return err
 	}
@@ -221,7 +224,7 @@ func (s *WorkbenchService) UpdateList(actor Actor, id string, in ListDefInput) (
 		return nil, ErrListNotFound
 	}
 	if current.Kind == model.ListKindDevelopment {
-		return nil, fmt.Errorf("开发数据源请在项目配置中维护")
+		return s.updateDevelopmentList(actor, current, in)
 	}
 	name, err := normListName(in.Name)
 	if err != nil {
@@ -252,6 +255,9 @@ func (s *WorkbenchService) UpdateList(actor Actor, id string, in ListDefInput) (
 		d.Name = name
 		d.Icon = strings.TrimSpace(in.Icon)
 		d.TitleField = strings.TrimSpace(in.TitleField)
+		if in.AssigneeField != nil {
+			d.AssigneeField = strings.TrimSpace(*in.AssigneeField)
+		}
 		d.PromptTemplate = strings.TrimSpace(in.PromptTemplate)
 		if in.Editable != nil {
 			d.Editable = *in.Editable
@@ -274,6 +280,42 @@ func (s *WorkbenchService) UpdateList(actor Actor, id string, in ListDefInput) (
 		return nil, err
 	}
 	s.TriggerListSync(id, actor.OpenID)
+	return out, nil
+}
+
+// updateDevelopmentList 在「菜单管理」里维护开发清单：数据表、标题字段、负责人字段写回项目的多维表格配置
+// （开发清单仍由任务同步链路驱动），首次发起会话模板等清单属性写在清单定义上。名称固定为「开发清单」。
+// 调用方须持有 actorMu（同 UpdateList）。
+func (s *WorkbenchService) updateDevelopmentList(_ Actor, current *model.ListDef, in ListDefInput) (*model.ListDef, error) {
+	req := s.cfg.ToSafeWeb()
+	url := strings.TrimSpace(in.URL)
+	if url != "" {
+		link, err := s.resolveListLinkLocked(url)
+		if err != nil {
+			return nil, err
+		}
+		req.Bitable.AppToken, req.Bitable.TableID, req.Bitable.ViewID = link.AppToken, link.TableID, link.ViewID
+	}
+	if title := strings.TrimSpace(in.TitleField); title != "" {
+		req.Bitable.FieldMapping.Title = title
+	}
+	if in.AssigneeField != nil {
+		if v := strings.TrimSpace(*in.AssigneeField); v != "" {
+			req.Bitable.FieldMapping.Assignee = v
+		}
+	}
+	if err := s.SaveProjectSettings(req); err != nil {
+		return nil, err
+	}
+	out, err := s.store.UpdateListDef(current.ID, func(d *model.ListDef) {
+		d.PromptTemplate = strings.TrimSpace(in.PromptTemplate)
+		if url != "" {
+			d.SourceURL = url
+		}
+	})
+	if err != nil {
+		return nil, err
+	}
 	return out, nil
 }
 

@@ -150,6 +150,50 @@ func (s *IMService) ResolveChatID() (string, error) {
 	return "", fmt.Errorf("未找到名称为「%s」的飞书群（当前身份：%s）。请确认当前身份已在该群中，或在配置中填写 group_chat_id", targetName, s.client.currentIdentity())
 }
 
+// ChatInfo 飞书群（项目关联协同群时供选择）
+type ChatInfo struct {
+	ChatID string `json:"chat_id"`
+	Name   string `json:"name"`
+}
+
+// ListChats 当前身份（请求已装载登录人的个人令牌）所在的飞书群，最多翻 20 页。
+func (s *IMService) ListChats() ([]ChatInfo, error) {
+	out := make([]ChatInfo, 0)
+	pageToken := ""
+	for page := 0; page < 20; page++ {
+		q := url.Values{}
+		q.Set("page_size", "100")
+		if pageToken != "" {
+			q.Set("page_token", pageToken)
+		}
+		respBytes, err := s.client.DoUserRequest("GET", "/open-apis/im/v1/chats?"+q.Encode(), nil)
+		if err != nil {
+			return nil, fmt.Errorf("查询飞书群列表失败: %w", err)
+		}
+		var resp struct {
+			Code int    `json:"code"`
+			Msg  string `json:"msg"`
+			Data struct {
+				HasMore   bool       `json:"has_more"`
+				PageToken string     `json:"page_token"`
+				Items     []ChatInfo `json:"items"`
+			} `json:"data"`
+		}
+		if err := json.Unmarshal(respBytes, &resp); err != nil {
+			return nil, fmt.Errorf("解析飞书群列表失败: %w", err)
+		}
+		if resp.Code != 0 {
+			return nil, fmt.Errorf("查询飞书群列表接口错误 [code=%d]: %s", resp.Code, resp.Msg)
+		}
+		out = append(out, resp.Data.Items...)
+		if !resp.Data.HasMore || resp.Data.PageToken == "" {
+			break
+		}
+		pageToken = resp.Data.PageToken
+	}
+	return out, nil
+}
+
 // DispatchTaskTopic 以开发者本人身份在 iBPC 呆呆鸟协同群发起一个话题帖子（task 可为 nil，表示通用协同）。
 // 消息只包含开发项编号/标题/功能菜单/备注等非敏感信息与用户指令；开发机与 Git 连接信息只以私密文档链接形式出现，
 // 正文中不得出现 IP、账号、密码、Token、仓库地址、分支等任何连接信息。成功后返回 message_id 和 thread_id。

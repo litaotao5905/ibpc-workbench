@@ -25,6 +25,7 @@ func (h *Handler) handleProjects(w http.ResponseWriter, r *http.Request) {
 			if user != nil && !service.CanAccessProject(project, user) {
 				continue
 			}
+			project.GroupChatID, project.GroupName = h.svc.ProjectChat(project)
 			if !admin {
 				project.MemberIDs, project.AdminIDs = nil, nil
 				project.AppToken, project.TableID, project.GroupChatID = "", "", ""
@@ -50,7 +51,11 @@ func (h *Handler) handleProjects(w http.ResponseWriter, r *http.Request) {
 		}
 		if old := h.svc.GetProject(p.ID); p.ID != "" && old != nil {
 			// Data-source edits use /api/project-config so role and source changes remain independent.
-			p.AppToken, p.TableID, p.GroupChatID, p.GroupName = old.AppToken, old.TableID, old.GroupChatID, old.GroupName
+			// 协同群关联后不可修改；尚未关联的老项目允许补关联一次（由 SaveProject 校验）。
+			p.AppToken, p.TableID = old.AppToken, old.TableID
+			if old.GroupChatID != "" {
+				p.GroupChatID, p.GroupName = old.GroupChatID, old.GroupName
+			}
 			p.BitableSettings = old.BitableSettings
 			if p.MemberIDs == nil {
 				p.MemberIDs = old.MemberIDs
@@ -121,4 +126,47 @@ func (h *Handler) handleProjectGlobalLinkRemove(w http.ResponseWriter, r *http.R
 		return
 	}
 	h.json(w, http.StatusOK, map[string]interface{}{"code": 0})
+}
+
+// handleProjectUsers GET /api/project-users 维护项目成员时的候选人：工作台已开通账号（姓名、open_id、系统角色）。
+// 系统管理员或任一项目的项目管理员可读。
+func (h *Handler) handleProjectUsers(w http.ResponseWriter, r *http.Request) {
+	if r.Method != http.MethodGet {
+		h.error(w, http.StatusMethodNotAllowed, "Method not allowed")
+		return
+	}
+	user := userFrom(r)
+	allowed := user != nil && user.Role == model.RoleAdmin
+	for _, p := range h.svc.ListProjects() {
+		if allowed {
+			break
+		}
+		allowed = service.CanManageProject(p, user)
+	}
+	if !allowed {
+		h.error(w, http.StatusForbidden, "需要项目管理员权限")
+		return
+	}
+	out := make([]map[string]string, 0)
+	for _, u := range h.svc.ListWorkbenchUsers() {
+		out = append(out, map[string]string{"open_id": u.OpenID, "name": u.Name, "en_name": u.EnName, "role": u.Role})
+	}
+	h.json(w, http.StatusOK, map[string]interface{}{"code": 0, "data": out})
+}
+
+// handleFeishuChats GET /api/feishu/chats 新建项目时可关联的飞书群（以登录人身份查询其所在的群），仅系统管理员。
+func (h *Handler) handleFeishuChats(w http.ResponseWriter, r *http.Request) {
+	if r.Method != http.MethodGet {
+		h.error(w, http.StatusMethodNotAllowed, "Method not allowed")
+		return
+	}
+	if _, ok := h.requireAdmin(w, r); !ok {
+		return
+	}
+	chats, err := h.svc.ListProjectChatOptions()
+	if err != nil {
+		h.error(w, http.StatusBadGateway, err.Error())
+		return
+	}
+	h.json(w, http.StatusOK, map[string]interface{}{"code": 0, "data": chats})
 }

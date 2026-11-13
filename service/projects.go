@@ -9,6 +9,7 @@ import (
 	"time"
 
 	"ibpc-workbench/config"
+	"ibpc-workbench/feishu"
 	"ibpc-workbench/model"
 	"ibpc-workbench/storage"
 )
@@ -26,12 +27,86 @@ func (s *WorkbenchService) GetProject(id string) *model.Project {
 	return s.projectStore.GetProject(id)
 }
 
-// SaveProject 新增或修改项目
+// SaveProject 新增或修改项目。协同群只能在新建时关联（默认项目沿用系统配置里的群），关联后不可修改，
+// 一个群只能被一个项目关联。
 func (s *WorkbenchService) SaveProject(actor Actor, p *model.Project) error {
 	if actor.OpenID == "" {
 		return ErrNoActor
 	}
+	p.GroupChatID, p.GroupName = strings.TrimSpace(p.GroupChatID), strings.TrimSpace(p.GroupName)
+	if p.ID == "default" {
+		p.GroupChatID, p.GroupName = "", ""
+	} else if old := s.GetProject(p.ID); p.ID != "" && old != nil {
+		if old.GroupChatID != "" {
+			p.GroupChatID, p.GroupName = old.GroupChatID, old.GroupName
+		}
+	} else if p.GroupChatID == "" {
+		return fmt.Errorf("请选择要关联的飞书协同群")
+	}
+	if p.GroupChatID != "" {
+		if owner := s.projectOwningChat(p.GroupChatID, p.ID); owner != "" {
+			return fmt.Errorf("该飞书群已关联项目「%s」，一个群只能关联一个项目", owner)
+		}
+	}
 	return s.saveProject(p)
+}
+
+// projectOwningChat 已关联该群的其他项目名称（不含 selfID）；默认项目的群取系统配置。
+func (s *WorkbenchService) projectOwningChat(chatID, selfID string) string {
+	for _, p := range s.ListProjects() {
+		if p.ID == selfID || p.ID == "default" {
+			continue
+		}
+		if p.GroupChatID == chatID {
+			return p.Name
+		}
+	}
+	if selfID != "default" && strings.TrimSpace(s.cfg.Snapshot().Feishu.GroupChatID) == chatID {
+		if d := s.GetProject("default"); d != nil {
+			return d.Name
+		}
+		return "默认项目"
+	}
+	return ""
+}
+
+// ProjectChat 项目关联的协同群（默认项目取系统配置）
+func (s *WorkbenchService) ProjectChat(p *model.Project) (string, string) {
+	if p == nil {
+		return "", ""
+	}
+	if p.ID == "default" {
+		snap := s.cfg.Snapshot()
+		return snap.Feishu.GroupChatID, snap.Feishu.GroupName
+	}
+	return p.GroupChatID, p.GroupName
+}
+
+// ProjectChatOption 新建项目时可选的飞书群：当前登录人所在的群，已被其他项目关联的标出项目名
+type ProjectChatOption struct {
+	feishu.ChatInfo
+	UsedBy string `json:"used_by,omitempty"`
+}
+
+// ListProjectChatOptions 调用方须持有 actorMu 且已装载登录人的个人令牌（HTTP 中间件已处理）。
+func (s *WorkbenchService) ListProjectChatOptions() ([]ProjectChatOption, error) {
+	var chats []feishu.ChatInfo
+	if snap := s.cfg.Snapshot(); snap.Server.Mock || s.imService == nil {
+		chats = []feishu.ChatInfo{{ChatID: snap.Feishu.GroupChatID, Name: snap.Feishu.GroupName}, {ChatID: "oc_mock_demo", Name: "演示协同群"}}
+	} else {
+		var err error
+		if chats, err = s.imService.ListChats(); err != nil {
+			return nil, err
+		}
+	}
+	out := make([]ProjectChatOption, 0, len(chats))
+	for _, c := range chats {
+		if strings.TrimSpace(c.ChatID) == "" {
+			continue
+		}
+		out = append(out, ProjectChatOption{ChatInfo: c, UsedBy: s.projectOwningChat(c.ChatID, "")})
+	}
+	return out, nil
 }
 
 // CanAccessProject preserves access to the original project for all existing accounts.
@@ -117,7 +192,7 @@ func (s *WorkbenchService) SaveProjectSettings(req config.SafeConfigForWeb) erro
 	if p == nil {
 		return fmt.Errorf("项目不存在")
 	}
-	p.GroupChatID, p.GroupName = req.Feishu.GroupChatID, req.Feishu.GroupName
+	// 协同群在新建项目时关联，之后不随数据源配置变化
 	p.AppToken, p.TableID = req.Bitable.AppToken, req.Bitable.TableID
 	p.BitableSettings = projectSettings(req.Bitable)
 	return s.rootService.saveProject(p)

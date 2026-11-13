@@ -2623,3 +2623,53 @@ img.cell-thumb:hover { transform: scale(1.06); box-shadow: 0 4px 12px rgba(16, 2
 .gl-attachment-preview img { width: 44px; height: 36px; object-fit: contain; border-radius: 4px; border: 1px solid var(--border); }
 .gl-attachment-preview span { flex: 1; min-width: 0; overflow-wrap: anywhere; }
 #glAssistAttachments { margin: 8px 0; }
+
+/* ===== 项目管理（问题48）：左侧项目列表 + 右侧页签 ===== */
+body:not(.is-project-mgr) .project-mgr-only { display: none !important; }
+#viewSettings #settingsTabs[hidden], #viewSettings #settingsPanesCard[hidden],
+.proj-member-add[hidden], .proj-lists-other[hidden], .proj-group-fixed[hidden], #projFGroup[hidden] { display: none !important; }
+.proj-mgmt { display: grid; grid-template-columns: 220px minmax(0, 1fr); gap: 20px; margin-top: 20px; align-items: start; }
+.proj-mgmt-side {
+  display: flex; flex-direction: column; gap: 8px; padding: 12px;
+  border: 1px solid var(--border); border-radius: var(--radius-md); background: var(--surface);
+  position: sticky; top: 0;
+}
+.proj-mgmt-add { width: 100%; }
+.proj-mgmt-list { display: flex; flex-direction: column; gap: 2px; }
+.proj-mgmt-item {
+  display: flex; align-items: center; gap: 6px; width: 100%; min-height: 36px; padding: 6px 10px;
+  border: 0; border-radius: var(--radius-sm); background: transparent; color: var(--text);
+  font: inherit; text-align: left; cursor: pointer;
+}
+.proj-mgmt-item:hover { background: var(--bg-hover); }
+.proj-mgmt-item.active { background: var(--primary-bg); color: var(--primary); font-weight: 500; }
+.proj-mgmt-item.is-new { cursor: default; }
+.proj-mgmt-item-name { flex: 1 1 auto; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.proj-mgmt-item-tag { flex: none; padding: 0 6px; border-radius: 10px; background: var(--bg-subtle); color: var(--text-3); font-size: 12px; font-weight: 400; }
+.proj-mgmt-head { display: flex; align-items: baseline; gap: 12px; min-width: 0; }
+.proj-mgmt-head h3 { margin: 0; font-size: 18px; font-weight: 600; color: var(--text); }
+.proj-mgmt-sub { color: var(--text-2); font-size: 13px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.proj-mgmt-tabs { margin-top: 12px; }
+.proj-tab-btn:disabled { color: var(--text-disabled); cursor: not-allowed; }
+.ppane { display: none; }
+.ppane.active { display: block; }
+.proj-group-fixed {
+  display: flex; align-items: center; min-height: var(--control-h); padding: 0 10px;
+  border: 1px solid var(--border); border-radius: var(--radius-md); background: var(--bg-subtle); color: var(--text);
+}
+.proj-member-add { display: flex; flex-wrap: wrap; gap: 8px; margin: 4px 0 16px; }
+.proj-member-add input, .proj-member-add select {
+  height: var(--control-h); border: 1px solid var(--border); border-radius: var(--radius-md);
+  padding: 0 10px; background: var(--surface); color: var(--text); font: inherit;
+}
+.proj-member-add input { flex: 1 1 260px; min-width: 0; }
+.proj-member-add select { flex: 0 0 140px; }
+.proj-lists-other { padding: 16px; border: 1px dashed var(--border-strong); border-radius: var(--radius-md); color: var(--text-2); }
+.proj-lists-other p { margin: 0 0 12px; }
+@media (max-width: 900px) {
+  .proj-mgmt { grid-template-columns: minmax(0, 1fr); }
+  .proj-mgmt-side { position: static; }
+}
+.gl-admin-form[hidden], #glAdminForm [hidden] { display: none !important; }
+#projMgmt .ppane > .gl-form-actions { margin-top: 20px; }
+.proj-member-add .btn { height: var(--control-h); align-self: center; }

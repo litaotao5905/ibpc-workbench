@@ -23,6 +23,7 @@ func projectScopedRoute(path string) bool {
 		"/api/auth/me", "/api/auth/logout", "/api/system-config", "/api/personal-config",
 		"/api/ai-config", "/api/ai-config/test", "/api/admin/users", "/api/admin/users/",
 		"/api/projects", "/api/projects/global-links", "/api/projects/global-links/remove",
+		"/api/project-users", "/api/feishu/chats",
 		"/api/feishu/auth/status", "/api/feishu/oauth/url", "/api/feishu/oauth/callback",
 		"/api/feishu/auth/token", "/api/feishu/auth/clear":
 		return false
@@ -133,7 +134,7 @@ func (h *Handler) handleProjectSettings(w http.ResponseWriter, r *http.Request) 
 			h.error(w, http.StatusBadRequest, "参数解析失败")
 			return
 		}
-		in.Feishu.GroupChatID, in.Feishu.GroupName = req.Feishu.GroupChatID, req.Feishu.GroupName
+		// 协同群在新建项目时关联、关联后不可修改：忽略请求里的群配置
 		in.Bitable = req.Bitable
 		if err := h.svc.SaveProjectSettings(in); err != nil {
 			h.error(w, http.StatusBadRequest, err.Error())

@@ -85,7 +85,7 @@ func TestProjectScopesAccountsProfilesAndBusinessData(t *testing.T) {
 	manager := memberCookie(t, h, testMemberOne, "项目管理员")
 	other := memberCookie(t, h, testMemberTwo, "默认项目成员")
 	created := do(mux, http.MethodPost, "/api/projects",
-		`{"name":"项目甲","admin_ids":["`+testMemberOne+`"],"server_host":"public.example","repo_url":"https://git.example/p1"}`, admin)
+		`{"name":"项目甲","group_chat_id":"oc_project_a","group_name":"项目甲群","admin_ids":["`+testMemberOne+`"],"server_host":"public.example","repo_url":"https://git.example/p1"}`, admin)
 	id, _ := getPath(t, created, "data", "id").(string)
 	if created.Code != http.StatusOK || id == "" {
 		t.Fatalf("create project: %d %s", created.Code, created.Body.String())
@@ -146,5 +146,59 @@ func TestProjectScopesAccountsProfilesAndBusinessData(t *testing.T) {
 	}
 	if w := do(mux, http.MethodGet, "/api/conversations", "", manager); bytes.Contains(w.Body.Bytes(), []byte("仅项目甲的会话")) {
 		t.Fatalf("project conversation leaked into default: %s", w.Body.String())
+	}
+}
+
+func TestProjectGroupChatBoundOnceAndUnique(t *testing.T) {
+	h, mux, _, _ := newAuthStack(t, true)
+	admin := mockAdminCookie(t, mux)
+	member := memberCookie(t, h, testMemberTwo, "普通成员")
+	if w := do(mux, http.MethodPost, "/api/projects", `{"name":"无群项目"}`, admin); w.Code != http.StatusBadRequest {
+		t.Fatalf("project without group chat must be rejected: %d %s", w.Code, w.Body.String())
+	}
+	created := do(mux, http.MethodPost, "/api/projects", `{"name":"项目乙","group_chat_id":"oc_b","group_name":"乙群"}`, admin)
+	id, _ := getPath(t, created, "data", "id").(string)
+	if created.Code != http.StatusOK || id == "" {
+		t.Fatalf("create project: %d %s", created.Code, created.Body.String())
+	}
+	if w := do(mux, http.MethodPost, "/api/projects", `{"name":"项目丙","group_chat_id":"oc_b"}`, admin); w.Code != http.StatusBadRequest ||
+		!bytes.Contains(w.Body.Bytes(), []byte("项目乙")) {
+		t.Fatalf("one chat must belong to one project: %d %s", w.Code, w.Body.String())
+	}
+	if w := do(mux, http.MethodPost, "/api/projects", `{"id":"`+id+`","name":"项目乙改名","group_chat_id":"oc_other","group_name":"别的群"}`, admin); w.Code != http.StatusOK {
+		t.Fatalf("update project: %d %s", w.Code, w.Body.String())
+	}
+	list := do(mux, http.MethodGet, "/api/projects", "", admin)
+	if !bytes.Contains(list.Body.Bytes(), []byte(`"group_chat_id":"oc_b"`)) || bytes.Contains(list.Body.Bytes(), []byte("oc_other")) {
+		t.Fatalf("group chat must not change after binding: %s", list.Body.String())
+	}
+	if w := do(mux, http.MethodGet, "/api/feishu/chats", "", admin); w.Code != http.StatusOK || !bytes.Contains(w.Body.Bytes(), []byte(`"chat_id"`)) {
+		t.Fatalf("chat options: %d %s", w.Code, w.Body.String())
+	}
+	if w := do(mux, http.MethodGet, "/api/feishu/chats", "", member); w.Code != http.StatusForbidden {
+		t.Fatalf("member must not list chats: %d %s", w.Code, w.Body.String())
+	}
+	if w := do(mux, http.MethodGet, "/api/project-users", "", member); w.Code != http.StatusForbidden {
+		t.Fatalf("member must not list users: %d %s", w.Code, w.Body.String())
+	}
+	if w := do(mux, http.MethodGet, "/api/project-users", "", admin); w.Code != http.StatusOK || !bytes.Contains(w.Body.Bytes(), []byte(testMemberTwo)) {
+		t.Fatalf("admin lists users: %d %s", w.Code, w.Body.String())
+	}
+}
+
+func TestDevelopmentListEditableInMenuManagement(t *testing.T) {
+	_, mux, _, _ := newAuthStack(t, true)
+	admin := mockAdminCookie(t, mux)
+	if w := do(mux, http.MethodPut, "/api/lists/dev", `{"name":"开发清单","title_field":"功能点","assignee_field":"开发负责人","prompt_template":"处理 {功能点}"}`, admin); w.Code != http.StatusOK {
+		t.Fatalf("update development list: %d %s", w.Code, w.Body.String())
+	}
+	w := do(mux, http.MethodGet, "/api/lists", "", admin)
+	for _, want := range []string{`"assignee_field":"开发负责人"`, `"title_field":"功能点"`, `"prompt_template":"处理 {功能点}"`} {
+		if !bytes.Contains(w.Body.Bytes(), []byte(want)) {
+			t.Fatalf("development list missing %s: %s", want, w.Body.String())
+		}
+	}
+	if w := do(mux, http.MethodGet, "/api/config", "", admin); getPath(t, w, "data", "bitable", "field_mapping", "assignee") != "开发负责人" {
+		t.Fatalf("assignee mapping not written back: %s", w.Body.String())
 	}
 }

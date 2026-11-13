@@ -179,6 +179,8 @@ func (h *Handler) RegisterRoutes(mux *http.ServeMux) {
 		{"/api/projects", (*Handler).handleProjects, false},
 		{"/api/projects/global-links", (*Handler).handleProjectGlobalLinkAdd, false},
 		{"/api/projects/global-links/remove", (*Handler).handleProjectGlobalLinkRemove, false},
+		{"/api/project-users", (*Handler).handleProjectUsers, false},
+		{"/api/feishu/chats", (*Handler).handleFeishuChats, false},
 		{"/api/lists-reorder", (*Handler).handleListsReorder, false},
 		{"/api/list-items", (*Handler).handleListItems, false},
 
@@ -346,7 +348,7 @@ func isLocalRead(r *http.Request) bool {
 		return false
 	}
 	switch r.URL.Path {
-	case "/api/auth/me", "/api/config", "/api/projects", "/api/personal-config", "/api/project-config", "/api/project-profile", "/api/tasks",
+	case "/api/auth/me", "/api/config", "/api/projects", "/api/project-users", "/api/personal-config", "/api/project-config", "/api/project-profile", "/api/tasks",
 		"/api/bitable/fields", "/api/bitable/status-options", "/api/user-avatars",
 		// 会话列表、置顶、可配置清单（定义 / 缓存数据 / 条目）、单元格同步状态、
 		// 本人私密开发信息文档：全部只读本地存储。
@@ -530,6 +532,9 @@ func (h *Handler) handleConfig(w http.ResponseWriter, r *http.Request) {
 			return
 		}
 		isAdmin := u.Role == model.RoleAdmin
+		// 协同群在新建项目时关联、关联后不可修改
+		cur := h.cfg.Snapshot().Feishu
+		req.Feishu.GroupChatID, req.Feishu.GroupName = cur.GroupChatID, cur.GroupName
 		// 租户级配置（飞书应用、群、回调、多维表格等）只有管理员能改
 		if isAdmin {
 			if err := h.svc.SaveProjectSettings(req); err != nil {

@@ -13,7 +13,6 @@ const state = {
   cellSync: {}, // {taskId:[{field,state,msg,at}]} 列表单元格回写状态
   convOnlyMine: false, // 会话页「仅查看本人会话」
   listColumns: null, // {columns:[字段名], configured:bool}，开发清单列配置（全员共用）
-  colDraft: [],      // 列显示编辑中的草稿 [{name, on}]
   tasks: [],
   selectedTaskId: null,
   selectedTask: null,
@@ -262,25 +261,11 @@ const el = {
   cfgRepoList: document.getElementById('cfgRepoList'),
   dispRepoGroup: document.getElementById('dispRepoGroup'),
   dispRepoList: document.getElementById('dispRepoList'),
-  cfgBitableAppToken: document.getElementById('cfgBitableAppToken'),
-  cfgBitableTableId: document.getElementById('cfgBitableTableId'),
-  btnDetectTables: document.getElementById('btnDetectTables'),
-  detectedTablesContainer: document.getElementById('detectedTablesContainer'),
   cfgCurrentUser: document.getElementById('cfgCurrentUser'),
   cfgParentField: document.getElementById('cfgParentField'),
   cfgAppId: document.getElementById('cfgAppId'),
   cfgAppSecret: document.getElementById('cfgAppSecret'),
-  cfgGroupChatId: document.getElementById('cfgGroupChatId'),
   cfgBotUserId: document.getElementById('cfgBotUserId'),
-  mapCode: document.getElementById('mapCode'),
-  mapSort: document.getElementById('mapSort'),
-  mapTitle: document.getElementById('mapTitle'),
-  mapStatus: document.getElementById('mapStatus'),
-  mapPriority: document.getElementById('mapPriority'),
-  mapAssignee: document.getElementById('mapAssignee'),
-  mapModule: document.getElementById('mapModule'),
-  mapDescription: document.getElementById('mapDescription'),
-  mapDeadline: document.getElementById('mapDeadline'),
   btnReauth: document.getElementById('btnReauth'),
   sbUserProfile: document.getElementById('sbUserProfile'),
   sbAuthDot: document.getElementById('sbAuthDot'),
@@ -771,10 +756,6 @@ function installDelegatedHandlers() {
         rotateDevDoc(actionEl);
       } else if (action === 'go-auth') {
         goToAuthPanel();
-      } else if (action === 'select-table') {
-        const idx = Number(actionEl.dataset.tableIdx);
-        const t = state.detectedTables?.[idx];
-        if (t) selectDetectedTable(t.table_id, t.name);
       }
     }
   });
@@ -1248,32 +1229,27 @@ function bindEvents() {
       }
     });
   }
-  document.getElementById('btnSystemSettings')?.addEventListener('click', () => switchView('system-settings'));
 
   // 配置页面 Tab 切换
-  document.querySelectorAll('.settings-tab-btn').forEach(tab => {
+  document.querySelectorAll('#settingsTabs .settings-tab-btn').forEach(tab => {
     tab.addEventListener('click', () => {
-      document.querySelectorAll('.settings-tab-btn').forEach(t => t.classList.remove('active'));
-      document.querySelectorAll('.pane').forEach(p => p.classList.remove('active'));
+      document.querySelectorAll('#settingsTabs .settings-tab-btn').forEach(t => t.classList.remove('active'));
+      document.querySelectorAll('#settingsPanesCard .pane').forEach(p => p.classList.remove('active'));
       tab.classList.add('active');
       const targetPane = document.getElementById('settingsPane' + tab.dataset.tab.charAt(0).toUpperCase() + tab.dataset.tab.slice(1));
       if (targetPane) targetPane.classList.add('active');
       const tabName = tab.dataset.tab;
-      el.btnSaveAllSettings.hidden = !['developer', 'projectProfile', 'system', 'mapping'].includes(tabName);
+      el.btnSaveAllSettings.hidden = !['developer', 'projectProfile', 'system'].includes(tabName);
       if (tabName === 'developer') void loadPersonalSettings();
       if (tabName === 'projectProfile') void loadProjectProfile();
       if (tabName === 'system') void loadSystemSettings();
       if (tabName === 'members') loadMembers();
-      if (tab.dataset.tab === 'lists') glRenderAdmin();
       if (tab.dataset.tab === 'ai') aiCfgLoad();
-      if (tab.dataset.tab === 'columns') { state.colDraft = []; renderColumnsEditor(); }
     });
   });
 
   // 保存所有配置
   el.btnSaveAllSettings.addEventListener('click', saveAllSettings);
-  if (el.btnDetectTables) el.btnDetectTables.addEventListener('click', detectAvailableTables);
-  bindColumnsEditor();
   bindCellEditing();
   loadConvOnlyMine();
   document.getElementById('convOnlyMine')?.addEventListener('change', (e) => {
@@ -1302,7 +1278,7 @@ const glEditState = { listId: '', recordId: '', initial: {}, clientToken: '', sa
 
 function switchView(viewName, opts = {}) {
   if (!isUIView(viewName)) return;
-  if (viewName === 'project-settings' && !document.body.classList.contains('is-project-admin')) viewName = 'tasks';
+  if (viewName === 'project-settings' && !document.body.classList.contains('is-project-mgr')) viewName = 'tasks';
   if (viewName === 'system-settings' && state.sessionUser?.role !== 'admin') viewName = 'tasks';
   if (glEditState.listId && viewName !== listView(glDef(glEditState.listId))) glCloseEdit();
   state.currentView = viewName;
@@ -1333,7 +1309,7 @@ function applySettingsScope(viewName) {
   const scope = viewName === 'project-settings' ? 'project' : viewName === 'system-settings' ? 'system' : 'personal';
   const labels = {
     personal: ['个人中心', '飞书个人授权、默认开发环境和本项目覆盖'],
-    project: ['项目配置', state.currentProject?.name || '当前项目'],
+    project: ['项目管理', '维护项目基本信息、成员、菜单与默认工作区'],
     system: ['系统配置', '飞书企业应用、全局 AI 和工作台账号'],
   };
   const [title, description] = labels[scope];
@@ -1342,8 +1318,19 @@ function applySettingsScope(viewName) {
   el.viewSettings.querySelectorAll('[data-settings-scope]').forEach(node => {
     node.hidden = node.dataset.settingsScope !== scope;
   });
-  const active = el.viewSettings.querySelector('.settings-tab-btn.active:not([hidden])');
-  (active || el.viewSettings.querySelector('.settings-tab-btn:not([hidden])'))?.click();
+  // 项目管理是独立的左右布局，不用个人中心 / 系统配置的页签与「保存配置并应用」
+  const isProject = scope === 'project';
+  const tabs = document.getElementById('settingsTabs');
+  const card = document.getElementById('settingsPanesCard');
+  if (tabs) tabs.hidden = isProject;
+  if (card) card.hidden = isProject;
+  if (isProject) {
+    el.btnSaveAllSettings.hidden = true;
+    renderProjectMgmt();
+    return;
+  }
+  const active = el.viewSettings.querySelector('#settingsTabs .settings-tab-btn.active:not([hidden])');
+  (active || el.viewSettings.querySelector('#settingsTabs .settings-tab-btn:not([hidden])'))?.click();
 }
 
 function openPersonalCenter(tab = 'developer') {
@@ -1358,7 +1345,6 @@ async function loadConfig() {
     if (json.code === 0 && json.data) {
       state.config = json.data;
       updateSidebarProfile(json.data);
-      populateSettingsForm(json.data);
     }
   } catch (err) {
     console.error('加载后台配置异常:', err);
@@ -1385,17 +1371,11 @@ function updateSidebarProfile(cfg) {
 }
 
 // 动态拉取飞书多维表格字段列定义
-// 字段映射输入框的候选：当前多维表格的全部列名（表头变了随之更新）
-function refreshMapFieldList() {
-  const mdl = document.getElementById('mapFieldList');
-  if (mdl) mdl.innerHTML = (state.bitableFields || []).filter(f => f && f.field_name).map(f => `<option value="${escapeHTML(f.field_name)}"></option>`).join('');
-}
 async function loadBitableFields() {
   try {
     const { json } = await apiFetch('/api/bitable/fields');
     if (json.code === 0 && Array.isArray(json.data)) {
       state.bitableFields = json.data;
-      refreshMapFieldList();
     }
   } catch (err) {
     console.error('加载多维表格列结构异常:', err);
@@ -2217,18 +2197,6 @@ function bindCellEditing() {
   document.addEventListener('keydown', (e) => { if (e.key === 'Escape' && editDrawerTaskId) closeEditDrawer(); });
 }
 
-// ---------- 设置 → 列显示（管理员） ----------
-function buildColumnsDraft(names, editable) {
-  const cands = listColumnCandidates();
-  const byName = new Map(cands.map(f => [f.field_name, f]));
-  const ed = new Set(editable || (state.listColumns?.editable) || []);
-  const draft = [];
-  const used = new Set();
-  names.forEach(n => { if (byName.has(n) && !used.has(n)) { draft.push({ name: n, on: true, edit: ed.has(n) }); used.add(n); } });
-  cands.forEach(f => { if (!used.has(f.field_name)) draft.push({ name: f.field_name, on: false, edit: ed.has(f.field_name) }); });
-  return draft;
-}
-
 // 字段能否在列表里编辑：文本 / 数字 / 单选 / 日期；状态（有专门下拉）、排序（拖动）、编号字段除外
 function cellKindOf(f) {
   const t = Number(f?.type) || 0;
@@ -2247,82 +2215,6 @@ function isEditCapable(f) {
 
 const FIELD_KIND_LABEL = { select: '单选', multi: '多选', user: '人员', check: '勾选', date: '日期', number: '数字', text: '文本/其他' };
 
-function renderColumnsEditor() {
-  const box = document.getElementById('colCfgList');
-  if (!box) return;
-  const saved = state.listColumns;
-  if (!state.colDraft.length) {
-    state.colDraft = buildColumnsDraft((saved && saved.configured) ? saved.columns : defaultListColumnNames());
-  }
-  const byName = new Map(listColumnCandidates().map(f => [f.field_name, f]));
-  box.innerHTML = `
-    <div class="col-cfg-row is-fixed"><span class="col-cfg-name">编号</span><span class="col-cfg-kind">固定 · 第一列</span></div>
-    ${state.colDraft.map((c, i) => `
-      <div class="col-cfg-row${c.on ? ' is-on' : ''}" data-idx="${i}">
-        <label class="col-cfg-check"><input type="checkbox" data-col-on="${i}"${c.on ? ' checked' : ''}><span class="col-cfg-name">${escapeHTML(c.name)}</span></label>
-        <span class="col-cfg-kind">${FIELD_KIND_LABEL[fieldKind(byName.get(c.name))] || ''}</span>
-        ${isEditCapable(byName.get(c.name))
-          ? `<label class="col-cfg-edit${c.on ? '' : ' is-disabled'}" title="勾选后，列表里可直接修改该列，修改会同步回写多维表格"><input type="checkbox" data-col-edit="${i}"${c.edit && c.on ? ' checked' : ''}${c.on ? '' : ' disabled'}><span>可编辑</span><span class="col-cfg-edit-tip">${c.edit && c.on ? '会同步回写多维表格' : ''}</span></label>`
-          : '<span class="col-cfg-edit-na"></span>'}
-        <span class="col-cfg-move">
-          <button type="button" class="btn btn-sm btn-secondary" data-col-up="${i}"${i === 0 ? ' disabled' : ''} title="上移">↑</button>
-          <button type="button" class="btn btn-sm btn-secondary" data-col-down="${i}"${i === state.colDraft.length - 1 ? ' disabled' : ''} title="下移">↓</button>
-        </span>
-      </div>`).join('')}
-    <div class="col-cfg-row is-fixed"><span class="col-cfg-name">操作</span><span class="col-cfg-kind">固定 · 最后一列</span></div>
-  `;
-}
-
-function bindColumnsEditor() {
-  const box = document.getElementById('colCfgList');
-  if (!box || box.dataset.bound) return;
-  box.dataset.bound = '1';
-  box.addEventListener('change', (e) => {
-    const eb = e.target.closest('[data-col-edit]');
-    if (eb) {
-      const j = Number(eb.dataset.colEdit);
-      if (state.colDraft[j]) state.colDraft[j].edit = eb.checked;
-      renderColumnsEditor();
-      return;
-    }
-    const cb = e.target.closest('[data-col-on]');
-    if (!cb) return;
-    const i = Number(cb.dataset.colOn);
-    if (state.colDraft[i]) state.colDraft[i].on = cb.checked;
-    renderColumnsEditor();
-  });
-  box.addEventListener('click', (e) => {
-    const up = e.target.closest('[data-col-up]');
-    const down = e.target.closest('[data-col-down]');
-    const i = Number((up || down)?.dataset.colUp ?? (up || down)?.dataset.colDown);
-    if (!up && !down) return;
-    const j = up ? i - 1 : i + 1;
-    if (j < 0 || j >= state.colDraft.length) return;
-    [state.colDraft[i], state.colDraft[j]] = [state.colDraft[j], state.colDraft[i]];
-    renderColumnsEditor();
-  });
-  document.getElementById('btnSaveColumns')?.addEventListener('click', async () => {
-    const columns = state.colDraft.filter(c => c.on).map(c => c.name);
-    const editable = state.colDraft.filter(c => c.on && c.edit).map(c => c.name);
-    try {
-      const { json } = await apiFetch('/api/list-columns', { method: 'PUT', body: JSON.stringify({ columns, editable }) });
-      if (json.code === 0) {
-        state.listColumns = json.data;
-        showToast('列配置已保存，开发清单已按新列显示', 'success');
-        renderTasksTable();
-      } else {
-        showToast('保存失败: ' + (json.msg || '未知错误'), 'error');
-      }
-    } catch (err) {
-      showToast('保存失败: ' + err.message, 'error');
-    }
-  });
-  document.getElementById('btnResetColumns')?.addEventListener('click', () => {
-    state.colDraft = buildColumnsDraft(defaultListColumnNames(), []);
-    renderColumnsEditor();
-    showToast('已恢复为默认列（均不可编辑），点「保存列配置」后生效', 'info');
-  });
-}
 
 function renderTasksTable() {
   // 1. 筛选过滤 + 按父子关系展开
@@ -5991,46 +5883,6 @@ function selectedDispatchRepoIds() {
   return Array.from(el.dispRepoList.querySelectorAll('input[type="checkbox"]:checked')).map(i => i.value);
 }
 
-// 填充配置表单
-function populateSettingsForm(cfg) {
-  // 动态渲染「项目基础设施」卡片
-  const presetTableLink = document.getElementById('presetBitableLink');
-  const presetTableToken = document.getElementById('presetBitableToken');
-  const presetGroupName = document.getElementById('presetGroupName');
-  if (presetTableLink && presetTableToken && cfg.bitable) {
-    const token = cfg.bitable.app_token || '';
-    presetTableToken.textContent = token || '未配置';
-    if (token) {
-      presetTableLink.href = `https://open.feishu.cn/base/${token}`;
-      presetTableLink.style.display = 'inline-flex';
-    } else {
-      presetTableLink.style.display = 'none';
-    }
-  }
-  if (presetGroupName && cfg.feishu) {
-    presetGroupName.textContent = cfg.feishu.group_name || '未配置';
-  }
-
-  el.cfgBitableAppToken.value = cfg.bitable?.app_token || '';
-  el.cfgBitableTableId.value = cfg.bitable?.table_id || '';
-  settingsInput('cfgBitableEnabled').checked = !!cfg.bitable?.enabled;
-  settingsInput('cfgBitableViewId').value = cfg.bitable?.view_id || '';
-  el.cfgGroupChatId.value = cfg.feishu?.group_chat_id || '';
-  settingsInput('cfgGroupName').value = cfg.feishu?.group_name || '';
-
-  const fm = cfg.bitable?.field_mapping || {};
-  el.mapCode.value = fm.code || '';
-  if (el.mapSort) el.mapSort.value = fm.sort || '';
-  refreshMapFieldList();
-  el.mapTitle.value = fm.title || FIELD_MAPPING_DEFAULTS.title;
-  if (el.mapDescription) el.mapDescription.value = fm.description || FIELD_MAPPING_DEFAULTS.description;
-  el.mapStatus.value = fm.status || FIELD_MAPPING_DEFAULTS.status;
-  el.mapPriority.value = fm.priority || FIELD_MAPPING_DEFAULTS.priority;
-  el.mapAssignee.value = fm.assignee || FIELD_MAPPING_DEFAULTS.assignee;
-  if (el.mapDeadline) el.mapDeadline.value = fm.deadline || FIELD_MAPPING_DEFAULTS.deadline;
-  el.mapModule.value = fm.module || FIELD_MAPPING_DEFAULTS.module;
-}
-
 // 字段映射默认值（与后端 config.applyDefaults 对齐）
 const FIELD_MAPPING_DEFAULTS = {
   code: '序号',
@@ -6126,26 +5978,6 @@ async function saveAllSettings() {
       endpoint = 'system-config';
       payload = { app_id: val('cfgAppId'), app_secret: val('cfgAppSecret'), oauth_redirect_uri: val('cfgOAuthRedirect') };
       break;
-    case 'mapping': {
-      let tableID = val('cfgBitableTableId');
-      if (tableID.includes('table=')) {
-        try { tableID = new URL(tableID).searchParams.get('table') || tableID; } catch (_) {}
-      }
-      endpoint = 'project-config';
-      payload = {
-        feishu: { group_chat_id: val('cfgGroupChatId'), group_name: val('cfgGroupName') },
-        bitable: {
-          enabled: settingsInput('cfgBitableEnabled').checked,
-          app_token: val('cfgBitableAppToken'), table_id: tableID, view_id: val('cfgBitableViewId'),
-          field_mapping: {
-            code: val('mapCode'), sort: val('mapSort'), title: val('mapTitle'), description: val('mapDescription'),
-            status: val('mapStatus'), priority: val('mapPriority'), assignee: val('mapAssignee'),
-            deadline: val('mapDeadline'), module: val('mapModule'),
-          },
-        },
-      };
-      break;
-    }
     default:
       return;
   }
@@ -6157,7 +5989,6 @@ async function saveAllSettings() {
     if (tab === 'projectProfile') await loadProjectProfile();
     if (tab === 'system') await loadSystemSettings();
     await loadConfig();
-    if (tab === 'mapping') await loadLists();
     renderTasksTable();
     showToast('配置已保存', 'success');
   } catch (err) {
@@ -6602,63 +6433,6 @@ async function testBitableAuth() {
   }
 }
 
-// 探测当前授权身份下所有可见的数据表列表
-async function detectAvailableTables() {
-  if (!el.btnDetectTables) return;
-  el.btnDetectTables.disabled = true;
-  el.btnDetectTables.innerHTML = `${SPINNER}<span>探测中...</span>`;
-
-  try {
-    const { json } = await apiFetch('/api/bitable/tables', { timeout: 30000 });
-    if (json.code === 0 && json.data) {
-      const tables = Array.isArray(json.data.tables) ? json.data.tables : [];
-      state.detectedTables = tables;
-      const isUser = json.data.is_user_auth;
-      const roleText = isUser ? '个人授权身份' : '企业自建应用 (WorkBuddy)';
-
-      let html = `<div class="detected-tables">`;
-      html += `<div class="detected-title">当前身份 [${roleText}] 可见数据表 (${tables.length} 个)</div>`;
-
-      if (tables.length === 0) {
-        html += `<span class="text-danger">未探测到任何可见数据表。请检查权限或完成个人身份授权。</span>`;
-      } else {
-        html += `<div class="detected-list">`;
-        tables.forEach((t, idx) => {
-          const isSelected = (el.cfgBitableTableId.value === t.name || el.cfgBitableTableId.value === t.table_id);
-          html += `<button type="button" class="btn btn-sm ${isSelected ? 'btn-primary' : 'btn-secondary'} btn-xs" data-action="select-table" data-table-idx="${idx}">${escapeHTML(t.name)}</button>`;
-        });
-        html += `</div>`;
-        const hasDevList = tables.some(t => String(t.name || '').includes('开发'));
-        if (!hasDevList) {
-          html += `<div class="detected-warn"><b>注意</b>：未在可见列表中发现【开发清单】。当前多维表格开启了高级权限，请在「飞书个人身份授权」完成授权，或在飞书高级权限中为应用开通【开发清单】的查看权限！</div>`;
-        }
-      }
-      html += `</div>`;
-      el.detectedTablesContainer.innerHTML = html;
-      el.detectedTablesContainer.style.display = 'block';
-    } else {
-      showToast('探测数据表失败: ' + (json.msg || '未知错误'), 'error');
-    }
-  } catch (err) {
-    showToast('请求异常: ' + err.message, 'error');
-  } finally {
-    el.btnDetectTables.disabled = false;
-    el.btnDetectTables.textContent = '探测数据表';
-  }
-}
-
-function selectDetectedTable(tableId, tableName) {
-  if (el.cfgBitableTableId) {
-    el.cfgBitableTableId.value = tableName || tableId || '';
-    el.detectedTablesContainer.querySelectorAll('[data-table-idx]').forEach(button => {
-      const table = state.detectedTables[Number(button.dataset.tableIdx)];
-      const selected = table?.table_id === tableId;
-      button.classList.toggle('btn-primary', selected);
-      button.classList.toggle('btn-secondary', !selected);
-    });
-  }
-}
-
 async function loadSession() {
   try {
     const { ok, status, json } = await apiFetch('/api/auth/me');
@@ -6680,6 +6454,8 @@ function applySessionChrome() {
   const systemAdmin = state.sessionUser?.role === 'admin';
   document.body.classList.toggle('is-admin', systemAdmin);
   document.body.classList.toggle('is-project-admin', systemAdmin || !!state.currentProject?.can_manage);
+  // 「项目管理」菜单：系统管理员，或至少管理一个项目的项目管理员
+  document.body.classList.toggle('is-project-mgr', systemAdmin || (state.projects || []).some(p => p.can_manage));
   updateSidebarProfile(state.config);
 }
 
@@ -6842,7 +6618,7 @@ async function loadLists() {
   const dev = (state.lists || []).find(def => def.kind === 'development');
   createDev.hidden = !dev?.editable || !dev.app_token || !dev.table_id;
   if (String(state.currentView || '').startsWith('list:')) glOpen(state.currentView.slice(5));
-  if (document.querySelector('.settings-tab-btn[data-tab="lists"].active')) glRenderAdmin();
+  if (state.currentView === 'project-settings' && PM.tab === 'lists') pmRenderLists();
 }
 
 function renderNavLists() {
@@ -7642,7 +7418,7 @@ function glRenderAdmin() {
     ${lists.map((l, i) => `<tr data-gl-id="${escapeHTML(l.id)}"><td>${i + 1}</td><td>${escapeHTML(l.name)}</td>
       <td><code>${escapeHTML(l.table_id)}</code>${l.view_id ? ` / <code>${escapeHTML(l.view_id)}</code>` : ''}</td>
       <td>${escapeHTML(l.title_field || '（默认）')}</td><td>${l.editable ? '是' : '否'}</td><td>${l.allow_dispatch ? '是' : '否'}</td>
-      <td class="gl-admin-ops"><button type="button" class="btn btn-secondary btn-sm" data-gl-act="up"${i === 0 ? ' disabled' : ''}>上移</button><button type="button" class="btn btn-secondary btn-sm" data-gl-act="down"${i === lists.length - 1 ? ' disabled' : ''}>下移</button>${l.kind === 'development' ? '<button type="button" class="btn btn-secondary btn-sm" data-gl-act="development">配置表与映射</button>' : '<button type="button" class="btn btn-secondary btn-sm" data-gl-act="edit">编辑</button><button type="button" class="btn btn-secondary btn-sm" data-gl-act="del">删除</button>'}</td></tr>`).join('')}
+      <td class="gl-admin-ops"><button type="button" class="btn btn-secondary btn-sm" data-gl-act="up"${i === 0 ? ' disabled' : ''}>上移</button><button type="button" class="btn btn-secondary btn-sm" data-gl-act="down"${i === lists.length - 1 ? ' disabled' : ''}>下移</button>${l.kind === 'development' ? '<button type="button" class="btn btn-secondary btn-sm" data-gl-act="edit">编辑</button>' : '<button type="button" class="btn btn-secondary btn-sm" data-gl-act="edit">编辑</button><button type="button" class="btn btn-secondary btn-sm" data-gl-act="del">删除</button>'}</td></tr>`).join('')}
   </tbody></table>`;
 }
 
@@ -7770,8 +7546,13 @@ async function glOpenForm(id) {
   const def = id ? glDef(id) : null;
   const form = document.getElementById('glAdminForm');
   form.hidden = true;
+  const isDev = def?.kind === 'development';
   document.getElementById('glFormTitle').textContent = def ? `编辑清单「${def.name}」` : '新增清单';
   document.getElementById('glFName').value = def?.name || '';
+  // 开发清单：名称固定；数据表、标题字段、负责人字段写回项目的开发数据源配置；总结回写/编辑/发起会话不在此维护
+  document.getElementById('glFName').disabled = isDev;
+  document.getElementById('glFAssigneeRow').hidden = !isDev;
+  ['glFSummaryRow', 'glFEditableRow', 'glFDispatchRow'].forEach(rowId => { document.getElementById(rowId).hidden = isDev; });
   document.getElementById('glFUrl').value = def?.source_url || '';
   document.getElementById('glFUrlHint').textContent = def ? '（不改则保持当前数据表）' : '';
   document.getElementById('glFEditable').checked = !!def?.editable;
@@ -7794,7 +7575,13 @@ async function glOpenForm(id) {
   summary.value = summaryField;
   const cur = def?.title_field || '';
   if (cur && !names.includes(cur)) names.unshift(cur);
-  sel.innerHTML = `<option value="">（默认：第一个文本字段）</option>` + names.map(n => `<option value="${escapeHTML(n)}"${n === cur ? ' selected' : ''}>${escapeHTML(n)}</option>`).join('');
+  sel.innerHTML = (isDev ? '' : `<option value="">（默认：第一个文本字段）</option>`) + names.map(n => `<option value="${escapeHTML(n)}"${n === cur ? ' selected' : ''}>${escapeHTML(n)}</option>`).join('');
+  if (isDev) {
+    const asel = document.getElementById('glFAssignee');
+    const acur = def?.assignee_field || '';
+    const anames = acur && !names.includes(acur) ? [acur, ...names] : names;
+    asel.innerHTML = anames.map(n => `<option value="${escapeHTML(n)}"${n === acur ? ' selected' : ''}>${escapeHTML(n)}</option>`).join('');
+  }
   sel.title = names.length ? '' : '同步成功后可选择字段';
   const promptInput = document.getElementById('glFPrompt');
   if (promptInput) promptInput.value = def?.prompt_template || '';
@@ -7818,6 +7605,7 @@ async function glSaveForm() {
     editable: document.getElementById('glFEditable').checked,
     allow_dispatch: document.getElementById('glFDispatch').checked,
   };
+  if (glDef(id)?.kind === 'development') body.assignee_field = document.getElementById('glFAssignee').value;
   if (!body.name) { showToast('请填写名称', 'info'); return; }
   if (!id && !body.url) { showToast('请粘贴多维表格链接', 'info'); return; }
   const def = id ? glDef(id) : null;
@@ -7847,11 +7635,6 @@ async function glAdminAction(e) {
   if (!b || !row) return;
   const id = row.dataset.glId;
   const act = b.dataset.glAct;
-  if (act === 'development') {
-    document.querySelector('.settings-tab-btn[data-tab="mapping"]')?.click();
-    el.cfgBitableTableId.focus();
-    return;
-  }
   if (act === 'edit') { glOpenForm(id); return; }
   if (act === 'del') {
     const def = glDef(id);
@@ -7892,7 +7675,8 @@ async function loadProjects() {
   state.currentProject = state.projects.find(p => p.id === savedId) || state.projects[0];
   applySessionChrome();
   renderProjectSelector();
-  renderProjectAdmin();
+  if (state.currentView === 'project-settings') renderProjectMgmt();
+  reopenProjectMgmtAfterSwitch();
 }
 
 function renderProjectSelector() {
@@ -7905,37 +7689,256 @@ function renderProjectSelector() {
   }
 }
 
-function renderProjectAdmin() {
-  const list = document.getElementById("projAdminList");
-  if (!list) return;
-  list.innerHTML = (state.projects || []).filter(p => p.id === state.currentProject?.id && p.can_manage).map(p => {
-    const gls = p.global_links || [];
-    const glRows = gls.length ? gls.map(l => `
-      <div class="proj-gl-item">
-        <span class="ws-ico">${wsIcon(l)}</span>
-        <span class="proj-gl-name" title="${escapeHTML(l.name)}">${escapeHTML(l.name)}</span>
-        <button type="button" class="btn btn-secondary btn-sm" data-proj-del-gl="${escapeHTML(l.id)}" data-proj-id="${escapeHTML(p.id)}">移除</button>
-      </div>
-    `).join("") : `<div class="ws-hint">暂无项目级默认文件/文件夹</div>`;
+// 项目管理：左侧项目列表（系统管理员看全部，项目管理员看自己管理的），右侧按页签维护所选项目。
+// 编辑中的项目 = PM.selectedId；新建时 PM.creating=true，只开放「基本信息」页签。
+const PM = { selectedId: '', creating: false, tab: 'basic', users: null, chats: null };
+const PM_REOPEN_KEY = 'ibpc.projmgmt.reopen';
 
-    return `
-      <div class="proj-admin-card" data-proj-card="${escapeHTML(p.id)}">
-        <div class="proj-admin-card-head">
-          <span class="proj-admin-card-title">${escapeHTML(p.name)} ${p.id === "default" ? "<small>(默认)</small>" : ""}</span>
-          <div>
-            <button type="button" class="btn btn-secondary btn-sm" data-proj-edit="${escapeHTML(p.id)}">编辑项目</button>
-            <button type="button" class="btn btn-secondary btn-sm" data-proj-add-gl="${escapeHTML(p.id)}">＋ 关联默认工作区</button>
-          </div>
-        </div>
-        <div class="proj-admin-card-desc">${escapeHTML(p.description || "")}</div>
-        ${p.repo_url || p.server_host ? `<div class="proj-admin-card-desc">${escapeHTML([p.repo_url, p.server_host].filter(Boolean).join(" · "))}</div>` : ""}
-        <div class="proj-global-links-section">
-          <div class="proj-gl-head"><span>项目全局默认工作区文件夹 / 文件</span></div>
-          <div class="proj-gl-list">${glRows}</div>
-        </div>
-      </div>
-    `;
-  }).join("");
+function pmProjects() { return (state.projects || []).filter(p => p.can_manage); }
+function pmProject() { return PM.creating ? null : pmProjects().find(p => p.id === PM.selectedId) || null; }
+function pmIsSystemAdmin() { return state.sessionUser?.role === 'admin'; }
+
+function renderProjectMgmt() {
+  const list = document.getElementById('projMgmtList');
+  if (!list) return;
+  const projects = pmProjects();
+  if (!PM.creating && !projects.some(p => p.id === PM.selectedId)) {
+    PM.selectedId = (projects.find(p => p.id === state.currentProject?.id) || projects[0])?.id || '';
+  }
+  list.innerHTML = projects.map(p => `
+    <button type="button" class="proj-mgmt-item${!PM.creating && p.id === PM.selectedId ? ' active' : ''}" data-pm-id="${escapeHTML(p.id)}" role="option" aria-selected="${!PM.creating && p.id === PM.selectedId}">
+      <span class="proj-mgmt-item-name">${escapeHTML(p.name)}</span>
+      ${p.id === state.currentProject?.id ? '<span class="proj-mgmt-item-tag">当前</span>' : ''}
+    </button>`).join('') + (PM.creating ? '<div class="proj-mgmt-item active is-new">新建项目</div>' : '');
+  const p = pmProject();
+  document.getElementById('projMgmtTitle').textContent = PM.creating ? '新建项目' : (p?.name || '暂无可管理的项目');
+  document.getElementById('projMgmtSub').textContent = PM.creating ? '填写名称并选择协同群，保存后再维护成员、菜单等' : (p?.description || '');
+  document.querySelectorAll('#projMgmtTabs .proj-tab-btn').forEach(b => {
+    b.disabled = PM.creating && b.dataset.ptab !== 'basic';
+  });
+  if (PM.creating) PM.tab = 'basic';
+  pmShowTab(PM.tab);
+}
+
+function pmShowTab(tab) {
+  PM.tab = tab;
+  document.querySelectorAll('#projMgmtTabs .proj-tab-btn').forEach(b => b.classList.toggle('active', b.dataset.ptab === tab));
+  document.querySelectorAll('#projMgmt .ppane').forEach(el => el.classList.toggle('active', el.dataset.ptab === tab));
+  if (tab === 'basic') pmRenderBasic();
+  if (tab === 'members') void pmRenderMembers();
+  if (tab === 'lists') pmRenderLists();
+  if (tab === 'links') pmRenderLinks();
+  if (tab === 'env') pmRenderEnv();
+}
+
+function pmRenderBasic() {
+  const p = pmProject();
+  document.getElementById('projFName').value = PM.creating ? '' : (p?.name || '');
+  document.getElementById('projFDesc').value = PM.creating ? '' : (p?.description || '');
+  document.getElementById('projFCancel').hidden = !PM.creating;
+  const sel = document.getElementById('projFGroup');
+  const fixed = document.getElementById('projFGroupFixed');
+  const hint = document.getElementById('projFGroupHint');
+  const bound = !PM.creating && p?.group_chat_id;
+  const canBind = PM.creating || (!bound && pmIsSystemAdmin() && p?.id !== 'default');
+  sel.hidden = !canBind;
+  fixed.hidden = canBind;
+  if (!canBind) {
+    fixed.textContent = bound ? (p.group_name || p.group_chat_id) : '未关联（由系统管理员关联）';
+    hint.textContent = bound ? '已关联，不可修改' : '';
+    return;
+  }
+  hint.textContent = '关联后不可修改；一个群只能关联一个项目';
+  void pmLoadChats();
+}
+
+async function pmLoadChats() {
+  const sel = document.getElementById('projFGroup');
+  if (!PM.chats) {
+    sel.innerHTML = '<option value="">正在读取你所在的飞书群…</option>';
+    try {
+      const { json } = await apiFetch('/api/feishu/chats', { timeout: 30000 });
+      if (json.code !== 0) throw new Error(json.msg || '读取失败');
+      PM.chats = json.data || [];
+    } catch (e) {
+      sel.innerHTML = `<option value="">读取飞书群失败：${escapeHTML(e.message)}</option>`;
+      return;
+    }
+  }
+  sel.innerHTML = '<option value="">请选择协同群（机器人须在群内）</option>' + PM.chats.map(c =>
+    `<option value="${escapeHTML(c.chat_id)}"${c.used_by ? ' disabled' : ''}>${escapeHTML(c.name || c.chat_id)}${c.used_by ? `（已关联「${escapeHTML(c.used_by)}」）` : ''}</option>`).join('');
+}
+
+// 保存项目：沿用当前字段，只覆盖 patch 里的内容（后端会按权限忽略不可改的部分）
+async function pmSaveProject(patch, okText) {
+  const p = pmProject();
+  const body = PM.creating ? { ...patch } : {
+    id: p.id, name: p.name, description: p.description || '', icon: p.icon || '',
+    repo_url: p.repo_url || '', server_host: p.server_host || '',
+    member_ids: p.member_ids || [], admin_ids: p.admin_ids || [],
+    group_chat_id: p.group_chat_id || '', group_name: p.group_name || '', ...patch,
+  };
+  try {
+    const { json } = await apiFetch('/api/projects', { method: 'POST', body: JSON.stringify(body) });
+    if (json.code !== 0) { showToast('保存失败: ' + (json.msg || ''), 'error'); return false; }
+    if (PM.creating) { PM.creating = false; PM.selectedId = json.data?.id || ''; PM.chats = null; }
+    showToast(okText || '已保存', 'success');
+    await loadProjects();
+    return true;
+  } catch (e) {
+    showToast('网络异常: ' + e.message, 'error');
+    return false;
+  }
+}
+
+async function pmSubmitBasic(e) {
+  e.preventDefault();
+  const name = document.getElementById('projFName').value.trim();
+  if (!name) { showToast('项目名称不能为空', 'info'); return; }
+  const patch = { name, description: document.getElementById('projFDesc').value.trim() };
+  const sel = document.getElementById('projFGroup');
+  if (!sel.hidden) {
+    const chat = (PM.chats || []).find(c => c.chat_id === sel.value);
+    if (PM.creating && !chat) { showToast('请选择要关联的飞书协同群', 'info'); return; }
+    if (chat) {
+      if (!confirm(`关联飞书群「${chat.name}」？关联后不可修改。`)) return;
+      patch.group_chat_id = chat.chat_id;
+      patch.group_name = chat.name;
+    }
+  }
+  await pmSaveProject(patch, PM.creating ? '项目已创建' : '项目已保存');
+}
+
+async function pmLoadUsers() {
+  if (PM.users) return PM.users;
+  try {
+    const { json } = await apiFetch('/api/project-users');
+    PM.users = json.code === 0 ? (json.data || []) : [];
+  } catch (e) { PM.users = []; }
+  return PM.users;
+}
+
+function pmUserName(openId) {
+  const u = (PM.users || []).find(x => x.open_id === openId);
+  return u?.name || '';
+}
+
+async function pmRenderMembers() {
+  const p = pmProject();
+  const intro = document.getElementById('projMembersIntro');
+  const form = document.getElementById('projMemberAddForm');
+  const box = document.getElementById('projMemberTable');
+  if (!p) { box.innerHTML = ''; return; }
+  await pmLoadUsers();
+  if (pmProject() !== p) return;
+  if (p.id === 'default') {
+    intro.textContent = '默认项目对所有工作台账号开放，系统管理员即项目管理员。账号在「系统配置 › 成员管理」维护。';
+    form.hidden = true;
+    box.innerHTML = '';
+    return;
+  }
+  const admin = pmIsSystemAdmin();
+  intro.textContent = admin ? '只有工作台已开通的账号可以加入项目。项目管理员可维护本项目的成员、菜单与默认工作区。'
+    : '只有工作台已开通的账号可以加入项目。设置项目管理员需系统管理员操作。';
+  form.hidden = false;
+  document.getElementById('projMemberRole').disabled = !admin;
+  if (!admin) document.getElementById('projMemberRole').value = 'member';
+  const admins = p.admin_ids || [];
+  const ids = [...admins, ...(p.member_ids || []).filter(id => !admins.includes(id))];
+  document.getElementById('projMemberCandidates').innerHTML = (PM.users || []).filter(u => !ids.includes(u.open_id))
+    .map(u => `<option value="${escapeHTML(u.name ? `${u.name}（${u.open_id}）` : u.open_id)}"></option>`).join('');
+  if (!ids.length) { box.innerHTML = '<div class="ws-hint">还没有成员</div>'; return; }
+  box.innerHTML = `<table class="member-table"><thead><tr><th>姓名</th><th>Open ID</th><th>角色</th><th>操作</th></tr></thead><tbody>
+    ${ids.map(id => {
+      const isAdmin = admins.includes(id);
+      return `<tr data-pm-member="${escapeHTML(id)}"><td>${escapeHTML(pmUserName(id) || '（未开通账号）')}</td><td><code>${escapeHTML(id)}</code></td>
+        <td><select class="form-select" data-pm-role${admin ? '' : ' disabled'}><option value="member"${isAdmin ? '' : ' selected'}>成员</option><option value="admin"${isAdmin ? ' selected' : ''}>项目管理员</option></select></td>
+        <td><button type="button" class="btn btn-secondary btn-sm" data-pm-remove${!admin && isAdmin ? ' disabled title="项目管理员只能由系统管理员移除"' : ''}>移除</button></td></tr>`;
+    }).join('')}
+  </tbody></table>`;
+}
+
+function pmMemberLists(p, openId, role) {
+  const members = (p.member_ids || []).filter(id => id !== openId);
+  const admins = (p.admin_ids || []).filter(id => id !== openId);
+  if (role === 'admin') admins.push(openId);
+  else if (role === 'member') members.push(openId);
+  return { member_ids: members, admin_ids: admins };
+}
+
+async function pmAddMember(e) {
+  e.preventDefault();
+  const p = pmProject();
+  if (!p) return;
+  const raw = document.getElementById('projMemberSearch').value.trim();
+  const m = raw.match(/ou_[0-9a-zA-Z]+/);
+  const user = (PM.users || []).find(u => (m && u.open_id === m[0]) || u.name === raw);
+  if (!user) { showToast('请从下拉中选择工作台已开通的账号', 'info'); return; }
+  if ((p.member_ids || []).includes(user.open_id) || (p.admin_ids || []).includes(user.open_id)) { showToast('该账号已在项目中', 'info'); return; }
+  const role = document.getElementById('projMemberRole').value;
+  if (await pmSaveProject(pmMemberLists(p, user.open_id, role), `已添加 ${user.name || user.open_id}`)) {
+    document.getElementById('projMemberSearch').value = '';
+  }
+}
+
+async function pmMemberTableAction(e) {
+  const row = e.target.closest('[data-pm-member]');
+  const p = pmProject();
+  if (!row || !p) return;
+  const id = row.dataset.pmMember;
+  if (e.type === 'change' && e.target.matches('[data-pm-role]')) {
+    await pmSaveProject(pmMemberLists(p, id, e.target.value), '角色已更新');
+    return;
+  }
+  if (e.type === 'click' && e.target.closest('[data-pm-remove]')) {
+    if (!confirm(`将 ${pmUserName(id) || id} 移出项目「${p.name}」？`)) return;
+    await pmSaveProject(pmMemberLists(p, id, ''), '已移除');
+  }
+}
+
+// 菜单管理沿用清单接口（按当前项目作用域），只能维护当前项目；选了其他项目时提示切换
+function pmRenderLists() {
+  const p = pmProject();
+  const other = document.getElementById('projListsOther');
+  const isCurrent = p && p.id === (state.currentProject?.id || 'default');
+  document.querySelectorAll('#settingsPaneLists > :not(#projListsOther)').forEach(n => { n.style.display = isCurrent ? '' : 'none'; });
+  other.hidden = isCurrent;
+  if (!isCurrent) {
+    other.innerHTML = p ? `<p>菜单属于各自的项目，请先切换到「${escapeHTML(p.name)}」再维护它的菜单。</p>
+      <button type="button" class="btn btn-primary btn-sm" data-pm-switch="${escapeHTML(p.id)}">切换到该项目</button>` : '';
+    return;
+  }
+  document.getElementById('glAdminForm').hidden = true;
+  glRenderAdmin();
+}
+
+function reopenProjectMgmtAfterSwitch() {
+  let raw = '';
+  try { raw = sessionStorage.getItem(PM_REOPEN_KEY) || ''; sessionStorage.removeItem(PM_REOPEN_KEY); } catch (e) { raw = ''; }
+  if (!raw) return;
+  const [pid, tab] = raw.split(':');
+  PM.selectedId = pid;
+  PM.tab = tab || 'basic';
+  setTimeout(() => switchView('project-settings'), 0);
+}
+
+function pmRenderLinks() {
+  const p = pmProject();
+  const box = document.getElementById('projLinkList');
+  if (!p) { box.innerHTML = ''; return; }
+  const gls = p.global_links || [];
+  box.innerHTML = gls.length ? gls.map(l => `
+    <div class="proj-gl-item">
+      <span class="ws-ico">${wsIcon(l)}</span>
+      <span class="proj-gl-name" title="${escapeHTML(l.name)}">${escapeHTML(l.name)}</span>
+      <button type="button" class="btn btn-secondary btn-sm" data-proj-del-gl="${escapeHTML(l.id)}">移除</button>
+    </div>`).join('') : '<div class="ws-hint">暂无项目级默认文件/文件夹</div>';
+}
+
+function pmRenderEnv() {
+  const p = pmProject();
+  document.getElementById('projFRepo').value = p?.repo_url || '';
+  document.getElementById('projFHost').value = p?.server_host || '';
 }
 
 function bindProjectHandlers() {
@@ -7945,85 +7948,63 @@ function bindProjectHandlers() {
     clearUIState();
     window.location.reload();
   });
-
-  const openProjectForm = project => {
-    const form = settingsInput('projAdminForm');
-    form.dataset.editId = project?.id || '';
-    settingsInput('projFormTitle').textContent = project ? '编辑项目' : '新建项目';
-    settingsInput('projFName').value = project?.name || '';
-    settingsInput('projFDesc').value = project?.description || '';
-    settingsInput('projFRepo').value = project?.repo_url || '';
-    settingsInput('projFHost').value = project?.server_host || '';
-    settingsInput('projFMembers').value = (project?.member_ids || []).join(', ');
-    settingsInput('projFAdmins').value = (project?.admin_ids || []).join(', ');
-    form.hidden = false;
-    settingsInput('projFName').focus();
-  };
-  settingsInput('btnProjAdminAdd')?.addEventListener('click', () => openProjectForm(null));
-
-  document.getElementById("projFCancel")?.addEventListener("click", () => {
-    const form = document.getElementById("projAdminForm");
-    if (form) form.hidden = true;
+  document.getElementById('projMgmtList')?.addEventListener('click', (e) => {
+    const item = e.target.closest('[data-pm-id]');
+    if (!item) return;
+    PM.creating = false;
+    PM.selectedId = item.dataset.pmId;
+    renderProjectMgmt();
   });
-
-  document.getElementById("projAdminForm")?.addEventListener("submit", async (e) => {
+  document.getElementById('btnProjAdminAdd')?.addEventListener('click', () => {
+    PM.creating = true;
+    PM.chats = null;
+    renderProjectMgmt();
+    document.getElementById('projFName').focus();
+  });
+  document.getElementById('projFCancel')?.addEventListener('click', () => { PM.creating = false; renderProjectMgmt(); });
+  document.getElementById('projMgmtTabs')?.addEventListener('click', (e) => {
+    const b = e.target.closest('.proj-tab-btn');
+    if (b && !b.disabled) pmShowTab(b.dataset.ptab);
+  });
+  document.getElementById('projPaneBasic')?.addEventListener('submit', pmSubmitBasic);
+  document.getElementById('projMemberAddForm')?.addEventListener('submit', pmAddMember);
+  const memberTable = document.getElementById('projMemberTable');
+  memberTable?.addEventListener('change', pmMemberTableAction);
+  memberTable?.addEventListener('click', pmMemberTableAction);
+  document.getElementById('projPaneEnv')?.addEventListener('submit', (e) => {
     e.preventDefault();
-    const name = document.getElementById("projFName").value.trim();
-    const desc = document.getElementById("projFDesc").value.trim();
-    if (!name) { showToast("项目名称不能为空", "info"); return; }
+    void pmSaveProject({ repo_url: document.getElementById('projFRepo').value.trim(), server_host: document.getElementById('projFHost').value.trim() }, '公共开发环境已保存');
+  });
+  document.getElementById('projListsOther')?.addEventListener('click', (e) => {
+    const b = e.target.closest('[data-pm-switch]');
+    if (!b) return;
+    try { sessionStorage.setItem(PM_REOPEN_KEY, b.dataset.pmSwitch + ':lists'); } catch (err) { /* 忽略 */ }
+    localStorage.setItem(PROJ_STORAGE_KEY, b.dataset.pmSwitch);
+    clearUIState();
+    window.location.reload();
+  });
+  document.getElementById('projLinkAdd')?.addEventListener('click', () => {
+    const p = pmProject();
+    if (p) openWsPicker('project:' + p.id);
+  });
+  document.getElementById('projLinkList')?.addEventListener('click', async (e) => {
+    const del = e.target.closest('[data-proj-del-gl]');
+    const p = pmProject();
+    if (!del || !p) return;
+    if (!confirm('确认移除该项目的默认工作区项？')) return;
     try {
-      const { json } = await apiFetch("/api/projects", {
-        method: "POST",
-        body: JSON.stringify({
-          id: e.currentTarget.dataset.editId || '', name, description: desc,
-          repo_url: settingsInput('projFRepo').value.trim(), server_host: settingsInput('projFHost').value.trim(),
-          member_ids: settingsInput('projFMembers').value.split(/[,，\s]+/).filter(Boolean),
-          admin_ids: settingsInput('projFAdmins').value.split(/[,，\s]+/).filter(Boolean),
-        }),
+      const { json } = await apiFetch('/api/projects/global-links/remove', {
+        method: 'POST',
+        body: JSON.stringify({ project_id: p.id, link_id: del.dataset.projDelGl }),
       });
       if (json.code === 0) {
-        showToast("项目已保存", "success");
-        document.getElementById("projAdminForm").hidden = true;
+        showToast('已移除项目默认关联', 'success');
         await loadProjects();
       } else {
-        showToast("保存失败: " + (json.msg || ""), "error");
+        showToast('移除失败: ' + (json.msg || ''), 'error');
       }
     } catch (err) {
-      showToast("网络异常: " + err.message, "error");
-    }
-  });
-
-  document.getElementById("projAdminList")?.addEventListener("click", async (e) => {
-    const edit = e.target.closest("[data-proj-edit]");
-    if (edit) {
-      openProjectForm(state.projects.find(p => p.id === edit.dataset.projEdit));
-      return;
-    }
-    const addGl = e.target.closest("[data-proj-add-gl]");
-    if (addGl) {
-      const pid = addGl.dataset.projAddGl;
-      openWsPicker("project:" + pid);
-      return;
-    }
-    const delGl = e.target.closest("[data-proj-del-gl]");
-    if (delGl) {
-      const pid = delGl.dataset.projId;
-      const lid = delGl.dataset.projDelGl;
-      if (!confirm("确认移除该项目的默认工作区项？")) return;
-      try {
-        const { json } = await apiFetch("/api/projects/global-links/remove", {
-          method: "POST",
-          body: JSON.stringify({ project_id: pid, link_id: lid }),
-        });
-        if (json.code === 0) {
-          showToast("已移除项目默认关联", "success");
-          await loadProjects();
-        } else {
-          showToast("移除失败: " + (json.msg || ""), "error");
-        }
-      } catch (err) {
-        showToast("网络异常: " + err.message, "error");
-      }
+      showToast('网络异常: ' + err.message, 'error');
     }
   });
 }
