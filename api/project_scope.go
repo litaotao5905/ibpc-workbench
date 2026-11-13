@@ -25,7 +25,8 @@ func projectScopedRoute(path string) bool {
 		"/api/projects", "/api/projects/global-links", "/api/projects/global-links/remove",
 		"/api/project-users", "/api/feishu/chats",
 		"/api/feishu/auth/status", "/api/feishu/oauth/url", "/api/feishu/oauth/callback",
-		"/api/feishu/auth/token", "/api/feishu/auth/clear", "/api/project-profile/copy":
+		"/api/feishu/auth/token", "/api/feishu/auth/clear", "/api/project-profile/copy",
+		"/api/config-center/":
 		return false
 	default:
 		return true

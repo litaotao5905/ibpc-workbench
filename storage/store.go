@@ -60,6 +60,8 @@ type StoreData struct {
 	PersonalPrompts map[string]map[string]*model.PersonalPrompt `json:"personal_prompts,omitempty"`
 	// PersonalSkills 个人 Skill 附件：open_id → 列表（项目库各存一份）
 	PersonalSkills map[string][]model.PersonalSkill `json:"personal_skills,omitempty"`
+	// ConfigChanges 配置中心的变更记录（新的在后，最多保留 configChangeLimit 条；敏感值已打码）
+	ConfigChanges []model.ConfigChange `json:"config_changes,omitempty"`
 }
 
 // Store 本地 JSON 持久化存储。

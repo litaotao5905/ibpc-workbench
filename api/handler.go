@@ -27,6 +27,8 @@ type Handler struct {
 	cfg     *config.AppConfig
 	svc     *service.WorkbenchService
 	project *model.Project
+	// mux 根路由（配置中心转调已有接口用；项目子处理器不持有）
+	mux *http.ServeMux
 
 	// oauthStates 记录已签发的 OAuth state（防 CSRF），值为 oauthStateRecord
 	oauthStates sync.Map
@@ -135,6 +137,7 @@ func NewHandler(cfg *config.AppConfig, svc *service.WorkbenchService) *Handler {
 
 // RegisterRoutes 注册 RESTful API 路由。public 路由不要求登录会话（OAuth 开始/回调、健康检查、登录页所需接口）。
 func (h *Handler) RegisterRoutes(mux *http.ServeMux) {
+	h.mux = mux
 	routes := []struct {
 		pattern string
 		fn      func(*Handler, http.ResponseWriter, *http.Request)
@@ -179,6 +182,9 @@ func (h *Handler) RegisterRoutes(mux *http.ServeMux) {
 		{"/api/my/skills/", (*Handler).handleMySkillByID, false},
 		{"/api/project-profile/copy", (*Handler).handleProjectProfileCopy, false},
 		{"/api/list-items", (*Handler).handleListItems, false},
+
+		// 配置中心（问题49）：AI 对话式配置；读写转调本表中的已有接口
+		{"/api/config-center/", (*Handler).handleConfigCenter, false},
 
 		// 通用 AI 能力配置（管理员）
 		{"/api/ai-config", (*Handler).handleAIConfig, false},
@@ -293,6 +299,11 @@ func (h *Handler) guard(next http.HandlerFunc, public bool) http.HandlerFunc {
 		}
 		if listAction == "records" || ((r.Method == http.MethodGet || r.Method == http.MethodHead) && r.URL.Query().Get("preview") == "1") {
 			_ = http.NewResponseController(w).SetWriteDeadline(time.Now().Add(syncWriteTimeout))
+		}
+		// 配置中心自身不访问飞书，只转调其他接口（被转调的接口各自按需加锁），这里不能先占飞书令牌锁，否则转调会死锁
+		if strings.HasPrefix(r.URL.Path, "/api/config-center/") {
+			next(w, r)
+			return
 		}
 		if r.Method == http.MethodPost && (isConversationSummaryPath(r.URL.Path) || listAction == "ai-assist" || listAction == "sync") {
 			_ = http.NewResponseController(w).SetWriteDeadline(time.Now().Add(syncWriteTimeout))

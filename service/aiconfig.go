@@ -233,12 +233,43 @@ func chatEndpoint(base string) string {
 }
 
 func (s *WorkbenchService) aiChat(ctx context.Context, messages []ChatMessage, opts AIChatOptions) (string, int, error) {
+	msg, status, err := s.aiCompletion(ctx, messages, nil, opts)
+	if err != nil {
+		return "", status, err
+	}
+	return msg.Content, status, nil
+}
+
+// AIToolCall 模型返回的一次工具调用（OpenAI 兼容 function calling）
+type AIToolCall struct {
+	ID       string `json:"id"`
+	Type     string `json:"type"`
+	Function struct {
+		Name      string `json:"name"`
+		Arguments string `json:"arguments"`
+	} `json:"function"`
+}
+
+// AIAssistantMessage 模型回复：文字与工具调用（二者可同时出现）
+type AIAssistantMessage struct {
+	Content   string       `json:"content"`
+	ToolCalls []AIToolCall `json:"tool_calls,omitempty"`
+}
+
+// AIChatWithTools 带工具的对话调用。messages 为原样透传的消息数组（可含 assistant 的 tool_calls 与 role=tool 的结果）。
+func (s *WorkbenchService) AIChatWithTools(ctx context.Context, messages any, tools any, opts AIChatOptions) (AIAssistantMessage, error) {
+	msg, _, err := s.aiCompletion(ctx, messages, tools, opts)
+	return msg, err
+}
+
+func (s *WorkbenchService) aiCompletion(ctx context.Context, messages any, tools any, opts AIChatOptions) (AIAssistantMessage, int, error) {
+	var none AIAssistantMessage
 	cfg := opts.Config
 	if cfg == nil {
 		cfg = s.accountStore.GetAIConfig()
 	}
 	if cfg == nil || cfg.BaseURL == "" || cfg.APIKey == "" || cfg.Model == "" {
-		return "", 0, ErrAINotConfigured
+		return none, 0, ErrAINotConfigured
 	}
 	key := cfg.APIKey
 	scrub := func(msg string) string { return strings.ReplaceAll(msg, key, "****") }
@@ -250,29 +281,30 @@ func (s *WorkbenchService) aiChat(ctx context.Context, messages []ChatMessage, o
 	if opts.MaxTokens > 0 {
 		body["max_tokens"] = opts.MaxTokens
 	}
+	if tools != nil {
+		body["tools"] = tools
+	}
 	buf, err := json.Marshal(body)
 	if err != nil {
-		return "", 0, err
+		return none, 0, err
 	}
 	ctx, cancel := context.WithTimeout(ctx, time.Duration(aiTimeout(cfg))*time.Second)
 	defer cancel()
 	req, err := http.NewRequestWithContext(ctx, http.MethodPost, chatEndpoint(cfg.BaseURL), bytes.NewReader(buf))
 	if err != nil {
-		return "", 0, errors.New(scrub("构造请求失败: " + err.Error()))
+		return none, 0, errors.New(scrub("构造请求失败: " + err.Error()))
 	}
 	req.Header.Set("Content-Type", "application/json")
 	req.Header.Set("Authorization", "Bearer "+key)
 	resp, err := http.DefaultClient.Do(req)
 	if err != nil {
-		return "", 0, errors.New(scrub("请求失败: " + err.Error()))
+		return none, 0, errors.New(scrub("请求失败: " + err.Error()))
 	}
 	defer resp.Body.Close()
-	raw, _ := io.ReadAll(io.LimitReader(resp.Body, 1<<20))
+	raw, _ := io.ReadAll(io.LimitReader(resp.Body, 4<<20))
 	var out struct {
 		Choices []struct {
-			Message struct {
-				Content string `json:"content"`
-			} `json:"message"`
+			Message AIAssistantMessage `json:"message"`
 		} `json:"choices"`
 		Error *struct {
 			Message string `json:"message"`
@@ -291,10 +323,10 @@ func (s *WorkbenchService) aiChat(ctx context.Context, messages []ChatMessage, o
 			}
 			msg = string(r)
 		}
-		return "", resp.StatusCode, errors.New(scrub(fmt.Sprintf("HTTP %d: %s", resp.StatusCode, msg)))
+		return none, resp.StatusCode, errors.New(scrub(fmt.Sprintf("HTTP %d: %s", resp.StatusCode, msg)))
 	}
 	if len(out.Choices) == 0 {
-		return "", resp.StatusCode, errors.New("返回内容中没有 choices")
+		return none, resp.StatusCode, errors.New("返回内容中没有 choices")
 	}
-	return out.Choices[0].Message.Content, resp.StatusCode, nil
+	return out.Choices[0].Message, resp.StatusCode, nil
 }
