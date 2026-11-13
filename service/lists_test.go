@@ -94,3 +94,26 @@ func TestLists_LinkValidationAndMockFetch(t *testing.T) {
 		t.Fatal("删除后应不存在")
 	}
 }
+
+// 回归：HTTP 中间件已经持有 actorMu 时，用知识库链接新增清单不能在同一 goroutine 二次加锁。
+// 2026-11-13 生产事故：CreateList → resolveListLink → WithActor 重入，把全局令牌锁永久锁死，
+// 所有要走飞书接口的请求（含登录回调 CompleteLogin）一起挂住，表现为「授权成功后不跳转工作台」。
+func TestLists_CreateListWithWikiLinkDoesNotDeadlockWhileActorLockHeld(t *testing.T) {
+	svc, _, cfg := newMockServiceWithCfg(t)
+	svc.wikiResolveFn = nil // 走真实解析分支，即曾经重入加锁的那段
+	cfg.Server.Mock = false // 脱离 mock 才会走到调飞书 get_node 的分支
+	actor := Actor{OpenID: model.SeedAdminOpenID, Name: "admin"}
+	done := make(chan struct{})
+	go func() {
+		defer close(done)
+		svc.WithActor(actor.OpenID, func() {
+			// 解析会请求飞书并失败，这里只关心「是否返回」，不关心返回什么
+			_, _ = svc.CreateList(actor, ListDefInput{Name: "w", URL: "https://x.feishu.cn/wiki/R9w0wenGNiEGbukBoo0cJQS6nhd?table=tbl1"})
+		})
+	}()
+	select {
+	case <-done:
+	case <-time.After(10 * time.Second):
+		t.Fatal("在已持有 actorMu 的情况下用知识库链接新增清单发生死锁")
+	}
+}

@@ -5,8 +5,17 @@ import (
 	"fmt"
 	"log"
 	"strings"
+	"time"
 
 	"ibpc-workbench/model"
+)
+
+const (
+	// actorLockWarn 令牌锁排队 / 占用超过该时长时打告警日志：这把锁一旦被某个请求长时间占住，
+	// 所有要走飞书接口的请求（含登录回调）都会一起排队，日志里要能一眼看出来。
+	actorLockWarn = 20 * time.Second
+	// actorLockWait 登录换票排队上限。超时直接返回友好错误，不能让浏览器一直停在授权页。
+	actorLockWait = 15 * time.Second
 )
 
 // ErrMockLoginDisabled 非离线模拟模式时拒绝本地模拟登录。
@@ -24,9 +33,20 @@ func (e *LoginDeniedError) Unwrap() error { return model.ErrNotMember }
 
 // WithActor 在持有 actorMu 期间把飞书客户端切到该 open_id 的个人令牌，并执行 fn。
 // 请求处理与后台续期都走这把锁，避免并发用户互相覆盖 user_access_token。
+// 注意：sync.Mutex 不可重入，fn 内（含其调用的 service 方法）不得再调 WithActor 或直接 s.actorMu.Lock()，
+// 否则同一 goroutine 二次加锁会把整把锁永久占死，所有飞书请求（含登录回调）一起挂住。
 func (s *WorkbenchService) WithActor(openID string, fn func()) {
+	start := time.Now()
 	s.actorMu.Lock()
-	defer s.actorMu.Unlock()
+	if waited := time.Since(start); waited > actorLockWarn {
+		log.Printf("⚠️ 等待飞书令牌锁 %.0f 秒（有请求长时间占用同一把锁，open_id=%s）", waited.Seconds(), openID)
+	}
+	defer func() {
+		if held := time.Since(start); held > actorLockWarn {
+			log.Printf("⚠️ 飞书令牌锁被占用 %.0f 秒（open_id=%s）", held.Seconds(), openID)
+		}
+		s.actorMu.Unlock()
+	}()
 	s.activateLocked(openID)
 	prev := s.actorOpenID
 	s.actorOpenID = openID
@@ -100,7 +120,15 @@ func (s *WorkbenchService) persistPersonalAuth(auth *model.FeishuUserAuth) error
 // CompleteLogin 用授权码完成工作台登录：换票、校验成员名单、保存该用户的个人令牌并签发会话。
 // 不在名单中的飞书用户不会留下令牌。
 func (s *WorkbenchService) CompleteLogin(code, redirectURI string) (*model.WorkbenchUser, *model.Session, error) {
-	s.actorMu.Lock()
+	// 换票要拿令牌锁。锁被别的请求占着时最多等 actorLockWait，超过就报错返回，
+	// 不能让用户在飞书授权完一直停在空白页/授权页。
+	deadline := time.Now().Add(actorLockWait)
+	for !s.actorMu.TryLock() {
+		if time.Now().After(deadline) {
+			return nil, nil, fmt.Errorf("系统繁忙（飞书令牌锁被占用超过 %d 秒），请稍后重新登录", int(actorLockWait.Seconds()))
+		}
+		time.Sleep(50 * time.Millisecond)
+	}
 	defer s.actorMu.Unlock()
 	prev := s.client.GetUserAuth()
 	auth, err := s.client.ExchangeOAuthCode(code, redirectURI)

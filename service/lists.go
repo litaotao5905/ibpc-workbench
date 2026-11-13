@@ -65,8 +65,20 @@ func (s *WorkbenchService) ListData(id string) (*model.ListCache, bool, error) {
 // ErrListNotFound 清单不存在
 var ErrListNotFound = errors.New("清单不存在")
 
-// resolveListLink 解析链接得到 app_token / table / view；知识库链接以 openID 身份调 get_node
+// resolveListLink 解析链接得到 app_token / table / view；知识库链接以 openID 身份调 get_node。
+// 供尚未持有 actorMu 的调用方使用：内部自己用 WithActor 装载该用户的个人令牌。
 func (s *WorkbenchService) resolveListLink(raw, openID string) (feishu.BitableLink, error) {
+	return s.resolveListLinkWith(raw, openID, false)
+}
+
+// resolveListLinkLocked 同 resolveListLink，但调用方已持有 actorMu（HTTP 请求中间件按登录用户装的锁）。
+// 此时令牌已经切到调用者本人，不能再套 WithActor：sync.Mutex 不可重入，同一 goroutine 二次加锁会把
+// 整把锁永久占死——2026-11-13 生产上「用知识库链接新增清单」就是这样把登录回调一起挂死的。
+func (s *WorkbenchService) resolveListLinkLocked(raw string) (feishu.BitableLink, error) {
+	return s.resolveListLinkWith(raw, "", true)
+}
+
+func (s *WorkbenchService) resolveListLinkWith(raw, openID string, lockHeld bool) (feishu.BitableLink, error) {
 	l, err := feishu.ParseBitableLink(raw)
 	if err != nil {
 		return l, err
@@ -80,11 +92,17 @@ func (s *WorkbenchService) resolveListLink(raw, openID string) (feishu.BitableLi
 		if isOffline(&snap) {
 			return l, fmt.Errorf("离线 / mock 模式无法解析知识库链接，请改用 /base/ 链接")
 		}
-		resolve = func(node, openID string) (string, error) {
-			var tok string
-			var rerr error
-			s.WithActor(openID, func() { tok, rerr = s.bitableService.ResolveWikiNode(node) })
-			return tok, rerr
+		if lockHeld {
+			resolve = func(node, _ string) (string, error) {
+				return s.bitableService.ResolveWikiNode(node)
+			}
+		} else {
+			resolve = func(node, id string) (string, error) {
+				var tok string
+				var rerr error
+				s.WithActor(id, func() { tok, rerr = s.bitableService.ResolveWikiNode(node) })
+				return tok, rerr
+			}
 		}
 	}
 	tok, err := resolve(l.WikiNode, openID)
@@ -106,13 +124,14 @@ func normListName(n string) (string, error) {
 	return n, nil
 }
 
-// CreateList 新增清单并立即触发一次同步
+// CreateList 新增清单并立即触发一次同步。
+// 调用方须持有 actorMu（HTTP 请求中间件已按登录用户加锁并装载令牌），故这里用 resolveListLinkLocked。
 func (s *WorkbenchService) CreateList(actor Actor, in ListDefInput) (*model.ListDef, error) {
 	name, err := normListName(in.Name)
 	if err != nil {
 		return nil, err
 	}
-	l, err := s.resolveListLink(in.URL, actor.OpenID)
+	l, err := s.resolveListLinkLocked(in.URL)
 	if err != nil {
 		return nil, err
 	}
@@ -135,6 +154,7 @@ func (s *WorkbenchService) CreateList(actor Actor, in ListDefInput) (*model.List
 }
 
 // UpdateList 修改清单；URL 为空表示不改数据表。保存后立即触发一次同步。
+// 调用方须持有 actorMu（HTTP 请求中间件已按登录用户加锁并装载令牌），故这里用 resolveListLinkLocked。
 func (s *WorkbenchService) UpdateList(actor Actor, id string, in ListDefInput) (*model.ListDef, error) {
 	if s.store.GetListDef(id) == nil {
 		return nil, ErrListNotFound
@@ -145,7 +165,7 @@ func (s *WorkbenchService) UpdateList(actor Actor, id string, in ListDefInput) (
 	}
 	var link *feishu.BitableLink
 	if strings.TrimSpace(in.URL) != "" {
-		l, err := s.resolveListLink(in.URL, actor.OpenID)
+		l, err := s.resolveListLinkLocked(in.URL)
 		if err != nil {
 			return nil, err
 		}
