@@ -1,6 +1,7 @@
 package service
 
 import (
+	"io"
 	"crypto/sha256"
 	"encoding/hex"
 	"errors"
@@ -260,4 +261,63 @@ func pruneMediaCache(dir string, maxBytes int64, maxAge time.Duration, now time.
 		}
 	}
 	return removed, nil
+}
+
+// GetExternalMediaResource 下载并缓存任意飞书 Drive/Bitable 附件媒体文件
+func (s *WorkbenchService) GetExternalMediaResource(rawURL string) (*MessageResource, error) {
+	sum := sha256.Sum256([]byte(rawURL))
+	cacheKey := hex.EncodeToString(sum[:])
+	cacheFile := filepath.Join(s.cfg.Server.DataDir, "media", "ext_" + cacheKey)
+
+	// 1. 优先读本地磁盘缓存
+	if data, err := os.ReadFile(cacheFile); err == nil && len(data) > 0 {
+		return &MessageResource{
+			Data:        data,
+			ContentType: resourceContentType(feishu.ResTypeImage, data),
+			Cached:      true,
+		}, nil
+	}
+
+	// 2. 飞书 OpenAPI 下载，带当前租户/用户 Token
+	token, err := s.client.GetEffectiveToken()
+	if err != nil {
+		return nil, fmt.Errorf("获取飞书访问令牌失败: %w", err)
+	}
+
+	req, err := http.NewRequest("GET", rawURL, nil)
+	if err != nil {
+		return nil, err
+	}
+	req.Header.Set("Authorization", "Bearer "+token)
+
+	client := &http.Client{Timeout: 30 * time.Second}
+	resp, err := client.Do(req)
+	if err != nil {
+		return nil, fmt.Errorf("请求飞书媒体链接失败: %w", err)
+	}
+	defer resp.Body.Close()
+
+	if resp.StatusCode != http.StatusOK {
+		return nil, fmt.Errorf("飞书媒体返回状态码: %d", resp.StatusCode)
+	}
+
+	data, err := io.ReadAll(io.LimitReader(resp.Body, 30<<20)) // 30MB
+	if err != nil {
+		return nil, fmt.Errorf("读取媒体数据失败: %w", err)
+	}
+
+	ct := resp.Header.Get("Content-Type")
+	if ct == "" || strings.HasPrefix(ct, "text/plain") {
+		ct = resourceContentType(feishu.ResTypeImage, data)
+	}
+
+	// 异步落盘缓存
+	_ = os.MkdirAll(filepath.Dir(cacheFile), 0755)
+	_ = os.WriteFile(cacheFile, data, 0644)
+
+	return &MessageResource{
+		Data:        data,
+		ContentType: ct,
+		Cached:      false,
+	}, nil
 }

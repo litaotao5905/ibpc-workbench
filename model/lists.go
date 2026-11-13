@@ -12,6 +12,7 @@ type ListDef struct {
 	TableID       string    `json:"table_id"`
 	ViewID        string    `json:"view_id,omitempty"`
 	TitleField    string    `json:"title_field,omitempty"` // 发起会话时作为标题的字段；空=第一个文本字段
+	PromptTemplate string   `json:"prompt_template,omitempty"` // 首次发起会话指令模板，支持 {字段名} 变量
 	Editable      bool      `json:"editable"`              // 允许编辑（本期只存配置，页面仍只读）
 	AllowDispatch bool      `json:"allow_dispatch"`        // 行上显示「发起会话」
 	SourceURL     string    `json:"source_url,omitempty"`  // 管理员粘贴的原始链接

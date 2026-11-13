@@ -23,12 +23,13 @@ const listSyncTimeout = 3 * time.Minute
 
 // ListDefInput 新增 / 修改清单的请求体。Editable / AllowDispatch 为 nil 时取默认（新增）或保持不变（修改）。
 type ListDefInput struct {
-	Name          string `json:"name"`
-	Icon          string `json:"icon"`
-	URL           string `json:"url"`
-	TitleField    string `json:"title_field"`
-	Editable      *bool  `json:"editable"`
-	AllowDispatch *bool  `json:"allow_dispatch"`
+	Name           string `json:"name"`
+	Icon           string `json:"icon"`
+	URL            string `json:"url"`
+	TitleField     string `json:"title_field"`
+	PromptTemplate string `json:"prompt_template"`
+	Editable       *bool  `json:"editable"`
+	AllowDispatch  *bool  `json:"allow_dispatch"`
 }
 
 // listSyncState 清单同步单飞状态
@@ -138,7 +139,8 @@ func (s *WorkbenchService) CreateList(actor Actor, in ListDefInput) (*model.List
 	}
 	d := model.ListDef{
 		Name: name, Icon: strings.TrimSpace(in.Icon), AppToken: l.AppToken, TableID: l.TableID, ViewID: l.ViewID,
-		TitleField: strings.TrimSpace(in.TitleField), AllowDispatch: true, SourceURL: strings.TrimSpace(in.URL),
+		TitleField: strings.TrimSpace(in.TitleField), PromptTemplate: strings.TrimSpace(in.PromptTemplate),
+		AllowDispatch: true, SourceURL: strings.TrimSpace(in.URL),
 	}
 	if in.Editable != nil {
 		d.Editable = *in.Editable
@@ -176,6 +178,7 @@ func (s *WorkbenchService) UpdateList(actor Actor, id string, in ListDefInput) (
 		d.Name = name
 		d.Icon = strings.TrimSpace(in.Icon)
 		d.TitleField = strings.TrimSpace(in.TitleField)
+		d.PromptTemplate = strings.TrimSpace(in.PromptTemplate)
 		if in.Editable != nil {
 			d.Editable = *in.Editable
 		}

@@ -719,6 +719,15 @@
                 <div class="form-group"><label>名称</label><input type="text" id="glFName" maxlength="20" placeholder="菜单显示名称（≤20 字）" /></div>
                 <div class="form-group"><label>多维表格链接 <span class="label-sub" id="glFUrlHint"></span></label><input type="text" id="glFUrl" placeholder="https://xxx.feishu.cn/base/…?table=tbl…&view=vew…" /></div>
                 <div class="form-group"><label>标题字段 <span class="label-sub">发起会话时作为标题；空=第一个文本字段</span></label><select id="glFTitle" class="form-select"></select></div>
+                <div class="form-group">
+                  <label>首次发起会话提示内容模板 <span class="label-sub">留空使用系统默认摘要；点击下方标签插入变量</span></label>
+                  <div id="glFPromptVars" class="gl-prompt-vars"></div>
+                  <textarea id="glFPrompt" rows="4" placeholder="例：【需求变更 - {编号}】
+模块：{页面/菜单}
+说明：{改前→改后}
+
+请评估对代码的影响："></textarea>
+                </div>
                 <label class="gl-check"><input type="checkbox" id="glFEditable" /> 允许编辑 <span class="label-sub">（本期仅保存配置，页面仍只读）</span></label>
                 <label class="gl-check"><input type="checkbox" id="glFDispatch" checked /> 允许发起会话</label>
                 <div class="gl-form-actions">

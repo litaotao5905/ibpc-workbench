@@ -2184,17 +2184,51 @@ body.img-viewer-open { overflow: hidden; }
    auto 布局让内容决定实际宽度，超宽单元格省略号，整表超过容器时横向滚动（外层 .table-scroll-wrapper 已 overflow:auto） */
 .gl-table { table-layout: auto; width: max-content; min-width: 100%; }
 .gl-table .gl-cell { white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
-.gl-table th.th-action, .gl-table td.th-action { text-align: right; white-space: nowrap; }
-.gl-table .th-sel, .gl-table .td-sel { padding: 0 !important; text-align: center; }
+.gl-table th.th-action, .gl-table td.th-action {
+  width: 1%;
+  white-space: nowrap;
+  text-align: right;
+  padding-left: 16px;
+  padding-right: 16px;
+}
+.gl-table .th-sel, .gl-table .td-sel {
+  width: 40px;
+  min-width: 40px;
+  max-width: 40px;
+  padding: 0 !important;
+  text-align: center;
+}
 .gl-table .th-sel input, .gl-table .td-sel input { margin: 0; vertical-align: middle; cursor: pointer; }
-/* 操作列固定在最右侧：横向滚动时始终可见 */
+
+/* 左侧固定列：复选框在最左侧(left: 0)，序号紧贴复选框(left: 40px，无复选框时 left: 0) */
+.gl-table th.th-sel, .gl-table td.td-sel {
+  position: sticky;
+  left: 0;
+  z-index: 2;
+  background: var(--surface, #fff);
+}
+.gl-table th.th-sel { background: var(--bg-subtle, #f7f8fa); z-index: 4; }
+
+.gl-table th.gl-seq, .gl-table td.gl-seq {
+  position: sticky;
+  left: 40px;
+  z-index: 2;
+  background: var(--surface, #fff);
+  box-shadow: 4px 0 8px -4px rgba(16, 24, 40, .08);
+}
+.gl-table th.gl-seq { background: var(--bg-subtle, #f7f8fa); z-index: 4; }
+.gl-table.no-dispatch th.gl-seq, .gl-table.no-dispatch td.gl-seq {
+  left: 0;
+}
+
+/* 操作列固定在最右侧：横向滚动时始终可见，背景跟随行色或默认白色 */
 .gl-table th.th-action, .gl-table td.th-action {
   position: sticky;
   right: 0;
   background: var(--surface, #fff);
   box-shadow: -8px 0 10px -8px rgba(16, 24, 40, .12);
 }
-.gl-table th.th-action { background: var(--bg-subtle, #f7f8fa); z-index: 3; }
+.gl-table th.th-action { background: var(--bg-subtle, #f7f8fa); z-index: 4; }
 .gl-table td.th-action { z-index: 2; }
 .gl-table td.th-action .btn + .btn { margin-left: 6px; }
 
@@ -2343,3 +2377,46 @@ img.cell-thumb:hover { transform: scale(1.06); box-shadow: 0 4px 12px rgba(16, 2
 }
 .img-viewer-close:hover { background: rgba(255, 255, 255, .3); }
 body.img-viewer-open { overflow: hidden; }
+
+/* 已有关联会话按钮样式 */
+.gl-btn-conv {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  color: var(--primary, #2563eb);
+  border-color: #bfdbfe;
+  background: #eff6ff;
+}
+.gl-btn-conv:hover {
+  background: #dbeafe;
+  border-color: var(--primary, #2563eb);
+}
+.gl-btn-conv svg {
+  width: 14px;
+  height: 14px;
+}
+
+/* 提示词变量胶囊 */
+.gl-prompt-vars {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 6px;
+  margin: 6px 0 8px;
+}
+.btn-var-pill {
+  display: inline-flex;
+  align-items: center;
+  padding: 2px 8px;
+  font-size: 12px;
+  background: var(--bg-subtle, #f3f4f6);
+  color: var(--text-2, #4b5563);
+  border: 1px solid var(--border, #e5e7eb);
+  border-radius: 12px;
+  cursor: pointer;
+  transition: all .15s ease;
+}
+.btn-var-pill:hover {
+  background: #eff6ff;
+  color: var(--primary, #2563eb);
+  border-color: #bfdbfe;
+}

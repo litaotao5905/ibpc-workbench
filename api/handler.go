@@ -170,6 +170,7 @@ func (h *Handler) RegisterRoutes(mux *http.ServeMux) {
 		{"/api/conversations/", h.handleConversations, false},
 
 		// 可配置清单（定义：登录用户可读、管理员可改；数据读本地缓存；手工同步异步触发）
+		{"/api/media-proxy", h.handleMediaProxy, false},
 		{"/api/lists", h.handleLists, false},
 		{"/api/lists/", h.handleListByID, false},
 		{"/api/lists-reorder", h.handleListsReorder, false},

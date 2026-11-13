@@ -2490,7 +2490,9 @@ function imagesOf(v) {
     const name = String(it.name || '');
     const isImg = IMG_EXTS.test(name) || String(it.type || '').toLowerCase() === 'image';
     const url = String(it.url || it.tmp_url || '');
-    return isImg && /^https?:\/\//i.test(url) ? { name, url } : null;
+        if (!isImg || !/^https?:\/\//i.test(url)) return null;
+    const proxied = /^https?:\/\/open\.feishu\.cn\//i.test(url) ? ('/api/media-proxy?url=' + encodeURIComponent(url)) : url;
+    return { name, url: proxied, raw_url: url };
   }).filter(Boolean);
 }
 
@@ -6645,6 +6647,8 @@ function glRender() {
   const convMap = glConvMap(gl.id);
   gl.visibleIds = rows.map(({ r }) => r.record_id);
   const allOn = dispatch && gl.visibleIds.length > 0 && gl.visibleIds.every(id => gl.sel.has(id));
+  const glTableEl = document.getElementById('glTable');
+  if (glTableEl) glTableEl.classList.toggle('no-dispatch', !dispatch);
   head.innerHTML = `<tr>${dispatch ? `<th class="th-sel"><input type="checkbox" id="glSelAll" title="全选当前筛选结果"${allOn ? ' checked' : ''}></th>` : ''}<th class="gl-seq">#</th>${fields.map(f => {
     const on = sort && sort.name === f.name;
     const arrow = on ? (sort.dir === 'asc' ? ' ▲' : ' ▼') : '';
@@ -6659,7 +6663,7 @@ function glRender() {
   body.innerHTML = rows.map(({ r }, n) => `<tr data-rec="${escapeHTML(r.record_id)}">${dispatch ? `<td class="td-sel"><input type="checkbox" data-gl-sel="${escapeHTML(r.record_id)}"${gl.sel.has(r.record_id) ? ' checked' : ''}></td>` : ''}<td class="gl-seq">${page.start + n + 1}</td>${fields.map(f => {
     const cell = glCellHTML(r, f);
     return `<td class="${cell.cls}"${cell.tip} style="${glFieldColStyle(f)}">${cell.html}</td>`;
-  }).join('')}<td class="th-action">${(convMap.get(r.record_id) || []).length ? `<span class="gl-conv-badge" data-gl-convs="${escapeHTML(r.record_id)}" title="关联会话，点击查看">${ICONS.chat}${convMap.get(r.record_id).length}</span>` : ''}${def?.editable ? `<button type="button" class="btn btn-secondary btn-sm" data-gl-edit="${escapeHTML(r.record_id)}">编辑</button>` : ''}${dispatch ? `<button type="button" class="btn btn-secondary btn-sm" data-gl-dispatch="${escapeHTML(r.record_id)}">发起会话</button>` : ''}</td></tr>`).join('');
+  }).join('')}<td class="th-action">${def?.editable ? `<button type="button" class="btn btn-secondary btn-sm" data-gl-edit="${escapeHTML(r.record_id)}">编辑</button>` : ''}${dispatch ? ((convMap.get(r.record_id) || []).length ? `<button type="button" class="btn btn-secondary btn-sm gl-btn-conv" data-gl-convs="${escapeHTML(r.record_id)}" title="已关联 ${(convMap.get(r.record_id) || []).length} 个协同会话，点击查看/进入">${ICONS.chat}<span>会话 (${(convMap.get(r.record_id) || []).length})</span></button>` : `<button type="button" class="btn btn-secondary btn-sm" data-gl-dispatch="${escapeHTML(r.record_id)}">发起会话</button>`) : ''}</td></tr>`).join('');
 }
 
 function glRenderColPick() {
@@ -6834,9 +6838,16 @@ function glDispatchSelected() {
   if (gl.sel.size === 0) { showToast('请先选择会话', 'info'); return; }
   const tf = glTitleField(def, gl.data.fields || []);
   const items = (gl.data.records || []).filter(r => gl.sel.has(r.record_id))
-    .map(r => ({ list_id: def.id, record_id: r.record_id, title: (tf && r.fields?.[tf]) || def.name }));
+    .map(r => {
+      const title = (tf && r.fields?.[tf]) || def.name;
+      const prompt = renderPromptFromTemplate(def.prompt_template, r, gl.data.fields || [], def.name);
+      return { list_id: def.id, record_id: r.record_id, title, prompt };
+    });
   if (items.length === 1) { glDispatch(items[0].record_id); return; }
-  if (items.length) openDispatchModal({ items });
+  if (items.length) {
+    const combinedPrompt = `【${def.name} - 批量发起（${items.length}项）】\n\n` + items.map((it, idx) => `--- [条目 ${idx + 1}] ${it.title} ---\n${it.prompt}`).join('\n\n');
+    openDispatchModal({ items, prompt: combinedPrompt });
+  }
 }
 
 function glShowConvPop(anchor, recordId) {
@@ -6862,15 +6873,30 @@ function glShowConvPop(anchor, recordId) {
   }), 0);
 }
 
+function renderPromptFromTemplate(tpl, rec, fields, defName) {
+  if (!tpl) {
+    const lines = (fields || []).map(f => rec.fields?.[f.name] ? `${f.name}: ${rec.fields[f.name]}` : '').filter(Boolean).slice(0, 12);
+    return `【${defName}】\n${lines.join('\n')}\n\n请协助处理上述事项：\n`;
+  }
+  let res = tpl.replace(/\{_清单名称\}/g, defName || '')
+               .replace(/\{_当前用户\}/g, state.user?.name || '');
+  (fields || []).forEach(f => {
+    const val = rec.fields?.[f.name] ?? '';
+    const re = new RegExp('\\{' + f.name.replace(/[-\/\\^$*+?.()|[\]{}]/g, '\\$&') + '\\}', 'g');
+    res = res.replace(re, val);
+  });
+  return res;
+}
+
 function glDispatch(recordId) {
   const def = glDef(gl.id);
   const rec = (gl.data?.records || []).find(r => r.record_id === recordId);
   if (!def || !rec) return;
   const tf = glTitleField(def, gl.data.fields || []);
   const title = (tf && rec.fields?.[tf]) || def.name;
-  const lines = (gl.data.fields || []).map(f => rec.fields?.[f.name] ? `${f.name}: ${rec.fields[f.name]}` : '').filter(Boolean).slice(0, 12);
+  const prompt = renderPromptFromTemplate(def.prompt_template, rec, gl.data.fields || [], def.name);
   openDispatchModal({
-    items: [{ list_id: def.id, record_id: rec.record_id, title, prompt: `【${def.name}】\n${lines.join('\n')}\n\n请协助处理上述事项：\n` }],
+    items: [{ list_id: def.id, record_id: rec.record_id, title, prompt }],
   });
 }
 
@@ -6933,6 +6959,18 @@ function bindGenericLists() {
 
   // 菜单管理
   document.getElementById('glAdminAdd')?.addEventListener('click', () => glOpenForm(null));
+  document.getElementById('glFPromptVars')?.addEventListener('click', (e) => {
+    const btn = e.target.closest('[data-var]');
+    if (!btn) return;
+    const v = '{' + btn.dataset.var + '}';
+    const ta = document.getElementById('glFPrompt');
+    if (!ta) return;
+    const start = ta.selectionStart || 0;
+    const end = ta.selectionEnd || 0;
+    ta.value = ta.value.substring(0, start) + v + ta.value.substring(end);
+    ta.focus();
+    ta.setSelectionRange(start + v.length, start + v.length);
+  });
   document.getElementById('glFCancel')?.addEventListener('click', () => { document.getElementById('glAdminForm').hidden = true; });
   document.getElementById('glAdminForm')?.addEventListener('submit', (e) => { e.preventDefault(); glSaveForm(); });
   document.getElementById('glAdminTable')?.addEventListener('click', glAdminAction);
@@ -7057,6 +7095,14 @@ async function glOpenForm(id) {
   if (cur && !names.includes(cur)) names.unshift(cur);
   sel.innerHTML = `<option value="">（默认：第一个文本字段）</option>` + names.map(n => `<option value="${escapeHTML(n)}"${n === cur ? ' selected' : ''}>${escapeHTML(n)}</option>`).join('');
   sel.title = names.length ? '' : '同步成功后可选择字段';
+  const promptInput = document.getElementById('glFPrompt');
+  if (promptInput) promptInput.value = def?.prompt_template || '';
+  const varsBox = document.getElementById('glFPromptVars');
+  if (varsBox) {
+    varsBox.innerHTML = names.length
+      ? names.map(n => `<button type="button" class="btn-var-pill" data-var="${escapeHTML(n)}" title="插入变量 {${escapeHTML(n)}}">+{${escapeHTML(n)}}</button>`).join('')
+      : '<span class="label-sub">同步后自动解析字段变量</span>';
+  }
   form.hidden = false;
   document.getElementById('glFName').focus();
 }
@@ -7067,6 +7113,7 @@ async function glSaveForm() {
     name: document.getElementById('glFName').value.trim(),
     url: document.getElementById('glFUrl').value.trim(),
     title_field: document.getElementById('glFTitle').value,
+    prompt_template: document.getElementById('glFPrompt') ? document.getElementById('glFPrompt').value.trim() : '',
     editable: document.getElementById('glFEditable').checked,
     allow_dispatch: document.getElementById('glFDispatch').checked,
   };
