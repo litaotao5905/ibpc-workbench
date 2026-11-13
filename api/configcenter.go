@@ -940,6 +940,7 @@ func (h *Handler) ccSystemPrompt(user *model.WorkbenchUser, projectID string, ca
 	b.WriteString("4. 标记为「只能在页面操作」的项（如飞书个人授权、上传 Skill）告诉用户去对应页面完成。\n")
 	b.WriteString("5. 用户问「还有什么没配置/能配置什么」时，按目录状态回答，未配置与需处理的排在前面。\n")
 	b.WriteString("6. 不确定用户意图或缺少必要信息（如多维表格链接）时先问清楚，不要猜。\n")
+	b.WriteString("7. 历史回复末尾的「[提议状态]」由系统附加，表示用户在卡片上的处理结果（已生效 / 已取消 / 待用户确认），以它为准，不要重复提议已生效的修改。\n")
 	fmt.Fprintf(&b, "\n当前用户：%s（系统角色 %s）；当前项目 ID：%s。\n", or(user.Name, user.OpenID), user.Role, or(projectID, "default"))
 	b.WriteString("当前用户可见的配置项：\n")
 	for _, c := range catalog {

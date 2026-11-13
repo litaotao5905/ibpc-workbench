@@ -8703,7 +8703,11 @@ async function ccSend(text) {
   CC.msgs.push({ role: 'user', content: text });
   CC.busy = true;
   ccRenderMsgs();
-  const history = CC.msgs.filter(m => (m.role === 'user' || m.role === 'assistant') && m.content).slice(-20).map(m => ({ role: m.role, content: m.content }));
+  // 卡片的确认 / 取消结果只在页面上发生，把状态附在对应回复后面，模型下一轮才知道哪些提议已生效
+  const history = CC.msgs.filter(m => (m.role === 'user' || m.role === 'assistant') && (m.content || (m.proposals || []).length)).slice(-20).map(m => {
+    const notes = (m.proposals || []).map(p => `${CC_ACTION_TEXT[p.action] || p.action}「${p.item_name}」：${p._done || '待用户确认'}`);
+    return { role: m.role, content: (m.content || '') + (notes.length ? `\n\n[提议状态] ${notes.join('；')}` : '') };
+  });
   try {
     const { json } = await apiFetch('/api/config-center/chat', { method: 'POST', timeout: 200000, body: JSON.stringify({ messages: history, project_id: ccProjectId() }) });
     if (json.code !== 0) {
