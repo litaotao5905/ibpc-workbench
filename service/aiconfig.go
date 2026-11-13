@@ -25,8 +25,36 @@ const (
 
 // ChatMessage OpenAI 兼容的对话消息
 type ChatMessage struct {
-	Role    string `json:"role"`
-	Content string `json:"content"`
+	Role    string            `json:"role"`
+	Content string            `json:"content"`
+	Parts   []chatContentPart `json:"-"`
+}
+
+type chatContentPart struct {
+	Type     string         `json:"type"`
+	Text     string         `json:"text,omitempty"`
+	ImageURL *chatImageURL  `json:"image_url,omitempty"`
+	File     *chatInputFile `json:"file,omitempty"`
+}
+
+type chatImageURL struct {
+	URL string `json:"url"`
+}
+
+type chatInputFile struct {
+	Filename string `json:"filename"`
+	FileData string `json:"file_data"`
+}
+
+func (m ChatMessage) MarshalJSON() ([]byte, error) {
+	var content any = m.Content
+	if len(m.Parts) > 0 {
+		content = m.Parts
+	}
+	return json.Marshal(struct {
+		Role    string `json:"role"`
+		Content any    `json:"content"`
+	}{m.Role, content})
 }
 
 // AIChatOptions 单次调用参数（零值=沿用配置）
@@ -94,7 +122,7 @@ func aiTimeout(c *model.AIConfig) int {
 
 // GetAIConfigView 返回脱敏后的配置
 func (s *WorkbenchService) GetAIConfigView() AIConfigView {
-	c := s.store.GetAIConfig()
+	c := s.accountStore.GetAIConfig()
 	v := AIConfigView{Temperature: aiTemp(c), TimeoutSeconds: aiTimeout(c)}
 	if c != nil {
 		v.BaseURL, v.Model, v.UpdatedAt, v.UpdatedBy = c.BaseURL, c.Model, c.UpdatedAt, c.UpdatedBy
@@ -118,7 +146,7 @@ func normalizeBaseURL(raw string) (string, error) {
 // mergeAIInput 把入参合并到已存配置上（不落盘）
 func (s *WorkbenchService) mergeAIInput(in AIConfigInput) (model.AIConfig, error) {
 	var c model.AIConfig
-	if cur := s.store.GetAIConfig(); cur != nil {
+	if cur := s.accountStore.GetAIConfig(); cur != nil {
 		c = *cur
 	}
 	base, err := normalizeBaseURL(in.BaseURL)
@@ -160,7 +188,7 @@ func (s *WorkbenchService) SaveAIConfig(actor Actor, in AIConfigInput) (AIConfig
 	if c.UpdatedBy == "" {
 		c.UpdatedBy = actor.OpenID
 	}
-	if _, err := s.store.SaveAIConfig(c); err != nil {
+	if _, err := s.accountStore.SaveAIConfig(c); err != nil {
 		return AIConfigView{}, err
 	}
 	return s.GetAIConfigView(), nil
@@ -207,7 +235,7 @@ func chatEndpoint(base string) string {
 func (s *WorkbenchService) aiChat(ctx context.Context, messages []ChatMessage, opts AIChatOptions) (string, int, error) {
 	cfg := opts.Config
 	if cfg == nil {
-		cfg = s.store.GetAIConfig()
+		cfg = s.accountStore.GetAIConfig()
 	}
 	if cfg == nil || cfg.BaseURL == "" || cfg.APIKey == "" || cfg.Model == "" {
 		return "", 0, ErrAINotConfigured
@@ -222,7 +250,10 @@ func (s *WorkbenchService) aiChat(ctx context.Context, messages []ChatMessage, o
 	if opts.MaxTokens > 0 {
 		body["max_tokens"] = opts.MaxTokens
 	}
-	buf, _ := json.Marshal(body)
+	buf, err := json.Marshal(body)
+	if err != nil {
+		return "", 0, err
+	}
 	ctx, cancel := context.WithTimeout(ctx, time.Duration(aiTimeout(cfg))*time.Second)
 	defer cancel()
 	req, err := http.NewRequestWithContext(ctx, http.MethodPost, chatEndpoint(cfg.BaseURL), bytes.NewReader(buf))

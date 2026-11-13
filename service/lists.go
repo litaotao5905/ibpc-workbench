@@ -23,12 +23,14 @@ const listSyncTimeout = 3 * time.Minute
 
 // ListDefInput 新增 / 修改清单的请求体。Editable / AllowDispatch 为 nil 时取默认（新增）或保持不变（修改）。
 type ListDefInput struct {
-	Name          string `json:"name"`
-	Icon          string `json:"icon"`
-	URL           string `json:"url"`
-	TitleField    string `json:"title_field"`
-	Editable      *bool  `json:"editable"`
-	AllowDispatch *bool  `json:"allow_dispatch"`
+	Name           string  `json:"name"`
+	Icon           string  `json:"icon"`
+	URL            string  `json:"url"`
+	SummaryField   *string `json:"summary_field"`
+	TitleField     string  `json:"title_field"`
+	PromptTemplate string  `json:"prompt_template"`
+	Editable       *bool   `json:"editable"`
+	AllowDispatch  *bool   `json:"allow_dispatch"`
 }
 
 // listSyncState 清单同步单飞状态
@@ -51,10 +53,51 @@ func (s *WorkbenchService) ListDefs() []*model.ListDef { return s.store.ListList
 // GetListDef 单个清单定义
 func (s *WorkbenchService) GetListDef(id string) *model.ListDef { return s.store.GetListDef(id) }
 
+func (s *WorkbenchService) ensureDevelopmentList() error {
+	snap := s.cfg.Snapshot()
+	def := model.ListDef{Kind: model.ListKindDevelopment, Name: "开发清单", AppToken: snap.Bitable.AppToken,
+		TableID: snap.Bitable.TableID, ViewID: snap.Bitable.ViewID, TitleField: snap.Bitable.FieldMapping.Title,
+		Order: 1, Editable: true, AllowDispatch: true}
+	if prior := s.store.GetListDef(model.DevListID); prior != nil {
+		if prior.AppToken == def.AppToken && prior.TableID == def.TableID && prior.ViewID == def.ViewID && prior.TitleField == def.TitleField {
+			return nil
+		}
+		_, err := s.store.UpdateListDef(prior.ID, func(item *model.ListDef) {
+			item.AppToken, item.TableID, item.ViewID, item.TitleField = def.AppToken, def.TableID, def.ViewID, def.TitleField
+		})
+		return err
+	}
+	_, err := s.store.CreateListDef(def)
+	return err
+}
+
 // ListData 清单本地缓存（立即返回，不访问飞书），syncing=当前是否在同步
 func (s *WorkbenchService) ListData(id string) (*model.ListCache, bool, error) {
-	if s.store.GetListDef(id) == nil {
+	def := s.store.GetListDef(id)
+	if def == nil {
 		return nil, false, ErrListNotFound
+	}
+	if def.Kind == model.ListKindDevelopment {
+		fields := make([]model.ListField, 0)
+		types := make(map[string]int)
+		for _, field := range s.GetBitableFields() {
+			types[field.FieldName] = field.Type
+			fields = append(fields, model.ListField{Name: field.FieldName, Type: field.Type, UIType: field.UIType, Primary: field.IsPrimary,
+				Options: field.Options, ReadOnly: !ListFieldEditable(model.ListField{Type: field.Type, UIType: field.UIType})})
+		}
+		tasks := s.store.GetAllTasks()
+		records := make([]model.ListRecord, 0, len(tasks))
+		for _, task := range tasks {
+			if task.BitableRecordID == "" {
+				continue
+			}
+			rec := model.ListRecord{RecordID: task.BitableRecordID, Fields: make(map[string]string)}
+			for name, value := range task.Fields {
+				rec.Fields[name] = feishu.FormatCellValue(value, types[name])
+			}
+			records = append(records, rec)
+		}
+		return &model.ListCache{Fields: fields, Records: records}, s.bitableSyncInFlight(), nil
 	}
 	st := s.listState()
 	st.mu.Lock()
@@ -138,7 +181,23 @@ func (s *WorkbenchService) CreateList(actor Actor, in ListDefInput) (*model.List
 	}
 	d := model.ListDef{
 		Name: name, Icon: strings.TrimSpace(in.Icon), AppToken: l.AppToken, TableID: l.TableID, ViewID: l.ViewID,
-		TitleField: strings.TrimSpace(in.TitleField), AllowDispatch: true, SourceURL: strings.TrimSpace(in.URL),
+		TitleField: strings.TrimSpace(in.TitleField), PromptTemplate: strings.TrimSpace(in.PromptTemplate),
+		AllowDispatch: true, SourceURL: strings.TrimSpace(in.URL),
+	}
+	if in.SummaryField != nil {
+		d.SummaryField = strings.TrimSpace(*in.SummaryField)
+		if d.SummaryField != "" {
+			if s.cfg.Snapshot().Server.Mock {
+				return nil, fmt.Errorf("离线模拟模式无法验证回写字段")
+			}
+			fields, err := s.bitableService.FetchGenericFields(l.AppToken, l.TableID)
+			if err != nil {
+				return nil, err
+			}
+			if !hasSummaryField(fields, d.SummaryField) {
+				return nil, fmt.Errorf("请选择数据表中的可写文本字段")
+			}
+		}
 	}
 	if in.Editable != nil {
 		d.Editable = *in.Editable
@@ -157,8 +216,12 @@ func (s *WorkbenchService) CreateList(actor Actor, in ListDefInput) (*model.List
 // UpdateList 修改清单；URL 为空表示不改数据表。保存后立即触发一次同步。
 // 调用方须持有 actorMu（HTTP 请求中间件已按登录用户加锁并装载令牌），故这里用 resolveListLinkLocked。
 func (s *WorkbenchService) UpdateList(actor Actor, id string, in ListDefInput) (*model.ListDef, error) {
-	if s.store.GetListDef(id) == nil {
+	current := s.store.GetListDef(id)
+	if current == nil {
 		return nil, ErrListNotFound
+	}
+	if current.Kind == model.ListKindDevelopment {
+		return nil, fmt.Errorf("开发数据源请在项目配置中维护")
 	}
 	name, err := normListName(in.Name)
 	if err != nil {
@@ -172,17 +235,37 @@ func (s *WorkbenchService) UpdateList(actor Actor, id string, in ListDefInput) (
 		}
 		link = &l
 	}
+	var summaryField *string
+	if in.SummaryField != nil {
+		name := strings.TrimSpace(*in.SummaryField)
+		if name != "" {
+			if link != nil && (link.AppToken != current.AppToken || link.TableID != current.TableID) {
+				return nil, fmt.Errorf("请先保存新数据表并完成同步，再选择会话总结回写字段")
+			}
+			if name != current.SummaryField && !hasSummaryField(s.store.GetListCache(id).Fields, name) {
+				return nil, fmt.Errorf("请选择数据表中的可写文本字段")
+			}
+		}
+		summaryField = &name
+	}
 	out, err := s.store.UpdateListDef(id, func(d *model.ListDef) {
 		d.Name = name
 		d.Icon = strings.TrimSpace(in.Icon)
 		d.TitleField = strings.TrimSpace(in.TitleField)
+		d.PromptTemplate = strings.TrimSpace(in.PromptTemplate)
 		if in.Editable != nil {
 			d.Editable = *in.Editable
 		}
 		if in.AllowDispatch != nil {
 			d.AllowDispatch = *in.AllowDispatch
 		}
+		if summaryField != nil {
+			d.SummaryField = *summaryField
+		}
 		if link != nil {
+			if d.AppToken != link.AppToken || d.TableID != link.TableID {
+				d.SummaryField = ""
+			}
 			d.AppToken, d.TableID, d.ViewID = link.AppToken, link.TableID, link.ViewID
 			d.SourceURL = strings.TrimSpace(in.URL)
 		}
@@ -196,6 +279,9 @@ func (s *WorkbenchService) UpdateList(actor Actor, id string, in ListDefInput) (
 
 // DeleteList 删除清单及其缓存
 func (s *WorkbenchService) DeleteList(id string) error {
+	if def := s.store.GetListDef(id); def != nil && def.Kind == model.ListKindDevelopment {
+		return fmt.Errorf("请在项目配置中维护开发数据源")
+	}
 	if err := s.store.DeleteListDef(id); err != nil {
 		return ErrListNotFound
 	}
@@ -259,7 +345,8 @@ func (s *WorkbenchService) syncListOnce(id, openID string) {
 	}
 	fetch := s.listFetchFn
 	if fetch == nil {
-		fetch = s.fetchListRemote
+		s.syncListRemote(*def, openID)
+		return
 	}
 	type result struct {
 		fields  []model.ListField
@@ -277,56 +364,56 @@ func (s *WorkbenchService) syncListOnce(id, openID string) {
 	case <-time.After(listSyncTimeout):
 		res.err = fmt.Errorf("同步超时（超过 %s）", listSyncTimeout)
 	}
+	s.saveListSync(*def, res.fields, res.records, res.err)
+}
+
+func (s *WorkbenchService) saveListSync(def model.ListDef, fields []model.ListField, records []model.ListRecord, err error) {
 	now := time.Now()
-	if res.err != nil {
-		log.Printf("⚠️ 清单「%s」同步失败: %v", def.Name, res.err)
-		_ = s.store.SaveListError(id, res.err.Error(), now)
+	if err != nil {
+		log.Printf("清单「%s」同步失败: %v", def.Name, err)
+		_ = s.store.SaveListError(def.ID, err.Error(), now)
 		return
 	}
-	if err := s.store.SaveListData(id, res.fields, res.records, now); err != nil {
-		log.Printf("⚠️ 清单「%s」保存失败: %v", def.Name, err)
+	if err := s.store.SaveListData(def.ID, fields, records, now); err != nil {
+		log.Printf("清单「%s」保存失败: %v", def.Name, err)
 	}
 }
 
-// listIdentity 选择拉取身份：发起人有个人授权用发起人，否则任一已授权用户；都没有返回空串（应用身份）
+// listIdentity uses the authorized requester for manual refresh and the system administrator for background refresh.
 func (s *WorkbenchService) listIdentity(openID string) string {
-	if openID != "" && s.store.GetUserAuthByOpenID(openID) != nil {
+	if openID != "" && s.accountStore.GetUserAuthByOpenID(openID) != nil {
 		return openID
 	}
-	for _, a := range s.store.ListUserAuths() {
-		if a != nil && a.OpenID != "" {
-			return a.OpenID
-		}
-	}
-	return ""
+	return model.SeedAdminOpenID
 }
 
-// fetchListRemote 真实拉取：mock / 未配置飞书应用时直接报错；无任何个人授权时用应用身份
-func (s *WorkbenchService) fetchListRemote(def model.ListDef, openID string) ([]model.ListField, []model.ListRecord, error) {
-	snap := s.cfg.Snapshot()
-	if snap.Server.Mock {
-		return nil, nil, fmt.Errorf("mock 模式下不连接飞书，无法同步清单")
+// syncListRemote keeps the cache write in the same actor lock as the fetch, so an older
+// snapshot cannot overwrite a record created or edited while synchronization finishes.
+func (s *WorkbenchService) syncListRemote(def model.ListDef, openID string) {
+	if s.cfg.Snapshot().Server.Mock {
+		s.saveListSync(def, nil, nil, fmt.Errorf("mock 模式下不连接飞书，无法同步清单"))
+		return
 	}
 	who := s.listIdentity(openID)
-	if who == "" && strings.TrimSpace(snap.Feishu.AppID) == "" {
-		return nil, nil, fmt.Errorf("没有可用的飞书身份：无人完成个人授权，且未配置飞书应用")
-	}
-	var fields []model.ListField
-	var records []model.ListRecord
-	var err error
 	s.WithActor(who, func() {
-		fields, records, err = s.bitableService.FetchGenericTable(def.AppToken, def.TableID, def.ViewID)
+		current := s.store.GetListDef(def.ID)
+		if current == nil {
+			return
+		}
+		fields, records, err := s.bitableService.FetchGenericTable(current.AppToken, current.TableID, current.ViewID)
+		s.saveListSync(*current, fields, records, err)
 	})
-	if err != nil && errors.Is(err, feishu.ErrUserAuthRequired) {
-		err = fmt.Errorf("没有可用的飞书身份: %w", err)
-	}
-	return fields, records, err
 }
 
 // SyncAllLists 逐个触发全部清单同步（每个清单独立 goroutine，同一清单不并发）
 func (s *WorkbenchService) SyncAllLists() {
+	if !s.cfg.Snapshot().Bitable.Enabled {
+		return
+	}
 	for _, d := range s.store.ListListDefs() {
-		s.TriggerListSync(d.ID, "")
+		if d.Kind != model.ListKindDevelopment {
+			s.TriggerListSync(d.ID, "")
+		}
 	}
 }
 
@@ -337,6 +424,18 @@ func (s *WorkbenchService) StartListSyncLoop(ctx context.Context) {
 		defer ticker.Stop()
 		for {
 			s.SyncAllLists()
+			for _, p := range s.ListProjects() {
+				if p.ID == "default" {
+					continue
+				}
+				ws, _, err := s.ProjectService(p.ID)
+				if err != nil {
+					log.Printf("加载项目 %s 失败：%v", p.ID, err)
+					continue
+				}
+				ws.triggerBitableRefresh()
+				ws.SyncAllLists()
+			}
 			select {
 			case <-ctx.Done():
 				return
@@ -374,6 +473,9 @@ type ListItem struct {
 func (s *WorkbenchService) AllListItems() []ListItem {
 	var out []ListItem
 	for _, def := range s.store.ListListDefs() {
+		if def.Kind == model.ListKindDevelopment {
+			continue
+		}
 		cache := s.store.GetListCache(def.ID)
 		if cache == nil {
 			continue
@@ -431,7 +533,7 @@ func listRecordTitle(def *model.ListDef, cache *model.ListCache, recordID string
 // MultiItemTitle 多条目会话默认标题：「<首条标题截断>等N项」，总长不超过 20 字
 func MultiItemTitle(first string, n int) string {
 	suffix := fmt.Sprintf("等%d项", n)
-	room := 20 - len([]rune(suffix))
+	room := 80 - len([]rune(suffix))
 	r := []rune(strings.TrimSpace(first))
 	if len(r) > room {
 		r = r[:room]
@@ -505,29 +607,12 @@ func (s *WorkbenchService) UpdateListRecord(defID, recordID string, values map[s
 	if idx < 0 {
 		return nil, fmt.Errorf("记录不存在: %s", recordID)
 	}
-	meta := make(map[string]model.ListField, len(cache.Fields))
-	for _, f := range cache.Fields {
-		meta[f.Name] = f
-	}
-	remote := make(map[string]interface{}, len(values))
-	local := make(map[string]string, len(values))
-	for name, raw := range values {
-		f, ok := meta[name]
-		if !ok {
-			return nil, fmt.Errorf("字段不存在: %s", name)
-		}
-		if !ListFieldEditable(f) {
-			return nil, fmt.Errorf("【%s】不支持在工作台里编辑", name)
-		}
-		lv, rv, err := convertCellValue(listFieldAsBitable(f), raw)
-		if err != nil {
-			return nil, err
-		}
-		remote[name] = rv
-		local[name] = listDisplayValue(lv)
+	remote, local, err := listRecordValues(cache.Fields, values, false)
+	if err != nil {
+		return nil, err
 	}
 	if len(remote) == 0 {
-		return nil, fmt.Errorf("没有要修改的字段")
+		return nil, fmt.Errorf("%w：请填写至少一个可编辑字段", ErrListRecordInput)
 	}
 	write := s.listWriteFn
 	if write == nil {
@@ -546,8 +631,7 @@ func (s *WorkbenchService) UpdateListRecord(defID, recordID string, values map[s
 	for k, v := range local {
 		rec.Fields[k] = v
 	}
-	cache.Records[idx] = rec
-	if err := s.store.SaveListData(defID, cache.Fields, cache.Records, cache.LastSyncedAt); err != nil {
+	if err := s.store.UpdateCachedListRecord(defID, recordID, local); err != nil {
 		log.Printf("⚠️ 清单「%s」编辑后保存本地缓存失败: %v", def.Name, err)
 	}
 	out := rec

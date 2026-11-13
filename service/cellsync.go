@@ -187,7 +187,7 @@ func (s *WorkbenchService) EditTaskCell(actor Actor, isAdmin bool, taskID, field
 	if err != nil {
 		return nil, err
 	}
-	if task.BitableRecordID == "" && !isOffline(&snap) {
+	if task.BitableRecordID == "" && !bitableOffline(&snap) {
 		return nil, fmt.Errorf("任务 %s 未关联多维表格记录，无法回写", task.Code)
 	}
 	fm := snap.Bitable.FieldMapping
@@ -269,7 +269,7 @@ func (s *WorkbenchService) runCellWrite(key string, gen int) {
 	offline := false
 	if s.cellWriteFn == nil {
 		snap := s.cfg.Snapshot()
-		offline = isOffline(&snap)
+		offline = bitableOffline(&snap)
 	}
 	if !offline {
 		for attempt := 0; ; attempt++ {
@@ -303,7 +303,11 @@ func (s *WorkbenchService) writeCell(recordID, field string, value interface{}) 
 	if s.cellWriteFn != nil {
 		return s.cellWriteFn(recordID, field, value)
 	}
-	return s.bitableService.UpdateRecordValue(recordID, field, value)
+	var err error
+	s.WithActor(model.SeedAdminOpenID, func() {
+		err = s.bitableService.UpdateRecordValue(recordID, field, value)
+	})
+	return err
 }
 
 // CellSyncStates 各开发项里单元格的回写状态（taskID → 列表）；只含在本次运行中改过的

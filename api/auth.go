@@ -66,7 +66,7 @@ func (h *Handler) loginRequired(w http.ResponseWriter) {
 
 func (h *Handler) requireAdmin(w http.ResponseWriter, r *http.Request) (*model.WorkbenchUser, bool) {
 	u := userFrom(r)
-	if u == nil || u.Role != model.RoleAdmin {
+	if !h.canManageProject(u) {
 		h.error(w, http.StatusForbidden, "需要管理员权限")
 		return nil, false
 	}
@@ -155,10 +155,11 @@ func (h *Handler) handleAuthOptions(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	snap := h.cfg.Snapshot()
+	w.Header().Set("Cache-Control", "no-store")
 	h.json(w, http.StatusOK, map[string]interface{}{
 		"code": 0,
 		"data": map[string]interface{}{
-			"mock":               snap.Server.Mock,
+			"mock":               snap.Server.Mock && isLoopbackRequest(r),
 			"oauth_redirect_uri": h.oauthRedirectURI(),
 			"login_url":          "/api/auth/login",
 			"app_id":             snap.Feishu.AppID,
@@ -190,7 +191,7 @@ func (h *Handler) handleAuthLogin(w http.ResponseWriter, r *http.Request) {
 		writeOAuthResultPage(w, http.StatusBadRequest, false, "无法登录", html.EscapeString(msg), "")
 		return
 	}
-	authURL := h.svc.GenerateOAuthURL(redirectURI, h.issueOAuthState(oauthPurposeLogin))
+	authURL := h.svc.GenerateOAuthURL(redirectURI, h.issueOAuthState(oauthStateRecord{purpose: oauthPurposeLogin}))
 	if wantsJSON(r) {
 		h.json(w, http.StatusOK, map[string]interface{}{
 			"code": 0,
@@ -204,9 +205,36 @@ func (h *Handler) handleAuthLogin(w http.ResponseWriter, r *http.Request) {
 	http.Redirect(w, r, authURL, http.StatusFound)
 }
 
+func isLoopbackRequest(r *http.Request) bool {
+	isLoopback := func(host string) bool {
+		ip := net.ParseIP(host)
+		return ip.Equal(net.IPv4(127, 0, 0, 1)) || ip.Equal(net.IPv6loopback)
+	}
+	peer, _, err := net.SplitHostPort(r.RemoteAddr)
+	if err != nil || !isLoopback(peer) {
+		return false
+	}
+	// Forwarded requests arriving through a local proxy must not inherit its loopback identity.
+	for _, name := range []string{"Forwarded", "X-Forwarded-For", "X-Real-IP", "CF-Connecting-IP", "True-Client-IP"} {
+		if len(r.Header.Values(name)) > 0 {
+			return false
+		}
+	}
+	host := r.Host
+	if name, _, err := net.SplitHostPort(host); err == nil {
+		host = name
+	}
+	host = strings.Trim(host, "[]")
+	return strings.EqualFold(host, "localhost") || isLoopback(host)
+}
+
 func (h *Handler) handleMockLogin(w http.ResponseWriter, r *http.Request) {
 	if r.Method != http.MethodPost {
 		h.error(w, http.StatusMethodNotAllowed, "Method not allowed")
+		return
+	}
+	if !isLoopbackRequest(r) {
+		h.error(w, http.StatusForbidden, "离线模拟登录仅限本机环回访问")
 		return
 	}
 	user, sess, err := h.svc.MockLogin()
@@ -268,18 +296,18 @@ func (h *Handler) finishOAuthCallback(w http.ResponseWriter, r *http.Request) {
 		writeOAuthResultPage(w, http.StatusBadRequest, false, "飞书授权失败", html.EscapeString(errDesc), "")
 		return
 	}
-	purpose, ok := h.consumeOAuthState(q.Get("state"))
+	state, ok := h.consumeOAuthState(q.Get("state"))
 	if !ok {
 		writeOAuthResultPage(w, http.StatusBadRequest, false, "授权请求已失效",
 			"state 校验未通过（可能已超时或服务已重启），请回到工作台重新发起授权。", "")
 		return
 	}
 	redirectURI := h.oauthRedirectURI()
-	switch purpose {
+	switch state.purpose {
 	case oauthPurposeLogin:
 		h.finishLoginCallback(w, r, code, redirectURI)
 	case oauthPurposeBind:
-		h.finishBindCallback(w, r, code, redirectURI)
+		h.finishBindCallback(w, r, code, redirectURI, state)
 	default:
 		writeOAuthResultPage(w, http.StatusBadRequest, false, "授权请求无效", "无法识别的授权用途。", "")
 	}
@@ -312,28 +340,18 @@ func (h *Handler) finishLoginCallback(w http.ResponseWriter, r *http.Request, co
 	_ = user
 }
 
-func (h *Handler) finishBindCallback(w http.ResponseWriter, r *http.Request, code, redirectURI string) {
+func (h *Handler) finishBindCallback(w http.ResponseWriter, r *http.Request, code, redirectURI string, state oauthStateRecord) {
 	user, ok := h.authenticate(r)
-	if !ok {
+	if !ok || user.OpenID != state.openID {
 		writeOAuthResultPage(w, http.StatusUnauthorized, false, "请先登录", "绑定个人身份前需要先登录工作台。", "")
 		return
 	}
-	var authName string
-	var bindErr error
-	h.svc.WithActor(user.OpenID, func() {
-		auth, err := h.svc.BindOAuthCode(user.OpenID, code, redirectURI)
-		if err != nil {
-			bindErr = err
-			return
-		}
-		if auth != nil {
-			authName = auth.Name
-		}
-	})
+	auth, bindErr := h.svc.BindOAuthCode(user.OpenID, code, redirectURI)
 	if bindErr != nil {
 		writeOAuthResultPage(w, http.StatusBadRequest, false, "绑定个人身份失败", html.EscapeString(truncateRunes(bindErr.Error(), maxErrorMsgRune)), "")
 		return
 	}
+	authName := auth.Name
 	if authName == "" {
 		authName = user.Name
 	}
@@ -341,7 +359,7 @@ func (h *Handler) finishBindCallback(w http.ResponseWriter, r *http.Request, cod
 		authName = "开发者"
 	}
 	writeOAuthResultPage(w, http.StatusOK, true, "授权成功",
-		fmt.Sprintf("已关联飞书用户 <b>%s</b>，正在返回工作台…", html.EscapeString(authName)), authName)
+		fmt.Sprintf("已关联飞书用户 <b>%s</b>，正在返回工作台…", html.EscapeString(authName)), authName, state.origin)
 }
 
 type memberWriteReq struct {
@@ -480,6 +498,8 @@ func memberWriteStatus(err error) int {
 func isPublicAsset(path string) bool {
 	switch path {
 	case "/login", "/login.html",
+		// The sandboxed Word frame cannot send the session cookie for its static scripts.
+		"/file-preview-word.js", "/vendor/jszip.min.js", "/vendor/docx-preview.min.js",
 		"/brand-yumchina.png",
 		"/favicon-yumchina.png",
 		"/apple-touch-icon.png",

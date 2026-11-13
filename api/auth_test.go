@@ -10,6 +10,7 @@ import (
 	"path/filepath"
 	"strings"
 	"testing"
+	"time"
 
 	"ibpc-workbench/config"
 	"ibpc-workbench/model"
@@ -86,6 +87,9 @@ func do(mux *http.ServeMux, method, target, body string, cookie *http.Cookie) *h
 		rdr = strings.NewReader(body)
 	}
 	req := httptest.NewRequest(method, target, rdr)
+	if target == "/api/auth/mock-login" {
+		req.RemoteAddr, req.Host = "127.0.0.1:12345", "localhost"
+	}
 	if method != http.MethodGet && method != http.MethodHead {
 		req.Header.Set("Content-Type", "application/json")
 	}
@@ -163,8 +167,8 @@ func TestOAuthLoginSessionAndRejectStranger(t *testing.T) {
 	if me.Code != http.StatusOK || !strings.Contains(me.Body.String(), model.SeedAdminOpenID) || !strings.Contains(me.Body.String(), `"role":"admin"`) {
 		t.Fatalf("当前用户不对: %d %s", me.Code, me.Body.String())
 	}
-	if auth := h.svc.GetUserAuth(); auth == nil || auth.OpenID != model.SeedAdminOpenID || auth.AccessToken == "" {
-		t.Fatalf("登录应同时保存该用户的个人令牌: %+v", auth)
+	if !h.svc.HasPersonalAuthorization(model.SeedAdminOpenID) {
+		t.Fatal("登录应同时保存该用户的个人令牌")
 	}
 
 	// 未开通的飞书账号不能登录，也不留令牌
@@ -184,7 +188,7 @@ func TestOAuthLoginSessionAndRejectStranger(t *testing.T) {
 	if cookieFrom(denied) != nil {
 		t.Fatal("拒绝登录不应下发会话")
 	}
-	if auth := h.svc.GetUserAuth(); auth != nil && auth.OpenID == "ou_ffffffffffffffffffffffffffffffff" {
+	if h.svc.HasPersonalAuthorization("ou_ffffffffffffffffffffffffffffffff") {
 		t.Fatal("未开通用户的令牌不应留下")
 	}
 }
@@ -330,5 +334,68 @@ func TestProtectStaticRedirectsGuests(t *testing.T) {
 	guard.ServeHTTP(w, req)
 	if w.Code != http.StatusOK || got != "/app.js" {
 		t.Fatalf("登录后应能取到前端资源 path=%s code=%d", got, w.Code)
+	}
+}
+
+func TestBindOAuthRequiresIssuedSessionAndOpenerOrigin(t *testing.T) {
+	h, mux, _, _ := newAuthStack(t, true)
+	admin := mockAdminCookie(t, mux)
+	member := memberCookie(t, h, testMemberOne, "member")
+	const origin = "http://127.0.0.1:8099"
+	authURLPath := "/api/feishu/oauth/url?origin="
+	if w := do(mux, http.MethodGet, authURLPath+url.QueryEscape("https://foreign.example"), "", admin); w.Code != http.StatusBadRequest {
+		t.Fatalf("foreign opener origin: %d %s", w.Code, w.Body.String())
+	}
+	issue := func() string {
+		t.Helper()
+		w := do(mux, http.MethodGet, authURLPath+url.QueryEscape(origin), "", admin)
+		raw, ok := getPath(t, w, "data", "url").(string)
+		if w.Code != http.StatusOK || !ok {
+			t.Fatalf("issue OAuth URL: %d %s", w.Code, w.Body.String())
+		}
+		u, err := url.Parse(raw)
+		if err != nil || u.Query().Get("state") == "" {
+			t.Fatalf("invalid OAuth URL: %v", err)
+		}
+		return "/api/feishu/oauth/callback?code=mock&state=" + url.QueryEscape(u.Query().Get("state"))
+	}
+	if w := do(mux, http.MethodGet, issue(), "", member); w.Code != http.StatusUnauthorized {
+		t.Fatalf("other member used issued state: %d %s", w.Code, w.Body.String())
+	}
+	callback := issue()
+	w := do(mux, http.MethodGet, callback, "", admin)
+	if w.Code != http.StatusOK || !strings.Contains(w.Body.String(), `}, "http://127.0.0.1:8099");`) {
+		t.Fatalf("callback should post only to the bound origin: %d %s", w.Code, w.Body.String())
+	}
+	if w := do(mux, http.MethodGet, callback, "", admin); w.Code != http.StatusBadRequest {
+		t.Fatalf("replayed state: %d %s", w.Code, w.Body.String())
+	}
+}
+
+func TestAuthStatusReportsExpiredGrantConsistently(t *testing.T) {
+	_, _, cfg, _ := newAuthStack(t, false)
+	store, err := storage.NewStore(cfg.Snapshot().Server.DataDir)
+	if err != nil {
+		t.Fatal(err)
+	}
+	now := time.Now()
+	err = store.SaveUserAuth(&model.FeishuUserAuth{
+		OpenID: testMemberOne, AuthType: "oauth", AccessToken: "fresh", RefreshToken: "refresh",
+		AuthorizedAt: now.Add(-365 * 24 * time.Hour), ExpiresAt: now.Add(time.Hour),
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	h := NewHandler(cfg, service.NewWorkbenchService(cfg, store))
+	mux := http.NewServeMux()
+	h.RegisterRoutes(mux)
+	cookie := memberCookie(t, h, testMemberOne, "member")
+	w := do(mux, http.MethodGet, "/api/feishu/auth/status", "", cookie)
+	if w.Code != http.StatusOK ||
+		getPath(t, w, "data", "is_authorized") != false ||
+		getPath(t, w, "data", "need_reauth") != true ||
+		getPath(t, w, "data", "auth_info", "need_reauth") != true ||
+		getPath(t, w, "data", "auth_info", "has_auth") != true {
+		t.Fatalf("inconsistent expired authorization: %d %s", w.Code, w.Body.String())
 	}
 }

@@ -111,7 +111,7 @@ type userInfoResp struct {
 
 // GenerateOAuthURL 生成引导用户授权的飞书网页授权登录 URL
 func (c *Client) GenerateOAuthURL(redirectURI, state string) string {
-	appID := c.cfg.Feishu.AppID
+	appID := c.cfg.Snapshot().Feishu.AppID
 	if state == "" {
 		state = fmt.Sprintf("st_%d", time.Now().Unix())
 	}
@@ -127,8 +127,9 @@ func (c *Client) GenerateOAuthURL(redirectURI, state string) string {
 
 // ExchangeOAuthCode 使用用户授权返回的 code 换取 user_access_token 并获取用户信息
 func (c *Client) ExchangeOAuthCode(code, redirectURI string) (*model.FeishuUserAuth, error) {
-	appID := c.cfg.Feishu.AppID
-	appSecret := c.cfg.Feishu.AppSecret
+	snapshot := c.cfg.Snapshot()
+	appID := snapshot.Feishu.AppID
+	appSecret := snapshot.Feishu.AppSecret
 	if appID == "" || appSecret == "" {
 		return nil, fmt.Errorf("未配置飞书 app_id 或 app_secret")
 	}
@@ -160,7 +161,7 @@ func (c *Client) ExchangeOAuthCode(code, redirectURI string) (*model.FeishuUserA
 		RefreshToken: tok.RefreshToken,
 		AuthType:     "oauth",
 		AuthorizedAt: now,
-		Name:         c.cfg.Bitable.CurrentUser,
+		Name:         snapshot.Bitable.CurrentUser,
 	}
 	if tok.RefreshToken != "" && tok.RefreshExpiresIn > 0 {
 		userAuth.RefreshExpireAt = now.Add(time.Duration(tok.RefreshExpiresIn) * time.Second)
@@ -207,8 +208,12 @@ func (c *Client) RefreshUserToken(refreshToken string) (*model.FeishuUserAuth, e
 // doRefresh 调用 v2 token 接口刷新令牌；调用方须持有 refreshMu。
 // 以 base 为模板构造新对象，仅当当前授权仍为 base 时整体替换 c.userAuth，成功后以副本调用持久化回调。
 func (c *Client) doRefresh(base *model.FeishuUserAuth, refreshToken string) (*model.FeishuUserAuth, error) {
-	appID := c.cfg.Feishu.AppID
-	appSecret := c.cfg.Feishu.AppSecret
+	if userGrantExpired(base, time.Now()) {
+		return nil, ErrUserAuthExpired
+	}
+	snapshot := c.cfg.Snapshot()
+	appID := snapshot.Feishu.AppID
+	appSecret := snapshot.Feishu.AppSecret
 	if appID == "" || appSecret == "" {
 		return nil, fmt.Errorf("未配置飞书 app_id 或 app_secret")
 	}
@@ -249,9 +254,7 @@ func (c *Client) doRefresh(base *model.FeishuUserAuth, refreshToken string) (*mo
 	replaced := c.userAuth == base
 	if replaced {
 		c.userAuth = newAuth
-		c.lastRefreshFailAt = time.Time{}
-		c.lastRefreshErr = nil
-		c.userAuthBroken = false
+		delete(c.refreshFailures, userAuthKey(base))
 	}
 	hook := c.persistHook
 	c.userAuthMu.Unlock()
@@ -310,7 +313,7 @@ func (c *Client) VerifyManualToken(token string) (*model.FeishuUserAuth, error) 
 		TokenType:    "Bearer",
 		ExpiresIn:    7200,
 		ExpiresAt:    now.Add(2 * time.Hour),
-		Name:         c.cfg.Bitable.CurrentUser,
+		Name:         c.cfg.Snapshot().Bitable.CurrentUser,
 		AuthType:     "manual",
 		AuthorizedAt: now,
 		OpenID:       userInfo.OpenID,

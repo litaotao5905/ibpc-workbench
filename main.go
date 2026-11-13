@@ -119,6 +119,7 @@ func main() {
 
 	// 可配置清单后台同步（启动即一次，之后每 5 分钟；每个清单独立）
 	workbenchSvc.StartListSyncLoop(ctx)
+	workbenchSvc.StartWorkspaceSyncLoop(ctx)
 
 	localURL := localURLFor(ln.Addr().String(), snap.Server.Addr)
 	log.Printf("🚀 服务已就绪，正在监听: %s", ln.Addr().String())

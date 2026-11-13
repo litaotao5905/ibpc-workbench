@@ -1,10 +1,14 @@
 package feishu
 
 import (
+	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"log"
+	"net/http"
 	"net/url"
+	"sort"
 	"strconv"
 	"strings"
 	"sync"
@@ -76,8 +80,9 @@ type FeishuTopic struct {
 
 // ResolveChatID 自动根据群名称或已配置的 chat_id 动态定位目标协同群（找不到时返回错误，不回退到硬编码群）
 func (s *IMService) ResolveChatID() (string, error) {
+	snapshot := s.cfg.Snapshot()
 	// 1. 如果配置了具体的群 ID，优先直接使用
-	if id := strings.TrimSpace(s.cfg.Feishu.GroupChatID); id != "" {
+	if id := strings.TrimSpace(snapshot.Feishu.GroupChatID); id != "" {
 		return id, nil
 	}
 
@@ -87,7 +92,7 @@ func (s *IMService) ResolveChatID() (string, error) {
 		return s.resolvedChatID, nil
 	}
 
-	targetName := strings.TrimSpace(s.cfg.Feishu.GroupName)
+	targetName := strings.TrimSpace(snapshot.Feishu.GroupName)
 	if targetName == "" {
 		targetName = "【百胜iBPC实施项目】呆呆鸟"
 	}
@@ -161,8 +166,8 @@ func (s *IMService) DispatchTaskTopic(task *model.Task, convTitle, initialPrompt
 		convTitle = "方案评审"
 	}
 	titleRunes := []rune(convTitle)
-	if len(titleRunes) > 20 {
-		convTitle = string(titleRunes[:20])
+	if len(titleRunes) > 80 {
+		convTitle = string(titleRunes[:80])
 	}
 
 	var postTitle string
@@ -340,6 +345,7 @@ func (s *IMService) SendThreadReply(rootMessageID, text string) (string, error) 
 
 // FetchGroupTopics 从飞书群拉取最新的话题帖子列表
 func (s *IMService) FetchGroupTopics(chatID string) ([]*FeishuTopic, error) {
+	snapshot := s.cfg.Snapshot()
 	if chatID == "" {
 		var err error
 		chatID, err = s.ResolveChatID()
@@ -378,7 +384,7 @@ func (s *IMService) FetchGroupTopics(chatID string) ([]*FeishuTopic, error) {
 		}
 
 		ms, _ := strconv.ParseInt(it.CreateTime, 10, 64)
-		t := time.Unix(ms/1000, 0)
+		t := time.UnixMilli(ms)
 
 		senderName := ""
 		senderAvatar := ""
@@ -386,13 +392,13 @@ func (s *IMService) FetchGroupTopics(chatID string) ([]*FeishuTopic, error) {
 			senderName, senderAvatar = s.userLookup(it.Sender.ID)
 		}
 		if senderName == "" {
-			if it.Sender.ID != "" && it.Sender.ID == s.cfg.Feishu.MyUserID && s.cfg.Feishu.MyUserName != "" {
-				senderName = s.cfg.Feishu.MyUserName
+			if it.Sender.ID != "" && it.Sender.ID == snapshot.Feishu.MyUserID && snapshot.Feishu.MyUserName != "" {
+				senderName = snapshot.Feishu.MyUserName
 				if s.userLookup != nil {
 					_, senderAvatar = s.userLookup(senderName)
 				}
 			} else if it.Sender.SenderType == "app" || strings.Contains(it.Sender.ID, "cli_") {
-				senderName = s.cfg.Feishu.BotName
+				senderName = snapshot.Feishu.BotName
 				if senderName == "" {
 					senderName = "呆呆鸟"
 				}
@@ -466,6 +472,16 @@ func isThreadReply(it rawFeishuMessage) bool {
 	return it.RootID != "" && it.RootID != it.MessageID
 }
 
+var ErrThreadDeleted = errors.New("飞书话题已被删除")
+
+func threadHistoryError(err error) error {
+	var response *apiError
+	if errors.As(err, &response) && (response.HTTPStatus == http.StatusNotFound || response.Code == 230110 || response.Code == 99992354) {
+		return fmt.Errorf("%w: %v", ErrThreadDeleted, err)
+	}
+	return err
+}
+
 // listMessages 按 has_more/page_token 翻页拉取消息列表（最多 maxPages 页）
 func (s *IMService) listMessages(q url.Values, maxPages int) ([]rawFeishuMessage, error) {
 	var all []rawFeishuMessage
@@ -510,7 +526,7 @@ func (s *IMService) fetchMessagePage(q url.Values, pageToken string) ([]rawFeish
 		return nil, false, "", fmt.Errorf("解析消息列表失败: %w", err)
 	}
 	if resp.Code != 0 {
-		return nil, false, "", fmt.Errorf("飞书消息列表接口错误 [code=%d]: %s", resp.Code, resp.Msg)
+		return nil, false, "", &apiError{Code: resp.Code, Msg: resp.Msg}
 	}
 	return resp.Data.Items, resp.Data.HasMore, resp.Data.PageToken, nil
 }
@@ -536,7 +552,7 @@ func (s *IMService) fetchRawMessage(messageID string) (*rawFeishuMessage, error)
 		return nil, fmt.Errorf("解析消息失败: %w", err)
 	}
 	if rawResp.Code != 0 {
-		return nil, fmt.Errorf("拉取消息接口错误 [code=%d]: %s", rawResp.Code, rawResp.Msg)
+		return nil, &apiError{Code: rawResp.Code, Msg: rawResp.Msg}
 	}
 	if len(rawResp.Data.Items) == 0 {
 		return nil, nil
@@ -545,9 +561,18 @@ func (s *IMService) fetchRawMessage(messageID string) (*rawFeishuMessage, error)
 	return &item, nil
 }
 
-// FetchThreadMessages 拉取指定话题下的消息列表（根消息 + 全部回复），失败时返回错误。
+// FetchThreadMessages 拉取指定话题下的消息列表（根消息 + 最近的回复），失败时返回错误。
 // 仅用于本地还没有飞书消息游标的冷缓存；已有缓存时用 FetchThreadIncremental。
 func (s *IMService) FetchThreadMessages(threadID, rootMessageID string) ([]*model.Message, error) {
+	return s.fetchThreadHistory(context.Background(), threadID, rootMessageID, maxMessagePages)
+}
+
+// FetchFullThreadHistory follows all pages for a user-requested summary.
+func (s *IMService) FetchFullThreadHistory(ctx context.Context, threadID, rootMessageID string) ([]*model.Message, error) {
+	return s.fetchThreadHistory(ctx, threadID, rootMessageID, 0)
+}
+
+func (s *IMService) fetchThreadHistory(ctx context.Context, threadID, rootMessageID string, maxPages int) ([]*model.Message, error) {
 	if rootMessageID == "" && threadID == "" {
 		return nil, nil
 	}
@@ -559,7 +584,10 @@ func (s *IMService) FetchThreadMessages(threadID, rootMessageID string) ([]*mode
 	if rootMessageID != "" {
 		rootRaw, err := s.fetchRawMessage(rootMessageID)
 		if err != nil {
-			return nil, fmt.Errorf("拉取话题根消息失败: %w", err)
+			return nil, fmt.Errorf("拉取话题根消息失败: %w", threadHistoryError(err))
+		}
+		if rootRaw != nil && rootRaw.Deleted {
+			return nil, ErrThreadDeleted
 		}
 		if rootRaw != nil {
 			if threadID == "" && rootRaw.ThreadID != "" {
@@ -577,25 +605,40 @@ func (s *IMService) FetchThreadMessages(threadID, rootMessageID string) ([]*mode
 		q.Set("container_id_type", "thread")
 		q.Set("container_id", threadID)
 		q.Set("page_size", "50")
-		items, err := s.listMessages(q, maxMessagePages)
-		if err != nil {
-			return nil, fmt.Errorf("拉取话题回复失败: %w", err)
-		}
-		for _, item := range items {
-			if seenMsgIDs[item.MessageID] {
-				continue
+		q.Set("sort_type", "ByCreateTimeDesc")
+		pageToken := ""
+		for page := 0; maxPages == 0 || page < maxPages; page++ {
+			if err := ctx.Err(); err != nil {
+				return nil, err
 			}
-			msg := s.parseFeishuMessage(item)
-			messages = append(messages, msg)
-			seenMsgIDs[msg.ID] = true
+			items, more, next, err := s.fetchMessagePage(q, pageToken)
+			if err != nil {
+				return nil, fmt.Errorf("拉取话题回复失败: %w", threadHistoryError(err))
+			}
+			for _, item := range items {
+				if item.Deleted || item.MessageID == "" || seenMsgIDs[item.MessageID] {
+					continue
+				}
+				msg := s.parseFeishuMessage(item)
+				messages = append(messages, msg)
+				seenMsgIDs[msg.ID] = true
+			}
+			if !more || next == "" {
+				break
+			}
+			if next == pageToken {
+				return nil, fmt.Errorf("飞书话题回复分页令牌未更新")
+			}
+			pageToken = next
 		}
 	}
 
 	s.expandMergeForwards(messages)
+	sort.SliceStable(messages, func(i, j int) bool { return messages[i].CreatedAt.Before(messages[j].CreatedAt) })
 	return messages, nil
 }
 
-// FetchThreadIncremental 增量拉取话题消息：取 since（含该秒）之后的新消息。
+// FetchThreadIncremental 增量拉取话题消息：取 since（含该毫秒）之后的新消息。
 // 飞书 thread 容器不支持 start_time（实测会被忽略，总是从话题最早的消息返回），升序只拉一页时
 // 超过 50 条的话题永远拿不到新消息。所以按创建时间倒序从最新一页往回翻，翻到早于 since 的消息即停
 // （最多 threadIncrementalMaxPages 页），再按升序返回。
@@ -618,13 +661,13 @@ func (s *IMService) FetchThreadIncremental(threadID, rootMessageID string, since
 		q.Set("container_id", threadID)
 		q.Set("sort_type", "ByCreateTimeDesc")
 		q.Set("page_size", strconv.Itoa(threadIncrementalPageSize))
-		sinceMs := since.Unix() * 1000 // 含该秒，边界上的消息编辑能被合并更新
-		var newest []rawFeishuMessage  // 倒序收集
+		sinceMs := since.UnixMilli()  // 包含游标这一毫秒，便于合并边界消息的编辑
+		var newest []rawFeishuMessage // 倒序收集
 		pageToken := ""
 		for page := 0; page < threadIncrementalMaxPages; page++ {
 			items, hasMore, next, err := s.fetchMessagePage(q, pageToken)
 			if err != nil {
-				return nil, fmt.Errorf("增量拉取话题消息失败: %w", err)
+				return nil, fmt.Errorf("增量拉取话题消息失败: %w", threadHistoryError(err))
 			}
 			reachedOld := false
 			for _, item := range items {
@@ -641,7 +684,7 @@ func (s *IMService) FetchThreadIncremental(threadID, rootMessageID string, since
 		}
 		for i := len(newest) - 1; i >= 0; i-- {
 			item := newest[i]
-			if item.MessageID == "" || seen[item.MessageID] {
+			if item.Deleted || item.MessageID == "" || seen[item.MessageID] {
 				continue
 			}
 			msg := s.parseFeishuMessage(item)
@@ -653,7 +696,10 @@ func (s *IMService) FetchThreadIncremental(threadID, rootMessageID string, since
 	if includeRoot && rootMessageID != "" && !seen[rootMessageID] {
 		rootRaw, err := s.fetchRawMessage(rootMessageID)
 		if err != nil {
-			return nil, fmt.Errorf("拉取话题根消息失败: %w", err)
+			return nil, fmt.Errorf("拉取话题根消息失败: %w", threadHistoryError(err))
+		}
+		if rootRaw != nil && rootRaw.Deleted {
+			return nil, ErrThreadDeleted
 		}
 		if rootRaw != nil && rootRaw.MessageID != "" && !seen[rootRaw.MessageID] {
 			msg := s.parseFeishuMessage(*rootRaw)
@@ -663,6 +709,7 @@ func (s *IMService) FetchThreadIncremental(threadID, rootMessageID string, since
 	}
 
 	s.expandMergeForwards(messages)
+	sort.SliceStable(messages, func(i, j int) bool { return messages[i].CreatedAt.Before(messages[j].CreatedAt) })
 	return messages, nil
 }
 
@@ -734,6 +781,7 @@ func (s *IMService) FetchThreadLatest(threadID string) (string, time.Time, error
 }
 
 type rawFeishuMessage struct {
+	Deleted        bool   `json:"deleted"`
 	MessageID      string `json:"message_id"`
 	RootID         string `json:"root_id"`
 	ParentID       string `json:"parent_id"`
@@ -823,8 +871,9 @@ func (s *IMService) renderMergeForwardItems(topID string, items []rawFeishuMessa
 
 // senderDisplay 合并转发子消息的发送者显示名与类型（bot / user）
 func (s *IMService) senderDisplay(raw rawFeishuMessage) (string, string) {
-	if raw.Sender.SenderType == "app" || (raw.Sender.ID != "" && raw.Sender.ID == s.cfg.Feishu.BotUserID) || strings.Contains(raw.Sender.ID, "cli_") {
-		name := s.cfg.Feishu.BotName
+	snapshot := s.cfg.Snapshot()
+	if raw.Sender.SenderType == "app" || (raw.Sender.ID != "" && raw.Sender.ID == snapshot.Feishu.BotUserID) || strings.Contains(raw.Sender.ID, "cli_") {
+		name := snapshot.Feishu.BotName
 		if name == "" {
 			name = "呆呆鸟"
 		}
@@ -835,13 +884,14 @@ func (s *IMService) senderDisplay(raw rawFeishuMessage) (string, string) {
 			return name, "user"
 		}
 	}
-	if raw.Sender.ID != "" && raw.Sender.ID == s.cfg.Feishu.MyUserID && s.cfg.Feishu.MyUserName != "" {
-		return s.cfg.Feishu.MyUserName, "user"
+	if raw.Sender.ID != "" && raw.Sender.ID == snapshot.Feishu.MyUserID && snapshot.Feishu.MyUserName != "" {
+		return snapshot.Feishu.MyUserName, "user"
 	}
 	return "项目协作者", "user"
 }
 
 func (s *IMService) parseFeishuMessage(raw rawFeishuMessage) *model.Message {
+	snapshot := s.cfg.Snapshot()
 	msg := &model.Message{
 		ID:          raw.MessageID,
 		FeishuMsgID: raw.MessageID,
@@ -850,7 +900,7 @@ func (s *IMService) parseFeishuMessage(raw rawFeishuMessage) *model.Message {
 	}
 
 	if ms, err := strconv.ParseInt(raw.CreateTime, 10, 64); err == nil {
-		msg.CreatedAt = time.Unix(ms/1000, 0)
+		msg.CreatedAt = time.UnixMilli(ms)
 	} else {
 		msg.CreatedAt = time.Now()
 	}
@@ -859,9 +909,9 @@ func (s *IMService) parseFeishuMessage(raw rawFeishuMessage) *model.Message {
 	if raw.MsgType == "system" {
 		msg.SenderType = "system"
 		msg.SenderName = "系统消息"
-	} else if raw.Sender.SenderType == "app" || raw.Sender.ID == s.cfg.Feishu.BotUserID || strings.Contains(raw.Sender.ID, "cli_") {
+	} else if raw.Sender.SenderType == "app" || raw.Sender.ID == snapshot.Feishu.BotUserID || strings.Contains(raw.Sender.ID, "cli_") {
 		msg.SenderType = "bot"
-		msg.SenderName = s.cfg.Feishu.BotName
+		msg.SenderName = snapshot.Feishu.BotName
 		if msg.SenderName == "" {
 			msg.SenderName = "呆呆鸟"
 		}
@@ -871,8 +921,8 @@ func (s *IMService) parseFeishuMessage(raw rawFeishuMessage) *model.Message {
 		msg.SenderName = "项目协作者"
 		// 不再写死某个人的 Open ID / 姓名 / 头像：名字与头像一律按 Open ID 反查（工作台成员、通讯录），
 		// 只有反查不到时，才对配置里的「当前开发者」兜底用配置的名字。
-		if s.cfg.Feishu.MyUserID != "" && raw.Sender.ID == s.cfg.Feishu.MyUserID && s.cfg.Feishu.MyUserName != "" {
-			msg.SenderName = s.cfg.Feishu.MyUserName
+		if snapshot.Feishu.MyUserID != "" && raw.Sender.ID == snapshot.Feishu.MyUserID && snapshot.Feishu.MyUserName != "" {
+			msg.SenderName = snapshot.Feishu.MyUserName
 		}
 		if s.userLookup != nil {
 			if name, avatar := s.userLookup(raw.Sender.ID); name != "" || avatar != "" {

@@ -6,6 +6,7 @@ import (
 	"testing"
 	"time"
 
+	"ibpc-workbench/feishu"
 	"ibpc-workbench/model"
 )
 
@@ -56,8 +57,8 @@ func TestGetConversationMessages_ReturnsCacheThenIncremental(t *testing.T) {
 		if threadID != "omt_a" || rootID != "om_1" || includeRoot {
 			t.Errorf("增量参数异常: thread=%s root=%s includeRoot=%v", threadID, rootID, includeRoot)
 		}
-		if since.Unix() != base.Unix() {
-			t.Errorf("增量起点应为最新本地消息时间，got %v", since)
+		if !since.Equal(base.Add(-2 * time.Minute)) {
+			t.Errorf("增量起点应向前覆盖两分钟，got %v", since)
 		}
 		<-release
 		return []*model.Message{
@@ -233,5 +234,22 @@ func TestGetConversationMessages_MockAndLocalRootDoNotSync(t *testing.T) {
 	}
 	if atomic.LoadInt32(&calls) != 0 {
 		t.Fatalf("mock 与本地话题都不应访问飞书，calls=%d", calls)
+	}
+}
+
+func TestConversationUnavailableIsScopedToReader(t *testing.T) {
+	svc, store, cfg := newMockServiceWithCfg(t)
+	cfg.Server.Mock = false
+	addRemoteConv(t, store, "conv_deleted", "om_deleted", "omt_deleted", time.Now())
+	svc.fetchThreadMessages = func(string, string) ([]*model.Message, error) {
+		return nil, feishu.ErrThreadDeleted
+	}
+	_, syncing := svc.GetConversationMessages("conv_deleted", "reader-a")
+	if !syncing {
+		t.Fatal("expected remote read")
+	}
+	waitThreadIdle(t, svc, "conv_deleted")
+	if !svc.ConversationUnavailable("conv_deleted", "reader-a") || svc.ConversationUnavailable("conv_deleted", "reader-b") {
+		t.Fatal("deletion marker must apply to the reader who observed it")
 	}
 }

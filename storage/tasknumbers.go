@@ -87,15 +87,23 @@ func (s *Store) assignTaskNumbersLocked(tasks []*model.Task) {
 func (s *Store) SetTaskSortOrders(values map[string]float64) error {
 	s.mu.Lock()
 	defer s.mu.Unlock()
-	changed := false
+	previous := make(map[string]*model.Task)
 	for id, v := range values {
 		if t, ok := s.data.Tasks[id]; ok && t.SortOrder != v {
-			t.SortOrder = v
-			changed = true
+			previous[id] = t
+			cp := cloneTask(t)
+			cp.SortOrder = v
+			s.data.Tasks[id] = cp
 		}
 	}
-	if !changed {
+	if len(previous) == 0 {
 		return nil
 	}
-	return s.save()
+	if err := s.save(); err != nil {
+		for id, t := range previous {
+			s.data.Tasks[id] = t
+		}
+		return err
+	}
+	return nil
 }

@@ -1,6 +1,8 @@
 package storage
 
 import (
+	"maps"
+	"slices"
 	"strings"
 
 	"ibpc-workbench/model"
@@ -49,7 +51,10 @@ func (s *Store) migrateTableSwitchLocked(newTasks map[string]*model.Task) Migrat
 		}
 	}
 
-	for _, c := range s.data.Conversations {
+	s.data.Conversations = maps.Clone(s.data.Conversations)
+	for id, original := range s.data.Conversations {
+		c := cloneConversation(original)
+		s.data.Conversations[id] = c
 		c.NormalizeBinding()
 		if len(c.TaskIDs) == 0 && strings.TrimSpace(c.TaskCode) == "" {
 			continue
@@ -78,15 +83,18 @@ func (s *Store) migrateTableSwitchLocked(newTasks map[string]*model.Task) Migrat
 		c.BindingRev++
 	}
 
-	for _, scopes := range s.data.WorkspaceLinks {
-		for scope, links := range scopes {
+	s.data.WorkspaceLinks = maps.Clone(s.data.WorkspaceLinks)
+	for user, original := range s.data.WorkspaceLinks {
+		scopes := maps.Clone(original)
+		s.data.WorkspaceLinks[user] = scopes
+		for scope, links := range original {
 			if !strings.HasPrefix(scope, "task:") {
 				continue
 			}
 			oldID := strings.TrimPrefix(scope, "task:")
 			delete(scopes, scope)
 			if nt := mapped[oldID]; nt != nil {
-				scopes["task:"+nt.ID] = append(scopes["task:"+nt.ID], links...)
+				scopes["task:"+nt.ID] = append(slices.Clone(scopes["task:"+nt.ID]), links...)
 			}
 		}
 	}

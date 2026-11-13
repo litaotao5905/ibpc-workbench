@@ -1,6 +1,7 @@
 package storage
 
 import (
+	"bytes"
 	"os"
 	"path/filepath"
 	"strings"
@@ -395,5 +396,79 @@ func TestStore_RemoteLatestAndHasNew(t *testing.T) {
 	flagged, _ = store.ApplyRemoteLatest([]RemoteLatest{{ConvID: "conv_n", MsgID: "om_3", At: at.Add(time.Minute)}})
 	if len(flagged) != 0 || store.GetConversationByID("conv_n").HasNew {
 		t.Fatalf("本地已有的最新消息不应标记")
+	}
+}
+
+func TestMessageAndConversationWritesRollBack(t *testing.T) {
+	dir := t.TempDir()
+	store, err := NewStore(dir)
+	if err != nil {
+		t.Fatal(err)
+	}
+	start := time.UnixMilli(1700000000001).UTC()
+	if err := store.AddConversation(&model.Conversation{ID: "existing", Title: "old", LastMessageAt: start}); err != nil {
+		t.Fatal(err)
+	}
+	if err := store.AddMessage(&model.Message{ID: "first", ConversationID: "existing", CreatedAt: start.Add(800 * time.Microsecond)}); err != nil {
+		t.Fatal(err)
+	}
+	prev := store.GetConversationByID("existing")
+	disk, err := os.ReadFile(store.filePath)
+	if err != nil || bytes.Contains(disk, []byte("\n  ")) {
+		t.Fatalf("persisted data should be compact: %v", err)
+	}
+	realPath := store.filePath
+	store.filePath = filepath.Join(dir, "missing", "store.json")
+	for _, id := range []string{"existing", "empty"} {
+		if err := store.AddMessage(&model.Message{ID: "lost", ConversationID: id, CreatedAt: start.Add(time.Second)}); err == nil {
+			t.Fatal("expected message write failure")
+		}
+	}
+	if err := store.BatchConversations(func(batch *ConversationBatch) {
+		batch.Get("existing").Title = "changed"
+		batch.MarkChanged()
+		batch.Add(&model.Conversation{ID: "new"})
+	}); err == nil {
+		t.Fatal("expected batch write failure")
+	}
+	if got := store.GetMessagesByConversationID("existing"); len(got) != 1 || got[0].ID != "first" || !got[0].CreatedAt.Equal(start) {
+		t.Fatalf("messages after failed write: %+v", got)
+	}
+	if _, exists := store.data.Messages["empty"]; exists {
+		t.Fatal("failed write created an empty message key")
+	}
+	got := store.GetConversationByID("existing")
+	if got.MessageCount != prev.MessageCount || got.Title != prev.Title ||
+		!got.LastMessageAt.Equal(prev.LastMessageAt) || !got.UpdatedAt.Equal(prev.UpdatedAt) ||
+		store.GetConversationByID("new") != nil {
+		t.Fatalf("conversation changed after failed write: %+v", got)
+	}
+	if stored, err := os.ReadFile(realPath); err != nil || !bytes.Equal(disk, stored) {
+		t.Fatalf("persisted state changed after failed write: %v", err)
+	}
+}
+
+func TestTaskReplacementRollsBackBindingMigration(t *testing.T) {
+	s, err := NewStore(t.TempDir())
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := s.ReplaceTasks([]*model.Task{{ID: "old", Title: "same title", BitableRecordID: "rec_old"}}); err != nil {
+		t.Fatal(err)
+	}
+	if err := s.AddConversation(&model.Conversation{ID: "conv", TaskIDs: []string{"old"}}); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := s.AddWorkspaceLink("ou_test", "task:old", model.WorkspaceLink{Source: "drive", Token: "example"}); err != nil {
+		t.Fatal(err)
+	}
+	s.filePath = filepath.Join(t.TempDir(), "missing", "store.json")
+	if err := s.ReplaceTasks([]*model.Task{{ID: "new", Title: "same title", BitableRecordID: "rec_new"}}); err == nil {
+		t.Fatal("expected write failure")
+	}
+	conv := s.GetConversationByID("conv")
+	if s.GetTaskByID("old") == nil || s.GetTaskByID("new") != nil || len(conv.TaskIDs) != 1 || conv.TaskIDs[0] != "old" ||
+		len(s.GetWorkspaceLinks("ou_test", "task:old")) != 1 || len(s.GetWorkspaceLinks("ou_test", "task:new")) != 0 || s.data.TaskNumbers["rec_new"] != 0 {
+		t.Fatalf("failed task replacement changed state: %+v", conv)
 	}
 }

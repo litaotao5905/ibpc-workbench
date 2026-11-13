@@ -9,14 +9,11 @@ import (
 )
 
 func TestSortWritebackCoalescesAndOverrides(t *testing.T) {
-	old := sortWritebackDebounce
-	sortWritebackDebounce = 20 * time.Millisecond
-	defer func() { sortWritebackDebounce = old }()
-
 	var mu sync.Mutex
 	var calls []map[string]float64
 	release := make(chan struct{})
 	s := &WorkbenchService{}
+	s.swb().debounce = 20 * time.Millisecond
 	s.sortWriteFn = func(field string, v map[string]float64) error {
 		<-release
 		mu.Lock()

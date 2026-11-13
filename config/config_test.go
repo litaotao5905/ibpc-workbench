@@ -287,3 +287,57 @@ func TestApplyDefaults_NoHardcodedSecret(t *testing.T) {
 		t.Errorf("优先级默认映射应为「优先级」，实际 %q", cfg.Bitable.FieldMapping.Priority)
 	}
 }
+
+func TestUpdateFromWebPreservesYAMLComments(t *testing.T) {
+	cfg := newTestConfig(t)
+	original := `# 项目配置
+bitable: # 多维表格
+  table_id: 'tbl_old' # 表标识
+  field_mapping:
+    # 映射说明
+    title: '旧标题' # 显示字段
+    project_specific: '保留'
+extension:
+  enabled: true # 扩展设置
+`
+	if err := os.WriteFile(cfg.filePath, []byte(original), 0600); err != nil {
+		t.Fatal(err)
+	}
+	req := cfg.ToSafeWeb()
+	req.Bitable.TableID = "tbl_next"
+	req.Bitable.FieldMapping.Title = "新标题"
+	if err := cfg.UpdateFromWeb(req); err != nil {
+		t.Fatal(err)
+	}
+	raw, err := os.ReadFile(cfg.filePath)
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, want := range []string{"# 项目配置", "# 多维表格", "'tbl_next' # 表标识", "# 映射说明", "'新标题' # 显示字段", "project_specific: '保留'", "true # 扩展设置"} {
+		if !strings.Contains(string(raw), want) {
+			t.Errorf("配置保存后缺少 %q", want)
+		}
+	}
+}
+
+func TestBitableEnabledDefaultsAndExplicitFalse(t *testing.T) {
+	for _, tc := range []struct {
+		yaml string
+		want bool
+	}{
+		{"bitable: {}\n", true},
+		{"bitable:\n  enabled: false\n", false},
+	} {
+		path := filepath.Join(t.TempDir(), "config.yaml")
+		if err := os.WriteFile(path, []byte(tc.yaml), 0o600); err != nil {
+			t.Fatal(err)
+		}
+		cfg, err := LoadConfig(path)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if got := cfg.Snapshot().Bitable.Enabled; got != tc.want {
+			t.Fatalf("enabled = %v, want %v for %q", got, tc.want, tc.yaml)
+		}
+	}
+}

@@ -109,9 +109,10 @@ type envOverride struct {
 }
 
 type AppConfig struct {
-	Server  ServerConfig  `yaml:"server" json:"server"`
-	Feishu  FeishuConfig  `yaml:"feishu" json:"feishu"`
-	Bitable BitableConfig `yaml:"bitable" json:"bitable"`
+	projectParent *AppConfig
+	Server        ServerConfig  `yaml:"server" json:"server"`
+	Feishu        FeishuConfig  `yaml:"feishu" json:"feishu"`
+	Bitable       BitableConfig `yaml:"bitable" json:"bitable"`
 	// Developer 已废弃，仅为兼容旧版 config.yaml 的解析而保留，运行时不再读写。
 	// 开发者画像（开发机 / Git）按人保存在 store 里；旧文件里残留的 developer 段含有密码和 Token，请手动删除。
 	Developer model.DeveloperProfile `yaml:"developer" json:"developer"`
@@ -147,7 +148,8 @@ func LoadConfig(path string) (*AppConfig, error) {
 		}
 	}
 
-	var cfg AppConfig
+	// Older configurations omit enabled and have always synchronized by default.
+	cfg := AppConfig{Bitable: BitableConfig{Enabled: true}}
 	if err := yaml.Unmarshal(data, &cfg); err != nil {
 		return nil, fmt.Errorf("解析 YAML 配置文件失败: %w", err)
 	}
@@ -203,14 +205,6 @@ func (c *AppConfig) applyDefaults() {
 	}
 	if c.Feishu.BotName == "" {
 		c.Feishu.BotName = "呆呆鸟"
-	}
-
-	// 多维表格固定封装配置
-	if c.Bitable.AppToken == "" || c.Bitable.AppToken == "bascnAbCdEfGhIjKlMnOpQrStUv" {
-		c.Bitable.AppToken = "LJ5rbQrLKa4cBBsLqElcDIgXn0f"
-	}
-	if c.Bitable.TableID == "" || c.Bitable.TableID == "tbl123456789" {
-		c.Bitable.TableID = "开发清单"
 	}
 
 	// 字段默认映射 (以飞书「开发清单」为基准)
@@ -359,7 +353,52 @@ func (c *AppConfig) copyLocked() AppConfig {
 func (c *AppConfig) Snapshot() AppConfig {
 	cfgMu.RLock()
 	defer cfgMu.RUnlock()
-	return c.copyLocked()
+	out := c.copyLocked()
+	if c.projectParent != nil {
+		parent := c.projectParent.Feishu
+		out.Feishu.AppID, out.Feishu.AppSecret, out.Feishu.BaseURL = parent.AppID, parent.AppSecret, parent.BaseURL
+		out.Feishu.OAuthRedirectURI = parent.OAuthRedirectURI
+	}
+	return out
+}
+
+// NewProjectConfig shares the system application's identity with a project-specific data source.
+func NewProjectConfig(parent *AppConfig, dataDir, groupID, groupName string, bitable BitableConfig) *AppConfig {
+	out := parent.Snapshot()
+	out.projectParent = parent
+	out.Server.DataDir = dataDir
+	out.Feishu.GroupChatID, out.Feishu.GroupName = groupID, groupName
+	out.Feishu.MyUserName, out.Feishu.MyUserID = "", ""
+	out.Bitable = bitable
+	return &out
+}
+
+func (c *AppConfig) UpdateSystemFromWeb(feishu FeishuConfig) error {
+	uri, err := validateRedirectURI(feishu.OAuthRedirectURI)
+	if err != nil {
+		return err
+	}
+	cfgMu.Lock()
+	defer cfgMu.Unlock()
+	old := c.Feishu
+	setIfNonEmpty(&c.Feishu.AppID, feishu.AppID)
+	setIfNonEmpty(&c.Feishu.BaseURL, feishu.BaseURL)
+	if !isUnchangedSecret(feishu.AppSecret) {
+		c.Feishu.AppSecret = feishu.AppSecret
+	}
+	c.Feishu.OAuthRedirectURI = uri
+	if err := c.saveLocked(); err != nil {
+		c.Feishu = old
+		return err
+	}
+	return nil
+}
+
+func (c *AppConfig) ApplyProjectSettings(groupID, groupName string, bitable BitableConfig) {
+	cfgMu.Lock()
+	defer cfgMu.Unlock()
+	c.Feishu.GroupChatID, c.Feishu.GroupName = groupID, groupName
+	c.Bitable = bitable
 }
 
 // marshalForDiskLocked 序列化写盘内容：被环境变量覆盖且未经网页修改的字段写回原文件值
@@ -373,11 +412,57 @@ func (c *AppConfig) marshalForDiskLocked() ([]byte, error) {
 	if c.mockOverridden && out.Server.Mock {
 		out.Server.Mock = c.mockFileVal
 	}
-	data, err := yaml.Marshal(&out)
-	if err != nil {
+	var updated yaml.Node
+	if err := updated.Encode(&out); err != nil {
 		return nil, fmt.Errorf("序列化配置失败: %w", err)
 	}
-	return data, nil
+	raw, err := os.ReadFile(c.filePath)
+	if os.IsNotExist(err) {
+		return yaml.Marshal(&updated)
+	}
+	if err != nil {
+		return nil, fmt.Errorf("读取原有配置失败: %w", err)
+	}
+	var original yaml.Node
+	if err := yaml.Unmarshal(raw, &original); err != nil {
+		return nil, fmt.Errorf("解析原有配置失败: %w", err)
+	}
+	if len(original.Content) == 0 || original.Content[0].Kind != yaml.MappingNode {
+		return yaml.Marshal(&updated)
+	}
+	mergeConfigYAML(original.Content[0], &updated)
+	return yaml.Marshal(&original)
+}
+
+// mergeConfigYAML updates recognized configuration keys in the original document tree.
+func mergeConfigYAML(existing, updated *yaml.Node) {
+	if existing.Kind != yaml.MappingNode || updated.Kind != yaml.MappingNode {
+		if existing.Kind == yaml.ScalarNode && updated.Kind == yaml.ScalarNode &&
+			existing.Tag == updated.Tag && existing.Value == updated.Value {
+			return
+		}
+		replacement := *updated
+		replacement.HeadComment, replacement.LineComment, replacement.FootComment =
+			existing.HeadComment, existing.LineComment, existing.FootComment
+		replacement.Anchor = existing.Anchor
+		if existing.Kind == yaml.ScalarNode && updated.Kind == yaml.ScalarNode && existing.Tag == updated.Tag {
+			replacement.Style = existing.Style
+		}
+		*existing = replacement
+		return
+	}
+	indices := make(map[string]int, len(existing.Content)/2)
+	for i := 0; i < len(existing.Content); i += 2 {
+		indices[existing.Content[i].Value] = i + 1
+	}
+	for i := 0; i < len(updated.Content); i += 2 {
+		key, value := updated.Content[i], updated.Content[i+1]
+		if index, ok := indices[key.Value]; ok {
+			mergeConfigYAML(existing.Content[index], value)
+		} else {
+			existing.Content = append(existing.Content, key, value)
+		}
+	}
 }
 
 // Save 保存当前配置至文件（原子写，权限 0600，不写入环境变量注入的值）
@@ -658,9 +743,7 @@ func (c *AppConfig) UpdateFromWeb(req SafeConfigForWeb) error {
 	}
 
 	// 多维表格：逐字段合并
-	if req.Bitable.Enabled {
-		c.Bitable.Enabled = true
-	}
+	c.Bitable.Enabled = req.Bitable.Enabled
 	setIfNonEmpty(&c.Bitable.AppToken, req.Bitable.AppToken)
 	setIfNonEmpty(&c.Bitable.TableID, req.Bitable.TableID)
 	setIfNonEmpty(&c.Bitable.ViewID, req.Bitable.ViewID)

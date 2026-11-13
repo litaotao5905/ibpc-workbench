@@ -1,0 +1,169 @@
+package api
+
+import (
+	"encoding/json"
+	"net/http"
+	"strings"
+
+	"ibpc-workbench/config"
+	"ibpc-workbench/model"
+	"ibpc-workbench/service"
+)
+
+func (h *Handler) canManageProject(u *model.WorkbenchUser) bool {
+	if h.project != nil {
+		return service.CanManageProject(h.svc.GetProject(h.project.ID), u)
+	}
+	return u != nil && u.Role == model.RoleAdmin
+}
+
+func projectScopedRoute(path string) bool {
+	switch path {
+	case "/api/health", "/api/auth/options", "/api/auth/login", "/api/auth/mock-login",
+		"/api/auth/me", "/api/auth/logout", "/api/system-config", "/api/personal-config",
+		"/api/ai-config", "/api/ai-config/test", "/api/admin/users", "/api/admin/users/",
+		"/api/projects", "/api/projects/global-links", "/api/projects/global-links/remove",
+		"/api/feishu/auth/status", "/api/feishu/oauth/url", "/api/feishu/oauth/callback",
+		"/api/feishu/auth/token", "/api/feishu/auth/clear":
+		return false
+	default:
+		return true
+	}
+}
+
+func (h *Handler) projectRoute(pattern string, fn func(*Handler, http.ResponseWriter, *http.Request), public bool) http.HandlerFunc {
+	handler := h.guard(func(w http.ResponseWriter, r *http.Request) { fn(h, w, r) }, public)
+	if public || !projectScopedRoute(pattern) {
+		return handler
+	}
+	return func(w http.ResponseWriter, r *http.Request) {
+		id := strings.TrimSpace(r.Header.Get("X-Workbench-Project"))
+		if id == "" && r.Method == http.MethodGet &&
+			(pattern == "/api/media-proxy" || (pattern == "/api/conversations/" && strings.Contains(r.URL.Path, "/resources/"))) {
+			id = strings.TrimSpace(r.URL.Query().Get("project_id"))
+		}
+		if id == "" || id == "default" {
+			handler(w, r)
+			return
+		}
+		user, ok := h.authenticate(r)
+		if !ok {
+			h.loginRequired(w)
+			return
+		}
+		p := h.svc.GetProject(id)
+		if !service.CanAccessProject(p, user) {
+			h.error(w, http.StatusNotFound, "项目不存在或无权访问")
+			return
+		}
+		ws, cfg, err := h.svc.ProjectService(id)
+		if err != nil {
+			h.error(w, http.StatusInternalServerError, "加载项目失败")
+			return
+		}
+		child := &Handler{svc: ws, cfg: cfg, project: p, assumeUser: h.assumeUser}
+		child.guard(func(w http.ResponseWriter, r *http.Request) { fn(child, w, r) }, false)(w, r)
+	}
+}
+
+func (h *Handler) handleSystemSettings(w http.ResponseWriter, r *http.Request) {
+	if _, ok := h.requireAdmin(w, r); !ok {
+		return
+	}
+	switch r.Method {
+	case http.MethodGet:
+		h.json(w, http.StatusOK, map[string]any{"code": 0, "data": h.cfg.ToSafeWeb().Feishu})
+	case http.MethodPut:
+		in := h.cfg.ToSafeWeb().Feishu
+		if err := json.NewDecoder(r.Body).Decode(&in); err != nil {
+			h.error(w, http.StatusBadRequest, "参数解析失败")
+			return
+		}
+		if err := h.cfg.UpdateSystemFromWeb(in); err != nil {
+			h.error(w, http.StatusBadRequest, err.Error())
+			return
+		}
+		h.json(w, http.StatusOK, map[string]any{"code": 0, "data": h.cfg.ToSafeWeb().Feishu})
+	default:
+		h.error(w, http.StatusMethodNotAllowed, "Method not allowed")
+	}
+}
+
+func (h *Handler) handlePersonalSettings(w http.ResponseWriter, r *http.Request) {
+	actor := service.ActorFromUser(userFrom(r))
+	switch r.Method {
+	case http.MethodGet:
+		h.json(w, http.StatusOK, map[string]any{"code": 0, "data": config.MaskDeveloperProfile(h.svc.GetDevProfile(actor.OpenID))})
+	case http.MethodPut:
+		var profile model.DeveloperProfile
+		if err := json.NewDecoder(r.Body).Decode(&profile); err != nil {
+			h.error(w, http.StatusBadRequest, "参数解析失败")
+			return
+		}
+		saved, err := h.svc.SaveDevProfile(actor, profile)
+		if err != nil {
+			h.serviceError(w, http.StatusInternalServerError, "保存个人配置失败：", err)
+			return
+		}
+		h.json(w, http.StatusOK, map[string]any{"code": 0, "data": config.MaskDeveloperProfile(saved)})
+	default:
+		h.error(w, http.StatusMethodNotAllowed, "Method not allowed")
+	}
+}
+
+func (h *Handler) handleProjectSettings(w http.ResponseWriter, r *http.Request) {
+	u, ok := h.requireAdmin(w, r)
+	if !ok {
+		return
+	}
+	switch r.Method {
+	case http.MethodGet:
+	case http.MethodPut:
+		in := h.cfg.ToSafeWeb()
+		var req struct {
+			Feishu struct {
+				GroupChatID string `json:"group_chat_id"`
+				GroupName   string `json:"group_name"`
+			} `json:"feishu"`
+			Bitable config.BitableConfig `json:"bitable"`
+		}
+		req.Feishu.GroupChatID, req.Feishu.GroupName = in.Feishu.GroupChatID, in.Feishu.GroupName
+		req.Bitable = in.Bitable
+		if err := json.NewDecoder(r.Body).Decode(&req); err != nil {
+			h.error(w, http.StatusBadRequest, "参数解析失败")
+			return
+		}
+		in.Feishu.GroupChatID, in.Feishu.GroupName = req.Feishu.GroupChatID, req.Feishu.GroupName
+		in.Bitable = req.Bitable
+		if err := h.svc.SaveProjectSettings(in); err != nil {
+			h.error(w, http.StatusBadRequest, err.Error())
+			return
+		}
+	default:
+		h.error(w, http.StatusMethodNotAllowed, "Method not allowed")
+		return
+	}
+	h.json(w, http.StatusOK, map[string]any{"code": 0, "data": h.safeConfigFor(u)})
+}
+
+func (h *Handler) handleProjectProfile(w http.ResponseWriter, r *http.Request) {
+	actor := service.ActorFromUser(userFrom(r))
+	switch r.Method {
+	case http.MethodGet:
+		h.json(w, http.StatusOK, map[string]any{"code": 0, "data": config.MaskDeveloperProfile(h.svc.GetProjectDevProfile(actor.OpenID))})
+	case http.MethodPut:
+		var req model.DeveloperProfile
+		if err := json.NewDecoder(r.Body).Decode(&req); err != nil {
+			h.error(w, http.StatusBadRequest, "参数解析失败")
+			return
+		}
+		profile, err := h.svc.SaveProjectDevProfile(actor, req)
+		if err != nil {
+			h.serviceError(w, http.StatusInternalServerError, "保存项目个人配置失败：", err)
+			return
+		}
+		h.json(w, http.StatusOK, map[string]any{"code": 0, "data": config.MaskDeveloperProfile(profile)})
+	default:
+		h.error(w, http.StatusMethodNotAllowed, "Method not allowed")
+	}
+}

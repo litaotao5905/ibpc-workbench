@@ -74,9 +74,25 @@ func (b *BitableService) ResolveWikiNode(node string) (string, error) {
 // readOnlyFieldTypes 公式、查找引用、创建/修改时间与人、自动编号
 var readOnlyFieldTypes = map[int]bool{19: true, 20: true, 1001: true, 1002: true, 1003: true, 1004: true, 1005: true}
 
+// FetchGenericFields reads the field definitions of a configured list.
+func (b *BitableService) FetchGenericFields(appToken, tableID string) ([]model.ListField, error) {
+	defs, err := b.listFieldDefs(appToken, tableID)
+	if err != nil {
+		return nil, err
+	}
+	fields := make([]model.ListField, 0, len(defs))
+	for _, d := range defs {
+		fields = append(fields, model.ListField{
+			Name: d.FieldName, Type: d.Type, UIType: d.UIType, Primary: d.IsPrimary,
+			ReadOnly: readOnlyFieldTypes[d.Type], Options: d.optionNames(),
+		})
+	}
+	return fields, nil
+}
+
 // FetchGenericTable 拉取任意数据表的字段定义与全部记录（值已格式化为展示文本）。使用当前身份。
 func (b *BitableService) FetchGenericTable(appToken, tableID, viewID string) ([]model.ListField, []model.ListRecord, error) {
-	defs, err := b.listFieldDefs(appToken, tableID)
+	fields, err := b.FetchGenericFields(appToken, tableID)
 	if err != nil {
 		return nil, nil, err
 	}
@@ -84,42 +100,74 @@ func (b *BitableService) FetchGenericTable(appToken, tableID, viewID string) ([]
 	if err != nil {
 		return nil, nil, err
 	}
-	fields := make([]model.ListField, 0, len(defs))
-	types := map[string]int{}
-	for _, d := range defs {
-		fields = append(fields, model.ListField{
-			Name: d.FieldName, Type: d.Type, UIType: d.UIType, Primary: d.IsPrimary,
-			ReadOnly: readOnlyFieldTypes[d.Type], Options: d.optionNames(),
-		})
-		types[d.FieldName] = d.Type
-	}
 	records := make([]model.ListRecord, 0, len(items))
-	for _, it := range items {
-		rec := model.ListRecord{RecordID: it.RecordID, Fields: map[string]string{}}
-		for k, v := range it.Fields {
-			if s := FormatCellValue(v, types[k]); s != "" {
-				rec.Fields[k] = s
-			}
-			switch types[k] {
-			case 15: // 超链接：页面渲染成可点击链接
-				if link := cellHyperlink(v); link != "" {
-					if rec.Links == nil {
-						rec.Links = map[string]string{}
-					}
-					rec.Links[k] = link
-				}
-			case 17: // 附件：页面按扩展名把图片渲染成缩略图
-				if imgs := cellImages(v); len(imgs) > 0 {
-					if rec.Images == nil {
-						rec.Images = map[string][]model.ListImage{}
-					}
-					rec.Images[k] = imgs
-				}
-			}
-		}
-		records = append(records, rec)
+	types := genericFieldTypes(fields)
+	for _, item := range items {
+		records = append(records, genericListRecord(item, types))
 	}
 	return fields, records, nil
+}
+
+// CreateGenericRecord writes one record to the selected table and returns its current values.
+func (b *BitableService) CreateGenericRecord(appToken, tableID, clientToken string, fields []model.ListField, values map[string]any) (model.ListRecord, error) {
+	tableID, err := b.resolveTableID(appToken, tableID)
+	if err != nil {
+		return model.ListRecord{}, err
+	}
+	path := fmt.Sprintf("/open-apis/bitable/v1/apps/%s/tables/%s/records?client_token=%s",
+		url.PathEscape(appToken), url.PathEscape(tableID), url.QueryEscape(clientToken))
+	raw, err := b.client.DoRequest("POST", path, map[string]any{"fields": values})
+	if err != nil {
+		return model.ListRecord{}, requestErr("新增多维表格记录", err)
+	}
+	var out struct {
+		Code int    `json:"code"`
+		Msg  string `json:"msg"`
+		Data struct {
+			Record bitableRecordItem `json:"record"`
+		} `json:"data"`
+	}
+	if err := json.Unmarshal(raw, &out); err != nil {
+		return model.ListRecord{}, fmt.Errorf("解析新增记录响应失败: %w", err)
+	}
+	if out.Code != 0 || out.Data.Record.RecordID == "" {
+		return model.ListRecord{}, fmt.Errorf("新增多维表格记录失败 [code=%d]: %s", out.Code, out.Msg)
+	}
+	return genericListRecord(out.Data.Record, genericFieldTypes(fields)), nil
+}
+
+func genericFieldTypes(fields []model.ListField) map[string]int {
+	types := make(map[string]int, len(fields))
+	for _, field := range fields {
+		types[field.Name] = field.Type
+	}
+	return types
+}
+
+func genericListRecord(it bitableRecordItem, types map[string]int) model.ListRecord {
+	rec := model.ListRecord{RecordID: it.RecordID, Fields: map[string]string{}}
+	for k, v := range it.Fields {
+		if s := FormatCellValue(v, types[k]); s != "" {
+			rec.Fields[k] = s
+		}
+		switch types[k] {
+		case 15: // 超链接：页面渲染成可点击链接
+			if link := cellHyperlink(v); link != "" {
+				if rec.Links == nil {
+					rec.Links = map[string]string{}
+				}
+				rec.Links[k] = link
+			}
+		case 17: // 附件：页面按扩展名把图片渲染成缩略图
+			if imgs := cellImages(v); len(imgs) > 0 {
+				if rec.Images == nil {
+					rec.Images = map[string][]model.ListImage{}
+				}
+				rec.Images[k] = imgs
+			}
+		}
+	}
+	return rec
 }
 
 // cellHyperlink 取超链接字段的地址：正常值是 {link,text}；公式/查找引用外层还有 {type,value}。
@@ -198,6 +246,20 @@ func FormatCellValue(v interface{}, fieldType int) string {
 		return ""
 	}
 	switch fieldType {
+	case 19, 20: // 查找引用 / 公式
+		if wrapper, ok := v.(map[string]any); ok {
+			if fieldType, ok := wrapper["type"].(float64); ok && (fieldType == 5 || fieldType == 1001 || fieldType == 1002) {
+				return extractDate(wrapper["value"])
+			}
+		}
+		text, _ := firstCellValue(v, func(item any) (string, bool) {
+			parts := cellParts(item)
+			if len(parts) == 0 {
+				return "", false
+			}
+			return parts[0], true
+		})
+		return text
 	case 5, 1001, 1002: // 日期 / 创建时间 / 修改时间
 		if f, ok := v.(float64); ok {
 			t := time.UnixMilli(int64(f)).In(cstZone)

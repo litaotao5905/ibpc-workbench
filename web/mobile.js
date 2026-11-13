@@ -108,7 +108,7 @@
     var sessionBtn = document.getElementById('mSessionBtn');
     if (sessionBtn) {
       sessionBtn.addEventListener('click', function () {
-        var tab = document.querySelector('.sidebar-menu .nav-item[data-view="settings"]');
+        var tab = document.getElementById('sbUserProfile');
         if (tab) tab.click();
       });
     }

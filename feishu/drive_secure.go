@@ -56,6 +56,7 @@ func contentHash(content string) string {
 // 创建后立即关闭链接分享（link_share_entity=closed、security_entity=only_full_access），失败即返回错误；
 // 不再给任何机器人或他人添加协作者——呆呆鸟以消息发送者（开发者本人）的身份读取。
 func (s *DriveSecureService) CreateEncryptedDevEnvDoc(task *model.Task, dev *model.DeveloperProfile) (*SecureDocResult, error) {
+	snapshot := s.cfg.Snapshot()
 	_ = task // 文档与具体开发项无关，保留参数仅为兼容签名
 	if dev == nil {
 		return nil, fmt.Errorf("创建私密环境云文档失败：开发者信息为空")
@@ -69,7 +70,7 @@ func (s *DriveSecureService) CreateEncryptedDevEnvDoc(task *model.Task, dev *mod
 	hash := contentHash(payloadContent)
 
 	// 如果处于 Mock 模式或未配置 AppSecret，生成模拟私密文档
-	if s.cfg.Server.Mock || s.cfg.Feishu.AppID == "" {
+	if snapshot.Server.Mock || snapshot.Feishu.AppID == "" {
 		mockToken := fmt.Sprintf("doxcn_sec_%d", time.Now().UnixNano())
 		mockURL := fmt.Sprintf("https://feishu.cn/docx/%s", mockToken)
 		log.Printf("🔒 [私密文档] 离线模拟生成: %s", mockURL)
@@ -153,11 +154,12 @@ func (s *DriveSecureService) closePublicPermission(token string) error {
 // 「重新生成」私密文档时用来作废旧文档（旧文档里还留着旧凭据）。需要用户授权里有云空间删除权限，
 // 没有该权限时会返回错误，调用方按「尽力而为」处理。mock / 离线模式不访问飞书，直接成功。
 func (s *DriveSecureService) DeleteDoc(token string) error {
+	snapshot := s.cfg.Snapshot()
 	token = strings.TrimSpace(token)
 	if token == "" {
 		return fmt.Errorf("文档 token 为空")
 	}
-	if s.cfg.Server.Mock || s.cfg.Feishu.AppID == "" {
+	if snapshot.Server.Mock || snapshot.Feishu.AppID == "" {
 		return nil
 	}
 	path := fmt.Sprintf("/open-apis/drive/v1/files/%s?type=docx", url.PathEscape(token))

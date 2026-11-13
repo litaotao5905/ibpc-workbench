@@ -18,15 +18,15 @@ type sortWriteback struct {
 	pending  map[string]float64 // 等待回写：record_id → 排序值
 	inflight map[string]float64 // 正在回写
 	running  bool
+	debounce time.Duration
 }
 
-var (
-	sortWritebackDebounce = 300 * time.Millisecond
-	sortWritebackBackoff  = []time.Duration{time.Second, 3 * time.Second, 10 * time.Second}
-)
+const sortWritebackDebounce = 300 * time.Millisecond
+
+var sortWritebackBackoff = []time.Duration{time.Second, 3 * time.Second, 10 * time.Second}
 
 func (s *WorkbenchService) swb() *sortWriteback {
-	s.sortWBInitOnce.Do(func() { s.sortWB = &sortWriteback{} })
+	s.sortWBInitOnce.Do(func() { s.sortWB = &sortWriteback{debounce: sortWritebackDebounce} })
 	return s.sortWB
 }
 
@@ -55,7 +55,7 @@ func (s *WorkbenchService) queueSortWriteback(field string, values map[string]fl
 func (s *WorkbenchService) runSortWriteback() {
 	w := s.swb()
 	for {
-		time.Sleep(sortWritebackDebounce)
+		time.Sleep(w.debounce)
 		w.mu.Lock()
 		if len(w.pending) == 0 {
 			w.running = false
@@ -89,7 +89,11 @@ func (s *WorkbenchService) writeSortBatch(field string, batch map[string]float64
 	if s.sortWriteFn != nil {
 		return s.sortWriteFn(field, batch)
 	}
-	return s.bitableService.UpdateRecordsNumber(field, batch)
+	var err error
+	s.WithActor(model.SeedAdminOpenID, func() {
+		err = s.bitableService.UpdateRecordsNumber(field, batch)
+	})
+	return err
 }
 
 // applyPendingSortOrders 用回写队列里还没落到多维表格的排序值覆盖刚拉回来的任务（全量同步时调用）。

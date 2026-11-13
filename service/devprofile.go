@@ -11,7 +11,7 @@ import (
 
 // GetDevProfile 某个用户保存的开发者画像（开发机 / Git）。没有保存过则返回零值（端口 22），不会返回别人的数据。
 func (s *WorkbenchService) GetDevProfile(openID string) model.DeveloperProfile {
-	if p := s.store.GetDevProfile(strings.TrimSpace(openID)); p != nil {
+	if p := s.accountStore.GetDevProfile(strings.TrimSpace(openID)); p != nil {
 		dev := *p
 		dev.NormalizeRepos() // 旧版单仓库画像读出时迁移成仓库列表
 		return dev
@@ -30,16 +30,79 @@ func (s *WorkbenchService) SaveDevProfile(actor Actor, req model.DeveloperProfil
 	if strings.TrimSpace(merged.DeveloperName) == "" {
 		merged.DeveloperName = actor.Name
 	}
-	if err := s.store.SaveDevProfile(actor.OpenID, &merged); err != nil {
+	if err := s.accountStore.SaveDevProfile(actor.OpenID, &merged); err != nil {
 		return model.DeveloperProfile{}, fmt.Errorf("保存个人开发机与 Git 信息失败: %w", err)
 	}
 	return merged, nil
 }
 
-// FilterName 「和我相关」过滤用的姓名：本人在个人配置里填的「我的姓名 / 开发者过滤标识」，没填则用飞书姓名。
+func (s *WorkbenchService) GetProjectDevProfile(openID string) model.DeveloperProfile {
+	if p := s.store.GetProjectDevProfile(openID); p != nil {
+		p.NormalizeRepos()
+		return *p
+	}
+	return model.DeveloperProfile{}
+}
+
+func (s *WorkbenchService) SaveProjectDevProfile(actor Actor, req model.DeveloperProfile) (model.DeveloperProfile, error) {
+	if actor.OpenID == "" {
+		return model.DeveloperProfile{}, ErrNoActor
+	}
+	old := s.GetProjectDevProfile(actor.OpenID)
+	next := config.MergeDeveloperProfile(old, req)
+	next.FeishuOpenID = actor.OpenID
+	if strings.TrimSpace(req.DeveloperName) == "-" {
+		next.DeveloperName = ""
+	}
+	// An absent host means use the person's system-wide development machine.
+	if strings.TrimSpace(req.Server.Host) == "-" {
+		next.Server = model.ServerProfile{}
+	}
+	if err := s.store.SaveProjectDevProfile(actor.OpenID, &next); err != nil {
+		return model.DeveloperProfile{}, err
+	}
+	return next, nil
+}
+
+func (s *WorkbenchService) effectiveDevProfile(openID string) model.DeveloperProfile {
+	dev := s.GetDevProfile(openID)
+	if s.projectID != "" {
+		dev.Repos, dev.Git = nil, model.GitProfile{}
+	}
+	project := s.GetProjectDevProfile(openID)
+	if project.Server.Host != "" {
+		dev.Server = project.Server
+	}
+	if project.Repos != nil {
+		dev.Repos, dev.Git = project.Repos, project.Git
+	}
+	if project.DeveloperName != "" {
+		dev.DeveloperName = project.DeveloperName
+	}
+	if project.ParentField != "" {
+		dev.ParentField = project.ParentField
+	}
+	if dev.Server.Host == "" {
+		if p := s.GetProject(s.projectID); p != nil {
+			dev.Server.Host = p.ServerHost
+		}
+	}
+	if len(dev.Repos) == 0 {
+		if p := s.GetProject(s.projectID); p != nil && p.RepoURL != "" {
+			dev.Repos = []model.GitProfile{{ID: "project", Name: p.Name, RepoURL: p.RepoURL, Default: true}}
+			dev.NormalizeRepos()
+		}
+	}
+	return dev
+}
+
+func (s *WorkbenchService) EffectiveDevProfile(openID string) model.DeveloperProfile {
+	return s.effectiveDevProfile(openID)
+}
+
 func (s *WorkbenchService) FilterName(actor Actor) string {
-	if p := s.store.GetDevProfile(actor.OpenID); p != nil && strings.TrimSpace(p.DeveloperName) != "" {
-		return strings.TrimSpace(p.DeveloperName)
+	if label := strings.TrimSpace(s.effectiveDevProfile(actor.OpenID).DeveloperName); label != "" {
+		return label
 	}
 	return actor.Name
 }

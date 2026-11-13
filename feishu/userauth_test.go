@@ -560,7 +560,7 @@ func TestGetFieldOptionsAndUpdateRecordSelect(t *testing.T) {
 		t.Fatalf("non-select field should error")
 	}
 
-	if err := b.UpdateRecordSelect("rec1", "开发状态", "进行中 50%"); err != nil {
+	if name, err := b.UpdateRecordSelect("rec1", "开发状态", "o2"); err != nil || name != "进行中 50%" {
 		t.Fatalf("UpdateRecordSelect: %v", err)
 	}
 	mu.Lock()
@@ -570,7 +570,7 @@ func TestGetFieldOptionsAndUpdateRecordSelect(t *testing.T) {
 		t.Fatalf("single select written = %v", fields["开发状态"])
 	}
 
-	err = b.UpdateRecordSelect("rec1", "开发状态", "开发中")
+	_, err = b.UpdateRecordSelect("rec1", "开发状态", "开发中")
 	if err == nil || !strings.Contains(err.Error(), "多维表格【开发状态】无此选项：开发中") {
 		t.Fatalf("expected invalid option error, got %v", err)
 	}
@@ -578,7 +578,7 @@ func TestGetFieldOptionsAndUpdateRecordSelect(t *testing.T) {
 		t.Fatalf("invalid option must not PUT, put calls = %d", n)
 	}
 
-	if err := b.UpdateRecordSelect("rec1", "标签", "后端"); err != nil {
+	if _, err := b.UpdateRecordSelect("rec1", "标签", "后端"); err != nil {
 		t.Fatalf("UpdateRecordSelect(multi): %v", err)
 	}
 	mu.Lock()
@@ -674,5 +674,39 @@ func TestDeleteDoc(t *testing.T) {
 	cfg.Server.Mock = true
 	if err := NewDriveSecureService(newUserAuthedClient(cfg), cfg).DeleteDoc("doxDENIED"); err != nil {
 		t.Errorf("mock 模式应直接成功: %v", err)
+	}
+}
+
+func TestRequestRateLimitRetries(t *testing.T) {
+	var calls atomic.Int32
+	remote := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		switch calls.Add(1) {
+		case 1:
+			writeJSON(w, http.StatusTooManyRequests, map[string]any{"code": 0})
+		case 2, 3:
+			writeJSON(w, http.StatusOK, map[string]any{"code": 99991400})
+		default:
+			writeJSON(w, http.StatusOK, map[string]any{"code": 0})
+		}
+	}))
+	defer remote.Close()
+	client := newUserAuthedClient(newTestConfig(remote.URL))
+	data, err := client.DoUserRequest(http.MethodGet, "/test", nil)
+	if err != nil || responseCode(data) != 0 || calls.Load() != 4 {
+		t.Fatalf("request = %s, %v after %d attempts", data, err, calls.Load())
+	}
+}
+
+func TestRequestMonthlyQuotaDoesNotRetry(t *testing.T) {
+	var calls atomic.Int32
+	remote := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		calls.Add(1)
+		writeJSON(w, http.StatusTooManyRequests, map[string]any{"code": 99991403})
+	}))
+	defer remote.Close()
+	client := newUserAuthedClient(newTestConfig(remote.URL))
+	_, err := client.DoUserRequest(http.MethodGet, "/test", nil)
+	if err == nil || calls.Load() != 1 {
+		t.Fatalf("monthly quota result: %v after %d attempts", err, calls.Load())
 	}
 }
