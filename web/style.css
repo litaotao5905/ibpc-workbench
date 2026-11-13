@@ -2533,3 +2533,51 @@ img.cell-thumb:hover { transform: scale(1.06); box-shadow: 0 4px 12px rgba(16, 2
 .conversation-summary-dialog [role="status"] { min-height: 1.5em; }
 
 .ws-refresh-bar { padding: 8px; font-size: .75rem; }
+
+#glBtnCreate[hidden] { display: none; }
+.gl-ai-assist { padding-bottom: 12px; border-bottom: 1px solid var(--border); }
+.gl-ai-assist [role="status"] { min-height: 1.4em; margin: 0; color: var(--text-2); }
+#filePreviewModal {
+  box-sizing: border-box;
+  width: 100%;
+  height: 100%;
+  max-width: none;
+  max-height: none;
+  margin: 0;
+  padding: 0;
+  border: 0;
+  background: var(--surface, #fff);
+  color: var(--text-1, #172032);
+}
+#filePreviewModal[open] { display: flex; flex-direction: column; }
+#filePreviewModal::backdrop { background: #162132; }
+.file-preview-header {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  padding: 10px 14px;
+  border-bottom: 1px solid var(--border, #dce2eb);
+}
+.file-preview-header h3 { flex: 1; min-width: 0; margin: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+#filePreviewToolbar:empty, #filePreviewStatus:empty { display: none; }
+#filePreviewToolbar select { max-width: min(26vw, 220px); }
+#filePreviewStatus { margin: 8px 14px; }
+#filePreviewBody { flex: 1; min-height: 0; overflow: auto; }
+.file-preview-frame { display: block; width: 100%; height: 100%; border: 0; }
+.file-preview-code {
+  width: max-content;
+  min-width: 100%;
+  margin: 0;
+  padding: 12px 16px 12px 62px;
+  font: 13px/1.65 ui-monospace, monospace;
+}
+.file-preview-code li { padding: 0 12px; white-space: pre; }
+.file-preview-code li::marker { color: #59677c; }
+.file-preview-token-keyword { color: #6840a5; }
+.file-preview-token-string { color: #086748; }
+.file-preview-token-number { color: #a24222; }
+.file-preview-token-comment { color: #59677c; }
+.file-preview-sheet { border-collapse: collapse; margin: 12px; white-space: pre-wrap; font-size: 13px; }
+.file-preview-sheet :is(th, td) { border: 1px solid #cbd5e1; padding: 5px 9px; min-width: 36px; }
+.file-preview-sheet th { background: #eef2f7; color: #233247; }
+.file-preview-sheet thead th { position: sticky; top: 0; }

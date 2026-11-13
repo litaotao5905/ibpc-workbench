@@ -86,6 +86,9 @@ func do(mux *http.ServeMux, method, target, body string, cookie *http.Cookie) *h
 		rdr = strings.NewReader(body)
 	}
 	req := httptest.NewRequest(method, target, rdr)
+	if target == "/api/auth/mock-login" {
+		req.RemoteAddr, req.Host = "127.0.0.1:12345", "localhost"
+	}
 	if method != http.MethodGet && method != http.MethodHead {
 		req.Header.Set("Content-Type", "application/json")
 	}
@@ -163,8 +166,8 @@ func TestOAuthLoginSessionAndRejectStranger(t *testing.T) {
 	if me.Code != http.StatusOK || !strings.Contains(me.Body.String(), model.SeedAdminOpenID) || !strings.Contains(me.Body.String(), `"role":"admin"`) {
 		t.Fatalf("当前用户不对: %d %s", me.Code, me.Body.String())
 	}
-	if auth := h.svc.GetUserAuth(); auth == nil || auth.OpenID != model.SeedAdminOpenID || auth.AccessToken == "" {
-		t.Fatalf("登录应同时保存该用户的个人令牌: %+v", auth)
+	if !h.svc.HasPersonalAuthorization(model.SeedAdminOpenID) {
+		t.Fatal("登录应同时保存该用户的个人令牌")
 	}
 
 	// 未开通的飞书账号不能登录，也不留令牌
@@ -184,7 +187,7 @@ func TestOAuthLoginSessionAndRejectStranger(t *testing.T) {
 	if cookieFrom(denied) != nil {
 		t.Fatal("拒绝登录不应下发会话")
 	}
-	if auth := h.svc.GetUserAuth(); auth != nil && auth.OpenID == "ou_ffffffffffffffffffffffffffffffff" {
+	if h.svc.HasPersonalAuthorization("ou_ffffffffffffffffffffffffffffffff") {
 		t.Fatal("未开通用户的令牌不应留下")
 	}
 }

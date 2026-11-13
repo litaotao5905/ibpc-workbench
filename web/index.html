@@ -6,7 +6,7 @@
   <meta name="format-detection" content="telephone=no">
   <meta name="theme-color" content="#3370FF">
   <title>iBPC 开发工作台 - 百胜集团人才发展与蓝筹数字化系统</title>
-  <link rel="stylesheet" href="/style.css?v=20261113footer">
+  <link rel="stylesheet" href="/style.css?v=20261113phase2">
   <link rel="stylesheet" href="/mobile.css?v=20261102yum">
   <link rel="icon" type="image/png" sizes="32x32" href="/favicon-yumchina.png?v=20261102yum">
   <link rel="icon" type="image/png" sizes="64x64" href="/icons/icon-64.png?v=20261102yum">
@@ -212,10 +212,11 @@
         <header class="page-header">
           <div class="header-title-group">
             <h2 id="glTitle">清单</h2>
-            <span class="header-desc" id="glDesc">飞书多维表格只读清单，数据每 5 分钟后台同步</span>
+            <span class="header-desc" id="glDesc">飞书多维表格清单，数据每 5 分钟后台同步</span>
           </div>
           <div class="header-right">
             <span class="sync-time-badge gl-sync-meta" id="glSyncMeta">上次同步: -</span>
+            <button type="button" id="glBtnCreate" class="btn btn-primary" hidden>＋ 新建条目</button>
             <button id="glBtnSync" class="btn btn-primary" title="立即从飞书多维表格同步这张清单">
               <svg class="i" width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round">
                 <polyline points="23 4 23 10 17 10"></polyline>
@@ -793,7 +794,7 @@
 
 请评估对代码的影响："></textarea>
                 </div>
-                <label class="gl-check"><input type="checkbox" id="glFEditable" /> 允许编辑 <span class="label-sub">（本期仅保存配置，页面仍只读）</span></label>
+                <label class="gl-check"><input type="checkbox" id="glFEditable" /> 允许新建和编辑条目</label>
                 <label class="gl-check"><input type="checkbox" id="glFDispatch" checked /> 允许发起会话</label>
                 <div class="gl-form-actions">
                   <button type="button" class="btn btn-secondary btn-sm" id="glFCancel">取消</button>
@@ -850,13 +851,31 @@
         <h3 id="glEditTitle">编辑记录</h3>
         <button type="button" class="modal-close" id="glEditClose" aria-label="关闭">&times;</button>
       </header>
-      <div class="edit-drawer-tip">保存后会直接回写飞书多维表格；文本 / 数字 / 日期 / 单选可改，其余字段只读。</div>
-      <div class="edit-drawer-body" id="glEditBody"></div>
+      <div class="edit-drawer-body">
+        <div class="form-group gl-ai-assist">
+          <label for="glAssistText">AI 智能填单</label>
+          <textarea id="glAssistText" rows="3" maxlength="8000" placeholder="粘贴需求或问题描述"></textarea>
+          <button type="button" class="btn btn-secondary btn-sm" id="glAssistRun">识别并填入</button>
+          <p id="glAssistStatus" role="status"></p>
+        </div>
+        <div id="glEditBody"></div>
+      </div>
       <footer class="edit-drawer-foot">
         <button type="button" class="btn btn-secondary" id="glEditCancel">取消</button>
         <button type="button" class="btn btn-primary" id="glEditSave">保存</button>
       </footer>
     </aside>
+
+    <dialog id="filePreviewModal" aria-labelledby="filePreviewTitle">
+      <div class="file-preview-header">
+        <h3 id="filePreviewTitle"></h3>
+        <div id="filePreviewToolbar"></div>
+        <a id="filePreviewDownload" class="btn btn-secondary btn-sm" download>下载原文件</a>
+        <button type="button" id="filePreviewClose" class="btn btn-secondary btn-sm" autofocus>关闭</button>
+      </div>
+      <p id="filePreviewStatus" role="status"></p>
+      <div id="filePreviewBody"></div>
+    </dialog>
 
     <div id="dispatchModal" class="modal-overlay" style="display: none;">
       <div class="modal-card" role="dialog" aria-modal="true" aria-labelledby="dispatchModalTitle">
@@ -925,7 +944,8 @@
     <div class="img-viewer-cap" id="imgViewerCap"></div>
   </div>
 
-  <script src="/app.js?v=20261113pager"></script>
+  <script src="/file-preview.js"></script>
+  <script src="/app.js?v=20261113phase2"></script>
   <script src="/mobile.js?v=20261101bind"></script>
 </body>
 </html>

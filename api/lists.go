@@ -100,6 +100,10 @@ func (h *Handler) handleListByID(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	switch action {
+	case "records":
+		h.handleNewListRecord(w, r, id)
+	case "ai-assist":
+		h.handleListAIAssist(w, r, id)
 	case "":
 		h.handleListDef(w, r, id)
 	case "data":

@@ -183,3 +183,34 @@ func TestSessionExpiry(t *testing.T) {
 		t.Fatal("过期会话不应再解析出用户")
 	}
 }
+
+func TestSaveRefreshedUserAuthKeepsNewGrant(t *testing.T) {
+	store, err := NewStore(t.TempDir())
+	if err != nil {
+		t.Fatal(err)
+	}
+	old := model.FeishuUserAuth{OpenID: model.SeedAdminOpenID, AccessToken: "old", AuthorizedAt: time.Now()}
+	if err := store.SaveUserAuth(&old); err != nil {
+		t.Fatal(err)
+	}
+	newGrant := old
+	newGrant.AuthorizedAt = old.AuthorizedAt.Add(time.Second)
+	newGrant.AccessToken = "new-grant"
+	if err := store.SaveUserAuth(&newGrant); err != nil {
+		t.Fatal(err)
+	}
+	old.AccessToken = "old-refreshed"
+	if err := store.SaveRefreshedUserAuth(&old); err != nil {
+		t.Fatal(err)
+	}
+	if got := store.GetUserAuthByOpenID(old.OpenID); got == nil || got.AccessToken != "new-grant" {
+		t.Fatal("stale refresh replaced a newly bound grant")
+	}
+	newGrant.AccessToken = "new-refreshed"
+	if err := store.SaveRefreshedUserAuth(&newGrant); err != nil {
+		t.Fatal(err)
+	}
+	if got := store.GetUserAuthByOpenID(old.OpenID); got == nil || got.AccessToken != "new-refreshed" {
+		t.Fatal("refresh of the current grant was not saved")
+	}
+}

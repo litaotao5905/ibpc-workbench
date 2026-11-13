@@ -100,37 +100,70 @@ func (b *BitableService) FetchGenericTable(appToken, tableID, viewID string) ([]
 	if err != nil {
 		return nil, nil, err
 	}
+	records := make([]model.ListRecord, 0, len(items))
+	types := genericFieldTypes(fields)
+	for _, item := range items {
+		records = append(records, genericListRecord(item, types))
+	}
+	return fields, records, nil
+}
+
+// CreateGenericRecord writes one record to the selected table and returns its current values.
+func (b *BitableService) CreateGenericRecord(appToken, tableID, clientToken string, fields []model.ListField, values map[string]any) (model.ListRecord, error) {
+	path := fmt.Sprintf("/open-apis/bitable/v1/apps/%s/tables/%s/records?client_token=%s",
+		url.PathEscape(appToken), url.PathEscape(tableID), url.QueryEscape(clientToken))
+	raw, err := b.client.DoRequest("POST", path, map[string]any{"fields": values})
+	if err != nil {
+		return model.ListRecord{}, requestErr("新增多维表格记录", err)
+	}
+	var out struct {
+		Code int    `json:"code"`
+		Msg  string `json:"msg"`
+		Data struct {
+			Record bitableRecordItem `json:"record"`
+		} `json:"data"`
+	}
+	if err := json.Unmarshal(raw, &out); err != nil {
+		return model.ListRecord{}, fmt.Errorf("解析新增记录响应失败: %w", err)
+	}
+	if out.Code != 0 || out.Data.Record.RecordID == "" {
+		return model.ListRecord{}, fmt.Errorf("新增多维表格记录失败 [code=%d]: %s", out.Code, out.Msg)
+	}
+	return genericListRecord(out.Data.Record, genericFieldTypes(fields)), nil
+}
+
+func genericFieldTypes(fields []model.ListField) map[string]int {
 	types := make(map[string]int, len(fields))
 	for _, field := range fields {
 		types[field.Name] = field.Type
 	}
-	records := make([]model.ListRecord, 0, len(items))
-	for _, it := range items {
-		rec := model.ListRecord{RecordID: it.RecordID, Fields: map[string]string{}}
-		for k, v := range it.Fields {
-			if s := FormatCellValue(v, types[k]); s != "" {
-				rec.Fields[k] = s
+	return types
+}
+
+func genericListRecord(it bitableRecordItem, types map[string]int) model.ListRecord {
+	rec := model.ListRecord{RecordID: it.RecordID, Fields: map[string]string{}}
+	for k, v := range it.Fields {
+		if s := FormatCellValue(v, types[k]); s != "" {
+			rec.Fields[k] = s
+		}
+		switch types[k] {
+		case 15: // 超链接：页面渲染成可点击链接
+			if link := cellHyperlink(v); link != "" {
+				if rec.Links == nil {
+					rec.Links = map[string]string{}
+				}
+				rec.Links[k] = link
 			}
-			switch types[k] {
-			case 15: // 超链接：页面渲染成可点击链接
-				if link := cellHyperlink(v); link != "" {
-					if rec.Links == nil {
-						rec.Links = map[string]string{}
-					}
-					rec.Links[k] = link
+		case 17: // 附件：页面按扩展名把图片渲染成缩略图
+			if imgs := cellImages(v); len(imgs) > 0 {
+				if rec.Images == nil {
+					rec.Images = map[string][]model.ListImage{}
 				}
-			case 17: // 附件：页面按扩展名把图片渲染成缩略图
-				if imgs := cellImages(v); len(imgs) > 0 {
-					if rec.Images == nil {
-						rec.Images = map[string][]model.ListImage{}
-					}
-					rec.Images[k] = imgs
-				}
+				rec.Images[k] = imgs
 			}
 		}
-		records = append(records, rec)
 	}
-	return fields, records, nil
+	return rec
 }
 
 // cellHyperlink 取超链接字段的地址：正常值是 {link,text}；公式/查找引用外层还有 {type,value}。

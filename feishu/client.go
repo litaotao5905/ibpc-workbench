@@ -122,6 +122,7 @@ func bodyTokenInvalid(respData []byte) bool {
 
 // GetTenantAccessToken 获取企业自建应用访问凭据（自动缓存与续期）
 func (c *Client) GetTenantAccessToken() (string, error) {
+	snapshot := c.cfg.Snapshot()
 	c.tokenMu.RLock()
 	if c.tenantToken != "" && time.Now().Before(c.tokenExpiry) {
 		token := c.tenantToken
@@ -138,13 +139,13 @@ func (c *Client) GetTenantAccessToken() (string, error) {
 		return c.tenantToken, nil
 	}
 
-	appID := c.cfg.Feishu.AppID
-	appSecret := c.cfg.Feishu.AppSecret
+	appID := snapshot.Feishu.AppID
+	appSecret := snapshot.Feishu.AppSecret
 	if appID == "" || appSecret == "" {
 		return "", fmt.Errorf("飞书 app_id 或 app_secret 未配置")
 	}
 
-	url := fmt.Sprintf("%s/open-apis/auth/v3/tenant_access_token/internal", c.cfg.Feishu.BaseURL)
+	url := fmt.Sprintf("%s/open-apis/auth/v3/tenant_access_token/internal", snapshot.Feishu.BaseURL)
 	reqBody := map[string]string{
 		"app_id":     appID,
 		"app_secret": appSecret,
@@ -551,7 +552,7 @@ func (c *Client) requestWithToken(method, path string, body any, token string) (
 		bodyReader = bytes.NewReader(b)
 	}
 
-	url := fmt.Sprintf("%s%s", c.cfg.Feishu.BaseURL, path)
+	url := fmt.Sprintf("%s%s", c.cfg.Snapshot().Feishu.BaseURL, path)
 	req, err := http.NewRequest(method, url, bodyReader)
 	if err != nil {
 		return nil, err, 0
@@ -660,7 +661,7 @@ func (c *Client) DoUserRequestRaw(method, path string, maxBytes int64) ([]byte, 
 
 // doRawWithToken 指定令牌发送无请求体的请求，读取至多 maxBytes 字节的二进制响应
 func (c *Client) doRawWithToken(method, path, token string, maxBytes int64) ([]byte, string, error) {
-	req, err := http.NewRequest(method, c.cfg.Feishu.BaseURL+path, nil)
+	req, err := http.NewRequest(method, c.cfg.Snapshot().Feishu.BaseURL+path, nil)
 	if err != nil {
 		return nil, "", err
 	}
@@ -756,7 +757,7 @@ func (c *Client) multipartWithToken(path string, fields map[string]string, fileF
 	if err := mw.Close(); err != nil {
 		return nil, err
 	}
-	req, err := http.NewRequest("POST", c.cfg.Feishu.BaseURL+path, &buf)
+	req, err := http.NewRequest("POST", c.cfg.Snapshot().Feishu.BaseURL+path, &buf)
 	if err != nil {
 		return nil, err
 	}

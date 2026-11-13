@@ -38,7 +38,7 @@ type TaskTableWrite struct {
 // 表或字段不存在时返回 ErrTaskTableNotFound（包装了原因）。
 func (b *BitableService) ResolveTaskTable(tc config.TaskTableConfig) (string, error) {
 	tc = tc.WithDefaults()
-	appToken := b.cfg.Bitable.AppToken
+	appToken := b.cfg.Snapshot().Bitable.AppToken
 	if appToken == "" {
 		return "", fmt.Errorf("%w：多维表格 app_token 未配置", ErrTaskTableNotFound)
 	}
@@ -89,7 +89,7 @@ func (b *BitableService) ResolveTaskTable(tc config.TaskTableConfig) (string, er
 // ListTaskTableRows 拉取「开发任务」表全部行
 func (b *BitableService) ListTaskTableRows(tableID string, tc config.TaskTableConfig) ([]TaskTableRow, error) {
 	tc = tc.WithDefaults()
-	records, err := b.listRecords(b.cfg.Bitable.AppToken, tableID, "", "开发任务表记录")
+	records, err := b.listRecords(b.cfg.Snapshot().Bitable.AppToken, tableID, "", "开发任务表记录")
 	if err != nil {
 		return nil, err
 	}
@@ -133,7 +133,7 @@ type batchRecordsResp struct {
 }
 
 func (b *BitableService) postRecordsBatch(tableID, action string, records []map[string]interface{}) (*batchRecordsResp, error) {
-	path := fmt.Sprintf("/open-apis/bitable/v1/apps/%s/tables/%s/records/%s", url.PathEscape(b.cfg.Bitable.AppToken), url.PathEscape(tableID), action)
+	path := fmt.Sprintf("/open-apis/bitable/v1/apps/%s/tables/%s/records/%s", url.PathEscape(b.cfg.Snapshot().Bitable.AppToken), url.PathEscape(tableID), action)
 	respBytes, err := b.client.DoRequest("POST", path, map[string]interface{}{"records": records})
 	if err != nil {
 		return nil, fmt.Errorf("写入开发任务表失败: %w", err)

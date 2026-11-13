@@ -79,8 +79,9 @@ type FeishuTopic struct {
 
 // ResolveChatID 自动根据群名称或已配置的 chat_id 动态定位目标协同群（找不到时返回错误，不回退到硬编码群）
 func (s *IMService) ResolveChatID() (string, error) {
+	snapshot := s.cfg.Snapshot()
 	// 1. 如果配置了具体的群 ID，优先直接使用
-	if id := strings.TrimSpace(s.cfg.Feishu.GroupChatID); id != "" {
+	if id := strings.TrimSpace(snapshot.Feishu.GroupChatID); id != "" {
 		return id, nil
 	}
 
@@ -90,7 +91,7 @@ func (s *IMService) ResolveChatID() (string, error) {
 		return s.resolvedChatID, nil
 	}
 
-	targetName := strings.TrimSpace(s.cfg.Feishu.GroupName)
+	targetName := strings.TrimSpace(snapshot.Feishu.GroupName)
 	if targetName == "" {
 		targetName = "【百胜iBPC实施项目】呆呆鸟"
 	}
@@ -343,6 +344,7 @@ func (s *IMService) SendThreadReply(rootMessageID, text string) (string, error) 
 
 // FetchGroupTopics 从飞书群拉取最新的话题帖子列表
 func (s *IMService) FetchGroupTopics(chatID string) ([]*FeishuTopic, error) {
+	snapshot := s.cfg.Snapshot()
 	if chatID == "" {
 		var err error
 		chatID, err = s.ResolveChatID()
@@ -389,13 +391,13 @@ func (s *IMService) FetchGroupTopics(chatID string) ([]*FeishuTopic, error) {
 			senderName, senderAvatar = s.userLookup(it.Sender.ID)
 		}
 		if senderName == "" {
-			if it.Sender.ID != "" && it.Sender.ID == s.cfg.Feishu.MyUserID && s.cfg.Feishu.MyUserName != "" {
-				senderName = s.cfg.Feishu.MyUserName
+			if it.Sender.ID != "" && it.Sender.ID == snapshot.Feishu.MyUserID && snapshot.Feishu.MyUserName != "" {
+				senderName = snapshot.Feishu.MyUserName
 				if s.userLookup != nil {
 					_, senderAvatar = s.userLookup(senderName)
 				}
 			} else if it.Sender.SenderType == "app" || strings.Contains(it.Sender.ID, "cli_") {
-				senderName = s.cfg.Feishu.BotName
+				senderName = snapshot.Feishu.BotName
 				if senderName == "" {
 					senderName = "呆呆鸟"
 				}
@@ -865,8 +867,9 @@ func (s *IMService) renderMergeForwardItems(topID string, items []rawFeishuMessa
 
 // senderDisplay 合并转发子消息的发送者显示名与类型（bot / user）
 func (s *IMService) senderDisplay(raw rawFeishuMessage) (string, string) {
-	if raw.Sender.SenderType == "app" || (raw.Sender.ID != "" && raw.Sender.ID == s.cfg.Feishu.BotUserID) || strings.Contains(raw.Sender.ID, "cli_") {
-		name := s.cfg.Feishu.BotName
+	snapshot := s.cfg.Snapshot()
+	if raw.Sender.SenderType == "app" || (raw.Sender.ID != "" && raw.Sender.ID == snapshot.Feishu.BotUserID) || strings.Contains(raw.Sender.ID, "cli_") {
+		name := snapshot.Feishu.BotName
 		if name == "" {
 			name = "呆呆鸟"
 		}
@@ -877,13 +880,14 @@ func (s *IMService) senderDisplay(raw rawFeishuMessage) (string, string) {
 			return name, "user"
 		}
 	}
-	if raw.Sender.ID != "" && raw.Sender.ID == s.cfg.Feishu.MyUserID && s.cfg.Feishu.MyUserName != "" {
-		return s.cfg.Feishu.MyUserName, "user"
+	if raw.Sender.ID != "" && raw.Sender.ID == snapshot.Feishu.MyUserID && snapshot.Feishu.MyUserName != "" {
+		return snapshot.Feishu.MyUserName, "user"
 	}
 	return "项目协作者", "user"
 }
 
 func (s *IMService) parseFeishuMessage(raw rawFeishuMessage) *model.Message {
+	snapshot := s.cfg.Snapshot()
 	msg := &model.Message{
 		ID:          raw.MessageID,
 		FeishuMsgID: raw.MessageID,
@@ -901,9 +905,9 @@ func (s *IMService) parseFeishuMessage(raw rawFeishuMessage) *model.Message {
 	if raw.MsgType == "system" {
 		msg.SenderType = "system"
 		msg.SenderName = "系统消息"
-	} else if raw.Sender.SenderType == "app" || raw.Sender.ID == s.cfg.Feishu.BotUserID || strings.Contains(raw.Sender.ID, "cli_") {
+	} else if raw.Sender.SenderType == "app" || raw.Sender.ID == snapshot.Feishu.BotUserID || strings.Contains(raw.Sender.ID, "cli_") {
 		msg.SenderType = "bot"
-		msg.SenderName = s.cfg.Feishu.BotName
+		msg.SenderName = snapshot.Feishu.BotName
 		if msg.SenderName == "" {
 			msg.SenderName = "呆呆鸟"
 		}
@@ -913,8 +917,8 @@ func (s *IMService) parseFeishuMessage(raw rawFeishuMessage) *model.Message {
 		msg.SenderName = "项目协作者"
 		// 不再写死某个人的 Open ID / 姓名 / 头像：名字与头像一律按 Open ID 反查（工作台成员、通讯录），
 		// 只有反查不到时，才对配置里的「当前开发者」兜底用配置的名字。
-		if s.cfg.Feishu.MyUserID != "" && raw.Sender.ID == s.cfg.Feishu.MyUserID && s.cfg.Feishu.MyUserName != "" {
-			msg.SenderName = s.cfg.Feishu.MyUserName
+		if snapshot.Feishu.MyUserID != "" && raw.Sender.ID == snapshot.Feishu.MyUserID && snapshot.Feishu.MyUserName != "" {
+			msg.SenderName = snapshot.Feishu.MyUserName
 		}
 		if s.userLookup != nil {
 			if name, avatar := s.userLookup(raw.Sender.ID); name != "" || avatar != "" {

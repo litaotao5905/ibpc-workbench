@@ -1,7 +1,6 @@
 package service
 
 import (
-	"io"
 	"crypto/sha256"
 	"encoding/hex"
 	"errors"
@@ -11,6 +10,7 @@ import (
 	"net/url"
 	"os"
 	"path/filepath"
+	"regexp"
 	"sort"
 	"strings"
 	"sync"
@@ -56,9 +56,9 @@ func withResourceURLs(convID string, msgs []*model.Message) []*model.Message {
 	return msgs
 }
 
-// mediaCachePath 资源磁盘缓存路径：<data_dir>/media/sha256(msgID|key|type)
-func mediaCachePath(dataDir, msgID, key, typ string) string {
-	sum := sha256.Sum256([]byte(msgID + "\x00" + key + "\x00" + typ))
+// mediaCachePath keeps cached attachments under the identity that downloaded them.
+func mediaCachePath(dataDir, openID, msgID, key, typ string) string {
+	sum := sha256.Sum256([]byte(openID + "\x00" + msgID + "\x00" + key + "\x00" + typ))
 	return filepath.Join(dataDir, "media", hex.EncodeToString(sum[:]))
 }
 
@@ -77,7 +77,7 @@ func resourceContentType(typ string, data []byte) string {
 }
 
 // GetMessageResource 资源代理：校验消息属于该会话且消息内容引用了该资源后，优先读本地磁盘缓存，未命中再以本人身份从飞书下载并缓存
-func (s *WorkbenchService) GetMessageResource(convID, msgID, key, typ string) (*MessageResource, error) {
+func (s *WorkbenchService) GetMessageResource(openID, convID, msgID, key, typ string) (*MessageResource, error) {
 	if typ != feishu.ResTypeImage && typ != feishu.ResTypeFile {
 		return nil, ErrResourceBadRequest
 	}
@@ -98,11 +98,12 @@ func (s *WorkbenchService) GetMessageResource(convID, msgID, key, typ string) (*
 		return nil, ErrResourceNotFound
 	}
 
+	if s.client.GetUserAuth() == nil {
+		return nil, feishu.ErrUserAuthRequired
+	}
 	dataDir := s.cfg.Snapshot().Server.DataDir
-	cachePath := mediaCachePath(dataDir, msgID, key, typ)
-	if data, err := os.ReadFile(cachePath); err == nil && len(data) > 0 {
-		now := time.Now()
-		_ = os.Chtimes(cachePath, now, now) // 修改时间即「最近访问时间」，淘汰按它排
+	cachePath := mediaCachePath(dataDir, openID, msgID, key, typ)
+	if data := readMediaCache(cachePath); len(data) > 0 {
 		return &MessageResource{Data: data, ContentType: resourceContentType(typ, data), Cached: true}, nil
 	}
 
@@ -116,11 +117,7 @@ func (s *WorkbenchService) GetMessageResource(convID, msgID, key, typ string) (*
 	if len(data) == 0 {
 		return nil, fmt.Errorf("飞书返回的资源为空")
 	}
-	if err := writeMediaCache(cachePath, data); err != nil {
-		log.Printf("⚠️ 写入消息资源缓存失败（不影响本次返回）: %v", err)
-	} else {
-		go pruneMediaCacheAsync(filepath.Dir(cachePath))
-	}
+	cacheMedia(cachePath, data)
 	return &MessageResource{Data: data, ContentType: resourceContentType(typ, data)}, nil
 }
 
@@ -192,23 +189,56 @@ func (s *WorkbenchService) ConversationFiles(convID string) ([]feishu.ConvFile, 
 	return files, nil
 }
 
-// 资源缓存上限：总大小 1GB，按最近访问时间（文件修改时间，命中时刷新）淘汰最久未用的；超过 30 天未访问的直接删除
+// 资源缓存上限：总大小 500 MiB，按最近访问时间（文件修改时间，命中时刷新）淘汰最久未用的；超过 30 天未访问的直接删除
 const (
-	mediaCacheMaxBytes = int64(1) << 30
+	mediaCacheMaxBytes = 500 << 20
 	mediaCacheMaxAge   = 30 * 24 * time.Hour
 )
 
 var mediaPruneMu sync.Mutex
 
-func pruneMediaCacheAsync(dir string) {
-	if !mediaPruneMu.TryLock() {
-		return // 已有清理在跑
-	}
+func readMediaCache(path string) []byte {
+	mediaPruneMu.Lock()
 	defer mediaPruneMu.Unlock()
-	if n, err := pruneMediaCache(dir, mediaCacheMaxBytes, mediaCacheMaxAge, time.Now()); err != nil {
-		log.Printf("⚠️ 清理消息资源缓存失败: %v", err)
-	} else if n > 0 {
-		log.Printf("🧹 消息资源缓存淘汰 %d 个文件", n)
+	info, err := os.Stat(path)
+	if err != nil || !info.Mode().IsRegular() || info.Size() > 30<<20 {
+		return nil
+	}
+	now := time.Now()
+	if now.Sub(info.ModTime()) > mediaCacheMaxAge {
+		_ = os.Remove(path)
+		return nil
+	}
+	data, err := os.ReadFile(path)
+	if err != nil {
+		return nil
+	}
+	_ = os.Chtimes(path, now, now)
+	return data
+}
+
+func cleanupMediaCache(dataDir string) {
+	mediaPruneMu.Lock()
+	defer mediaPruneMu.Unlock()
+	pruneMediaDirectory(filepath.Join(dataDir, "media"))
+}
+
+func cacheMedia(path string, data []byte) {
+	mediaPruneMu.Lock()
+	defer mediaPruneMu.Unlock()
+	if int64(len(data)) > mediaCacheMaxBytes {
+		return
+	}
+	if err := writeMediaCache(path, data); err != nil {
+		log.Printf("写入媒体缓存失败: %v", err)
+		return
+	}
+	pruneMediaDirectory(filepath.Dir(path))
+}
+
+func pruneMediaDirectory(dir string) {
+	if _, err := pruneMediaCache(dir, mediaCacheMaxBytes, mediaCacheMaxAge, time.Now()); err != nil {
+		log.Printf("清理媒体缓存失败: %v", err)
 	}
 }
 
@@ -263,61 +293,35 @@ func pruneMediaCache(dir string, maxBytes int64, maxAge time.Duration, now time.
 	return removed, nil
 }
 
-// GetExternalMediaResource 下载并缓存任意飞书 Drive/Bitable 附件媒体文件
-func (s *WorkbenchService) GetExternalMediaResource(rawURL string) (*MessageResource, error) {
-	sum := sha256.Sum256([]byte(rawURL))
-	cacheKey := hex.EncodeToString(sum[:])
-	cacheFile := filepath.Join(s.cfg.Server.DataDir, "media", "ext_" + cacheKey)
+// Only file and media downloads are proxied. Other authenticated Feishu APIs keep their own handlers.
+var mediaDownloadPath = regexp.MustCompile(`^/open-apis/drive/v1/(files|medias)/[a-zA-Z0-9_-]+/download$`)
 
-	// 1. 优先读本地磁盘缓存
-	if data, err := os.ReadFile(cacheFile); err == nil && len(data) > 0 {
-		return &MessageResource{
-			Data:        data,
-			ContentType: resourceContentType(feishu.ResTypeImage, data),
-			Cached:      true,
-		}, nil
+func (s *WorkbenchService) GetExternalMediaResource(openID, rawURL string) (*MessageResource, error) {
+	target, err := url.Parse(rawURL)
+	if err != nil || target.Scheme != "https" || target.Host != "open.feishu.cn" || target.User != nil ||
+		!mediaDownloadPath.MatchString(target.Path) || target.EscapedPath() != target.Path {
+		return nil, ErrResourceBadRequest
 	}
 
-	// 2. 飞书 OpenAPI 下载，带当前租户/用户 Token
-	token, err := s.client.GetEffectiveToken()
-	if err != nil {
-		return nil, fmt.Errorf("获取飞书访问令牌失败: %w", err)
+	snap := s.cfg.Snapshot()
+	if snap.Server.Mock {
+		return nil, ErrResourceNotFound
 	}
-
-	req, err := http.NewRequest("GET", rawURL, nil)
+	if s.client.GetUserAuth() == nil {
+		return nil, feishu.ErrUserAuthRequired
+	}
+	sum := sha256.Sum256([]byte(openID + "\x00" + rawURL))
+	cacheFile := filepath.Join(snap.Server.DataDir, "media", "ext_"+hex.EncodeToString(sum[:]))
+	if data := readMediaCache(cacheFile); len(data) > 0 {
+		return &MessageResource{Data: data, ContentType: resourceContentType(feishu.ResTypeFile, data), Cached: true}, nil
+	}
+	data, _, err := s.client.DoUserRequestRaw(http.MethodGet, target.RequestURI(), 30<<20)
 	if err != nil {
 		return nil, err
 	}
-	req.Header.Set("Authorization", "Bearer "+token)
-
-	client := &http.Client{Timeout: 30 * time.Second}
-	resp, err := client.Do(req)
-	if err != nil {
-		return nil, fmt.Errorf("请求飞书媒体链接失败: %w", err)
+	if len(data) == 0 {
+		return nil, ErrResourceNotFound
 	}
-	defer resp.Body.Close()
-
-	if resp.StatusCode != http.StatusOK {
-		return nil, fmt.Errorf("飞书媒体返回状态码: %d", resp.StatusCode)
-	}
-
-	data, err := io.ReadAll(io.LimitReader(resp.Body, 30<<20)) // 30MB
-	if err != nil {
-		return nil, fmt.Errorf("读取媒体数据失败: %w", err)
-	}
-
-	ct := resp.Header.Get("Content-Type")
-	if ct == "" || strings.HasPrefix(ct, "text/plain") {
-		ct = resourceContentType(feishu.ResTypeImage, data)
-	}
-
-	// 异步落盘缓存
-	_ = os.MkdirAll(filepath.Dir(cacheFile), 0755)
-	_ = os.WriteFile(cacheFile, data, 0644)
-
-	return &MessageResource{
-		Data:        data,
-		ContentType: ct,
-		Cached:      false,
-	}, nil
+	cacheMedia(cacheFile, data)
+	return &MessageResource{Data: data, ContentType: resourceContentType(feishu.ResTypeFile, data)}, nil
 }

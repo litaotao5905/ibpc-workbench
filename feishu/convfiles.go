@@ -106,7 +106,7 @@ func NormalizeFeishuDocURL(raw string) (string, string, bool) {
 func fileTypeByName(name string) string {
 	ext := strings.ToLower(strings.TrimPrefix(path.Ext(name), "."))
 	switch ext {
-	case "png", "jpg", "jpeg", "gif", "webp", "bmp", "heic":
+	case "png", "jpg", "jpeg", "gif", "webp", "bmp", "heic", "svg", "avif", "ico":
 		return "image"
 	case "pdf":
 		return "pdf"

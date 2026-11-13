@@ -1389,6 +1389,28 @@ func (s *Store) GetUserAuth() *model.FeishuUserAuth {
 func (s *Store) SaveUserAuth(auth *model.FeishuUserAuth) error {
 	s.mu.Lock()
 	defer s.mu.Unlock()
+	return s.saveUserAuthLocked(auth)
+}
+
+// SaveRefreshedUserAuth only updates the authorization that started the refresh.
+// A concurrent OAuth callback may already have replaced it with a new grant.
+func (s *Store) SaveRefreshedUserAuth(auth *model.FeishuUserAuth) error {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	if auth == nil {
+		return nil
+	}
+	current := s.data.UserAuths[auth.OpenID]
+	if current == nil && s.data.UserAuth != nil && s.data.UserAuth.OpenID == auth.OpenID {
+		current = s.data.UserAuth
+	}
+	if current == nil || !current.AuthorizedAt.Equal(auth.AuthorizedAt) {
+		return nil
+	}
+	return s.saveUserAuthLocked(auth)
+}
+
+func (s *Store) saveUserAuthLocked(auth *model.FeishuUserAuth) error {
 	s.ensureMapsLocked()
 	cp := cloneUserAuth(auth)
 	if cp == nil {

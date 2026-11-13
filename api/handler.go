@@ -14,7 +14,6 @@ import (
 	"net/http"
 	"net/url"
 	"slices"
-	"strconv"
 	"strings"
 	"sync"
 	"time"
@@ -49,7 +48,7 @@ const oauthStateTTL = 10 * time.Minute
 // 授权请求与 code 换 token 必须使用同一个、且与开放平台登记逐字一致的值，
 // 因此不再按浏览器 Origin / Host 动态拼装（localhost、orb.local 访问时会导致 20029）。
 func (h *Handler) oauthRedirectURI() string {
-	if v := strings.TrimSpace(h.cfg.Feishu.OAuthRedirectURI); v != "" {
+	if v := strings.TrimSpace(h.cfg.Snapshot().Feishu.OAuthRedirectURI); v != "" {
 		return v
 	}
 	return config.DefaultOAuthRedirectURI
@@ -304,12 +303,19 @@ func (h *Handler) guard(next http.HandlerFunc, public bool) http.HandlerFunc {
 		}
 		// 只读本地数据不能排在飞书令牌锁后面。后台同步（开发清单、话题消息、新消息检查）会占着这把锁打飞书。
 		// 开发清单、字段、状态选项和登录身份都只读缓存；飞书刷新在后台进行，或由「刷新多维表格」显式触发。
-		if r.Method == http.MethodPost && isConversationSummaryPath(r.URL.Path) {
+		listAction := ""
+		if r.Method == http.MethodPost && strings.HasPrefix(r.URL.Path, "/api/lists/") {
+			_, listAction, _ = strings.Cut(strings.Trim(strings.TrimPrefix(r.URL.Path, "/api/lists/"), "/"), "/")
+		}
+		if listAction == "records" || ((r.Method == http.MethodGet || r.Method == http.MethodHead) && r.URL.Query().Get("preview") == "1") {
+			_ = http.NewResponseController(w).SetWriteDeadline(time.Now().Add(syncWriteTimeout))
+		}
+		if r.Method == http.MethodPost && (isConversationSummaryPath(r.URL.Path) || listAction == "ai-assist" || listAction == "sync") {
 			_ = http.NewResponseController(w).SetWriteDeadline(time.Now().Add(syncWriteTimeout))
 			next(w, r)
 			return
 		}
-		if isLocalRead(r) {
+		if isLocalRead(r) || (r.Method == http.MethodPost && r.URL.Path == "/api/feishu/auth/token") {
 			next(w, r)
 			return
 		}
@@ -464,7 +470,7 @@ func (h *Handler) handleHealth(w http.ResponseWriter, r *http.Request) {
 		"status":  "ok",
 		"app":     "iBPC开发工作台",
 		"version": "1.0.0",
-		"mock":    h.cfg.Server.Mock,
+		"mock":    h.cfg.Snapshot().Server.Mock,
 	})
 }
 
@@ -1120,7 +1126,8 @@ func (h *Handler) handleMessageResource(w http.ResponseWriter, r *http.Request, 
 	if typ == "" {
 		typ = feishu.ResTypeImage
 	}
-	res, err := h.svc.GetMessageResource(convID, msgID, key, typ)
+	actor := service.ActorFromUser(userFrom(r))
+	res, err := h.svc.GetMessageResource(actor.OpenID, convID, msgID, key, typ)
 	if err != nil {
 		switch {
 		case errors.Is(err, service.ErrResourceBadRequest):
@@ -1135,19 +1142,7 @@ func (h *Handler) handleMessageResource(w http.ResponseWriter, r *http.Request, 
 		return
 	}
 
-	hdr := w.Header()
-	hdr.Set("Content-Type", res.ContentType)
-	hdr.Set("Content-Length", strconv.Itoa(len(res.Data)))
-	hdr.Set("Cache-Control", "private, max-age=86400")
-	hdr.Set("X-Content-Type-Options", "nosniff")
-	name := sanitizeDownloadName(r.URL.Query().Get("name"), key)
-	// 统一带 sandbox；PDF 不内联预览（Chrome PDF 查看器与 sandbox 冲突），按附件下载
-	hdr.Set("Content-Security-Policy", "default-src 'none'; img-src 'self'; style-src 'unsafe-inline'; sandbox")
-	hdr.Set("Content-Disposition", contentDisposition(res.ContentType, name))
-	w.WriteHeader(http.StatusOK)
-	if r.Method == http.MethodGet {
-		_, _ = w.Write(res.Data)
-	}
+	serveFileResource(w, r, res, sanitizeDownloadName(r.URL.Query().Get("name"), key))
 }
 
 // contentDisposition 图片内联（新标签页可直接预览），其余作为附件下载；文件名同时给 ASCII 兜底与 RFC 5987 UTF-8 编码
@@ -1233,7 +1228,7 @@ func (h *Handler) handleAuthStatus(w http.ResponseWriter, r *http.Request) {
 			"need_reauth":        h.svc.NeedsReauth(),
 			"auth_info":          h.svc.AuthInfo(),
 			"user_auth":          toPublicUserAuth(auth),
-			"app_id":             h.cfg.Feishu.AppID,
+			"app_id":             h.cfg.Snapshot().Feishu.AppID,
 			"oauth_redirect_uri": h.oauthRedirectURI(),
 		},
 	})
@@ -1253,7 +1248,7 @@ func (h *Handler) handleOAuthURL(w http.ResponseWriter, r *http.Request) {
 		"data": map[string]interface{}{
 			"url":          urlStr,
 			"redirect_uri": redirectURI,
-			"app_id":       h.cfg.Feishu.AppID,
+			"app_id":       h.cfg.Snapshot().Feishu.AppID,
 		},
 	})
 }
@@ -1351,7 +1346,7 @@ func (h *Handler) handleBitableTables(w http.ResponseWriter, r *http.Request) {
 		"code": 0,
 		"data": map[string]interface{}{
 			"tables":         tables,
-			"current_target": h.cfg.Bitable.TableID,
+			"current_target": h.cfg.Snapshot().Bitable.TableID,
 			"is_user_auth":   isUserAuth,
 		},
 	})

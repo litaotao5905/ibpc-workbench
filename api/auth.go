@@ -155,10 +155,11 @@ func (h *Handler) handleAuthOptions(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	snap := h.cfg.Snapshot()
+	w.Header().Set("Cache-Control", "no-store")
 	h.json(w, http.StatusOK, map[string]interface{}{
 		"code": 0,
 		"data": map[string]interface{}{
-			"mock":               snap.Server.Mock,
+			"mock":               snap.Server.Mock && isLoopbackRequest(r),
 			"oauth_redirect_uri": h.oauthRedirectURI(),
 			"login_url":          "/api/auth/login",
 			"app_id":             snap.Feishu.AppID,
@@ -204,9 +205,36 @@ func (h *Handler) handleAuthLogin(w http.ResponseWriter, r *http.Request) {
 	http.Redirect(w, r, authURL, http.StatusFound)
 }
 
+func isLoopbackRequest(r *http.Request) bool {
+	isLoopback := func(host string) bool {
+		ip := net.ParseIP(host)
+		return ip.Equal(net.IPv4(127, 0, 0, 1)) || ip.Equal(net.IPv6loopback)
+	}
+	peer, _, err := net.SplitHostPort(r.RemoteAddr)
+	if err != nil || !isLoopback(peer) {
+		return false
+	}
+	// Forwarded requests arriving through a local proxy must not inherit its loopback identity.
+	for _, name := range []string{"Forwarded", "X-Forwarded-For", "X-Real-IP", "CF-Connecting-IP", "True-Client-IP"} {
+		if len(r.Header.Values(name)) > 0 {
+			return false
+		}
+	}
+	host := r.Host
+	if name, _, err := net.SplitHostPort(host); err == nil {
+		host = name
+	}
+	host = strings.Trim(host, "[]")
+	return strings.EqualFold(host, "localhost") || isLoopback(host)
+}
+
 func (h *Handler) handleMockLogin(w http.ResponseWriter, r *http.Request) {
 	if r.Method != http.MethodPost {
 		h.error(w, http.StatusMethodNotAllowed, "Method not allowed")
+		return
+	}
+	if !isLoopbackRequest(r) {
+		h.error(w, http.StatusForbidden, "离线模拟登录仅限本机环回访问")
 		return
 	}
 	user, sess, err := h.svc.MockLogin()
@@ -318,22 +346,12 @@ func (h *Handler) finishBindCallback(w http.ResponseWriter, r *http.Request, cod
 		writeOAuthResultPage(w, http.StatusUnauthorized, false, "请先登录", "绑定个人身份前需要先登录工作台。", "")
 		return
 	}
-	var authName string
-	var bindErr error
-	h.svc.WithActor(user.OpenID, func() {
-		auth, err := h.svc.BindOAuthCode(user.OpenID, code, redirectURI)
-		if err != nil {
-			bindErr = err
-			return
-		}
-		if auth != nil {
-			authName = auth.Name
-		}
-	})
+	auth, bindErr := h.svc.BindOAuthCode(user.OpenID, code, redirectURI)
 	if bindErr != nil {
 		writeOAuthResultPage(w, http.StatusBadRequest, false, "绑定个人身份失败", html.EscapeString(truncateRunes(bindErr.Error(), maxErrorMsgRune)), "")
 		return
 	}
+	authName := auth.Name
 	if authName == "" {
 		authName = user.Name
 	}
@@ -480,6 +498,8 @@ func memberWriteStatus(err error) int {
 func isPublicAsset(path string) bool {
 	switch path {
 	case "/login", "/login.html",
+		// The sandboxed Word frame cannot send the session cookie for its static scripts.
+		"/file-preview-word.js", "/vendor/jszip.min.js", "/vendor/docx-preview.min.js",
 		"/brand-yumchina.png",
 		"/favicon-yumchina.png",
 		"/apple-touch-icon.png",

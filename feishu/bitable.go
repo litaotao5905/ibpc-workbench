@@ -274,13 +274,14 @@ func (b *BitableService) resolveTableID(appToken, tableIDOrName string) (string,
 // GetTables 获取当前多维表格应用下所有可见的数据表列表
 func (b *BitableService) GetTables(appToken string) ([]model.BitableTableInfo, error) {
 	if appToken == "" {
-		appToken = b.cfg.Bitable.AppToken
+		appToken = b.cfg.Snapshot().Bitable.AppToken
 	}
 	return b.listTables(appToken)
 }
 
 // FetchTableFields 获取飞书多维表格的所有字段定义（支持缓存与定期/强制刷新；网络请求不持有锁）
 func (b *BitableService) FetchTableFields(forceRefresh bool) ([]model.BitableField, error) {
+	snapshot := b.cfg.Snapshot()
 	b.fieldMu.RLock()
 	if !forceRefresh && len(b.cachedFields) > 0 && time.Since(b.lastFieldSync) < 10*time.Minute {
 		fields := b.cachedFields
@@ -289,12 +290,12 @@ func (b *BitableService) FetchTableFields(forceRefresh bool) ([]model.BitableFie
 	}
 	b.fieldMu.RUnlock()
 
-	appToken := b.cfg.Bitable.AppToken
-	tableID := b.cfg.Bitable.TableID
+	appToken := snapshot.Bitable.AppToken
+	tableID := snapshot.Bitable.TableID
 
 	var fields []model.BitableField
 	// 若处于 Mock 或未填写表格 Token，返回标准预设字段
-	if b.cfg.Server.Mock || appToken == "" || tableID == "" || strings.HasPrefix(appToken, "bascnAbCd") {
+	if snapshot.Server.Mock || appToken == "" || tableID == "" || strings.HasPrefix(appToken, "bascnAbCd") {
 		fields = getDefaultSchemaFields(b.cfg)
 	} else {
 		realTableID, err := b.resolveTableID(appToken, tableID)
@@ -354,7 +355,7 @@ func (b *BitableService) SetCachedMembers(members map[string]model.UserProfileIn
 
 // FetchProjectMembers 从多维表格的「通讯录」数据表中拉取全部项目人员的真实飞书头像与信息
 func (b *BitableService) FetchProjectMembers() (map[string]model.UserProfileInfo, error) {
-	appToken := b.cfg.Bitable.AppToken
+	appToken := b.cfg.Snapshot().Bitable.AppToken
 	if appToken == "" {
 		return nil, fmt.Errorf("多维表格 app_token 未配置")
 	}
@@ -477,8 +478,9 @@ func (b *BitableService) FetchProjectMembers() (map[string]model.UserProfileInfo
 
 // FetchTasks 从飞书多维表格获取开发任务列表（动态保留全部原始多维表格列）
 func (b *BitableService) FetchTasks(filterOnlyMine bool) ([]*model.Task, error) {
-	appToken := b.cfg.Bitable.AppToken
-	tableID := b.cfg.Bitable.TableID
+	snapshot := b.cfg.Snapshot()
+	appToken := snapshot.Bitable.AppToken
+	tableID := snapshot.Bitable.TableID
 
 	if appToken == "" || tableID == "" {
 		return nil, fmt.Errorf("多维表格 app_token 或 table_id 未配置")
@@ -488,14 +490,14 @@ func (b *BitableService) FetchTasks(filterOnlyMine bool) ([]*model.Task, error) 
 	if err != nil {
 		return nil, err
 	}
-	records, err := b.listRecords(appToken, realTableID, b.cfg.Bitable.ViewID, "多维表格记录")
+	records, err := b.listRecords(appToken, realTableID, snapshot.Bitable.ViewID, "多维表格记录")
 	if err != nil {
 		return nil, err
 	}
 
-	mapping := b.cfg.Bitable.FieldMapping
-	currentUser := strings.TrimSpace(b.cfg.Bitable.CurrentUser)
-	currentUserID := strings.TrimSpace(b.cfg.Feishu.MyUserID)
+	mapping := snapshot.Bitable.FieldMapping
+	currentUser := strings.TrimSpace(snapshot.Bitable.CurrentUser)
+	currentUserID := strings.TrimSpace(snapshot.Feishu.MyUserID)
 
 	b.memberMu.RLock()
 	hasMembers := len(b.cachedMembers) > 0
@@ -577,8 +579,9 @@ func matchStatusOption(status model.TaskStatus, options []string) string {
 
 // UpdateRecordStatus 将工作台中的状态更新同步回写到飞书多维表格（单选列只写入已存在的选项，不新增选项）
 func (b *BitableService) UpdateRecordStatus(recordID string, status model.TaskStatus) error {
-	appToken := b.cfg.Bitable.AppToken
-	tableID := b.cfg.Bitable.TableID
+	snapshot := b.cfg.Snapshot()
+	appToken := snapshot.Bitable.AppToken
+	tableID := snapshot.Bitable.TableID
 	if appToken == "" || tableID == "" || recordID == "" {
 		return fmt.Errorf("无法回写多维表格：缺少 app_token、table_id 或 record_id")
 	}
@@ -597,7 +600,7 @@ func (b *BitableService) UpdateRecordStatus(recordID string, status model.TaskSt
 		byName[d.FieldName] = d
 	}
 	var statusField *bitableFieldItem
-	cands := statusFieldCandidates(b.cfg.Bitable.FieldMapping)
+	cands := statusFieldCandidates(snapshot.Bitable.FieldMapping)
 	for _, name := range cands {
 		if d, ok := byName[name]; ok {
 			statusField = &d
@@ -650,8 +653,9 @@ func (b *BitableService) UpdateRecordStatus(recordID string, status model.TaskSt
 
 // findFieldDef 在配置的开发清单数据表中查找指定字段定义，返回字段、appToken 与真实 table_id
 func (b *BitableService) findFieldDef(fieldName string) (*bitableFieldItem, string, string, error) {
-	appToken := b.cfg.Bitable.AppToken
-	tableID := b.cfg.Bitable.TableID
+	snapshot := b.cfg.Snapshot()
+	appToken := snapshot.Bitable.AppToken
+	tableID := snapshot.Bitable.TableID
 	if appToken == "" || tableID == "" {
 		return nil, "", "", fmt.Errorf("多维表格 app_token 或 table_id 未配置")
 	}
@@ -738,11 +742,12 @@ func (b *BitableService) RefreshNormalized(t *model.Task, m config.FieldMapping)
 // UpdateRecordValue 把已转换好类型的值写到记录的某个字段（文本 string、数字 float64、日期毫秒时间戳 int64、
 // 单选选项名 string；nil=清空）。类型转换与选项校验由调用方完成。
 func (b *BitableService) UpdateRecordValue(recordID, fieldName string, value interface{}) error {
+	snapshot := b.cfg.Snapshot()
 	if strings.TrimSpace(recordID) == "" {
 		return fmt.Errorf("无法回写多维表格：缺少 record_id")
 	}
-	appToken := b.cfg.Bitable.AppToken
-	tableID := b.cfg.Bitable.TableID
+	appToken := snapshot.Bitable.AppToken
+	tableID := snapshot.Bitable.TableID
 	if appToken == "" || tableID == "" {
 		return fmt.Errorf("多维表格 app_token 或 table_id 未配置")
 	}

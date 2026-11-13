@@ -298,7 +298,8 @@ func (s *WorkbenchService) syncListOnce(id, openID string) {
 	}
 	fetch := s.listFetchFn
 	if fetch == nil {
-		fetch = s.fetchListRemote
+		s.syncListRemote(*def, openID)
+		return
 	}
 	type result struct {
 		fields  []model.ListField
@@ -316,14 +317,18 @@ func (s *WorkbenchService) syncListOnce(id, openID string) {
 	case <-time.After(listSyncTimeout):
 		res.err = fmt.Errorf("同步超时（超过 %s）", listSyncTimeout)
 	}
+	s.saveListSync(*def, res.fields, res.records, res.err)
+}
+
+func (s *WorkbenchService) saveListSync(def model.ListDef, fields []model.ListField, records []model.ListRecord, err error) {
 	now := time.Now()
-	if res.err != nil {
-		log.Printf("⚠️ 清单「%s」同步失败: %v", def.Name, res.err)
-		_ = s.store.SaveListError(id, res.err.Error(), now)
+	if err != nil {
+		log.Printf("清单「%s」同步失败: %v", def.Name, err)
+		_ = s.store.SaveListError(def.ID, err.Error(), now)
 		return
 	}
-	if err := s.store.SaveListData(id, res.fields, res.records, now); err != nil {
-		log.Printf("⚠️ 清单「%s」保存失败: %v", def.Name, err)
+	if err := s.store.SaveListData(def.ID, fields, records, now); err != nil {
+		log.Printf("清单「%s」保存失败: %v", def.Name, err)
 	}
 }
 
@@ -340,26 +345,22 @@ func (s *WorkbenchService) listIdentity(openID string) string {
 	return ""
 }
 
-// fetchListRemote 真实拉取：mock / 未配置飞书应用时直接报错；无任何个人授权时用应用身份
-func (s *WorkbenchService) fetchListRemote(def model.ListDef, openID string) ([]model.ListField, []model.ListRecord, error) {
-	snap := s.cfg.Snapshot()
-	if snap.Server.Mock {
-		return nil, nil, fmt.Errorf("mock 模式下不连接飞书，无法同步清单")
+// syncListRemote keeps the cache write in the same actor lock as the fetch, so an older
+// snapshot cannot overwrite a record created or edited while synchronization finishes.
+func (s *WorkbenchService) syncListRemote(def model.ListDef, openID string) {
+	if s.cfg.Snapshot().Server.Mock {
+		s.saveListSync(def, nil, nil, fmt.Errorf("mock 模式下不连接飞书，无法同步清单"))
+		return
 	}
 	who := s.listIdentity(openID)
-	if who == "" && strings.TrimSpace(snap.Feishu.AppID) == "" {
-		return nil, nil, fmt.Errorf("没有可用的飞书身份：无人完成个人授权，且未配置飞书应用")
-	}
-	var fields []model.ListField
-	var records []model.ListRecord
-	var err error
 	s.WithActor(who, func() {
-		fields, records, err = s.bitableService.FetchGenericTable(def.AppToken, def.TableID, def.ViewID)
+		current := s.store.GetListDef(def.ID)
+		if current == nil {
+			return
+		}
+		fields, records, err := s.bitableService.FetchGenericTable(current.AppToken, current.TableID, current.ViewID)
+		s.saveListSync(*current, fields, records, err)
 	})
-	if err != nil && errors.Is(err, feishu.ErrUserAuthRequired) {
-		err = fmt.Errorf("没有可用的飞书身份: %w", err)
-	}
-	return fields, records, err
 }
 
 // SyncAllLists 逐个触发全部清单同步（每个清单独立 goroutine，同一清单不并发）
@@ -544,29 +545,9 @@ func (s *WorkbenchService) UpdateListRecord(defID, recordID string, values map[s
 	if idx < 0 {
 		return nil, fmt.Errorf("记录不存在: %s", recordID)
 	}
-	meta := make(map[string]model.ListField, len(cache.Fields))
-	for _, f := range cache.Fields {
-		meta[f.Name] = f
-	}
-	remote := make(map[string]interface{}, len(values))
-	local := make(map[string]string, len(values))
-	for name, raw := range values {
-		f, ok := meta[name]
-		if !ok {
-			return nil, fmt.Errorf("字段不存在: %s", name)
-		}
-		if !ListFieldEditable(f) {
-			return nil, fmt.Errorf("【%s】不支持在工作台里编辑", name)
-		}
-		lv, rv, err := convertCellValue(listFieldAsBitable(f), raw)
-		if err != nil {
-			return nil, err
-		}
-		remote[name] = rv
-		local[name] = listDisplayValue(lv)
-	}
-	if len(remote) == 0 {
-		return nil, fmt.Errorf("没有要修改的字段")
+	remote, local, err := listRecordValues(cache.Fields, values, false)
+	if err != nil {
+		return nil, err
 	}
 	write := s.listWriteFn
 	if write == nil {
@@ -585,8 +566,7 @@ func (s *WorkbenchService) UpdateListRecord(defID, recordID string, values map[s
 	for k, v := range local {
 		rec.Fields[k] = v
 	}
-	cache.Records[idx] = rec
-	if err := s.store.SaveListData(defID, cache.Fields, cache.Records, cache.LastSyncedAt); err != nil {
+	if err := s.store.UpdateCachedListRecord(defID, recordID, local); err != nil {
 		log.Printf("⚠️ 清单「%s」编辑后保存本地缓存失败: %v", def.Name, err)
 	}
 	out := rec

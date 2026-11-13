@@ -194,7 +194,6 @@ async function fetchUserAvatars() {
 const el = {
   // 侧边栏
   navItems: document.querySelectorAll('.sidebar-menu .nav-item'),
-  navConvBadge: document.getElementById('navConvBadge'),
   sidebarDevCard: document.getElementById('sidebarDevCard'),
   sbHostText: document.getElementById('sbHostText'),
   sbBranchText: document.getElementById('sbBranchText'),
@@ -234,7 +233,6 @@ const el = {
   convThreadsList: document.getElementById('convThreadsList'),
 
   chatTaskCode: document.getElementById('chatTaskCode'),
-  chatTaskTitle: document.getElementById('chatTaskTitle'),
   chatTaskModule: document.getElementById('chatTaskModule'),
   chatTaskStatusBadge: document.getElementById('chatTaskStatusBadge'),
   chatConvTitle: document.getElementById('chatConvTitle'),
@@ -644,13 +642,18 @@ function ensureImageViewer() {
 }
 
 function openImageViewer(imgEl) {
-  ensureImageViewer();
   const scope = imgEl.closest('#messageStream') || document;
   const imgs = Array.from(scope.querySelectorAll('img.md-img'))
     .filter(i => !i.closest('a') && isSafeUrl(i.getAttribute('src')));
-  imageViewer.list = imgs.map(i => ({ src: i.getAttribute('src'), alt: i.getAttribute('alt') || '' }));
-  imageViewer.index = Math.max(0, imgs.indexOf(imgEl));
-  if (!imageViewer.list.length) imageViewer.list = [{ src: imgEl.getAttribute('src'), alt: imgEl.getAttribute('alt') || '' }];
+  const items = imgs.map(i => ({src: i.getAttribute('src'), alt: i.getAttribute('alt') || ''}));
+  if (!items.length) items.push({src: imgEl.getAttribute('src'), alt: imgEl.getAttribute('alt') || ''});
+  openImageViewerItems(items, Math.max(0, imgs.indexOf(imgEl)));
+}
+
+function openImageViewerItems(items, index) {
+  ensureImageViewer();
+  imageViewer.list = items;
+  imageViewer.index = index;
   imageViewer.lastFocus = document.activeElement;
   imageViewer.root.hidden = false;
   document.body.classList.add('img-viewer-open');
@@ -664,7 +667,8 @@ function showImageViewerItem() {
   root.classList.remove('is-actual', 'is-failed');
   img.src = item.src;
   img.alt = item.alt;
-  download.href = item.src;
+  download.href = item.download || item.src;
+  download.download = item.alt || '';
   counter.textContent = list.length > 1 ? `${index + 1} / ${list.length}` : '';
   root.classList.toggle('is-single', list.length <= 1);
 }
@@ -1021,6 +1025,7 @@ async function init() {
   installDelegatedHandlers();
   installWorkspaceHandlers();
   installFilesHandlers();
+  initFilePreview();
   restoreDetailTab();
   installWorkspaceDrag();
   bindEvents();
@@ -1276,8 +1281,11 @@ function bindEvents() {
 }
 
 // 视图切换控制器。chromeOnly 只改高亮和页面，不拉数据（刷新恢复时用，避免和 init 抢一次会话列表）。
+const glEditState = { listId: '', recordId: '', initial: {}, clientToken: '', saving: false, generation: 0 };
+
 function switchView(viewName, opts = {}) {
   if (!isUIView(viewName)) return;
+  if (glEditState.listId && viewName !== 'list:' + glEditState.listId) glCloseEdit();
   state.currentView = viewName;
   document.querySelectorAll('.sidebar-menu .nav-item').forEach(item => {
     item.classList.toggle('active', item.dataset.view === viewName);
@@ -3185,7 +3193,6 @@ function syncChatTopTaskInfo(task) {
       el.chatTaskCode.textContent = taskNo(task) || '-';
       el.chatTaskCode.style.display = 'inline-flex';
     }
-    if (el.chatTaskTitle) el.chatTaskTitle.textContent = task.title || '';
     if (el.chatTaskModule) {
       el.chatTaskModule.textContent = task.module || '通用模块';
       el.chatTaskModule.style.display = 'inline-flex';
@@ -3340,7 +3347,6 @@ async function loadAllConversations(prefetched) {
     if (json.code === 0 && Array.isArray(json.data)) {
       state.allConversations = json.data.map(c => (c.id === state.selectedConvId ? { ...c, has_new: false } : c));
       filterAndRenderConversations();
-      updateUnreadBadges();
 
       // 已选会话不在了：首次进入时丢掉这个 ID，按当前筛选回退到最新一条；使用中则清空对话。
       if (state.selectedConvId && !state.allConversations.some(c => c.id === state.selectedConvId)) {
@@ -3555,13 +3561,6 @@ function renderConversationsList(force = false) {
   }).join('');
 }
 
-// 更新未读提醒状态（根据用户规范：左侧菜单栏不显示未读角标，全部在会话列表中以红点和「新回复」直观展示）
-function updateUnreadBadges() {
-  if (el.navConvBadge) {
-    el.navConvBadge.style.display = 'none';
-  }
-}
-
 // 选中某个会话 (支持自动同步顶部任务下拉与右侧详情面板)
 function paintConversationMessages(convId) {
   const cached = state.messageCache[convId];
@@ -3705,7 +3704,6 @@ async function selectConversation(convId, opts = {}) {
   if (state.selectedConvId !== convId) return;
   renderConversationsList();
   renderTopicBinding();
-  updateUnreadBadges();
   // 人还停在清单或配置时，不要把手机布局切进对话层。
   if (state.currentView === 'conversations') {
     if (window.ibpcMobile) window.ibpcMobile.showChat();
@@ -3955,7 +3953,6 @@ async function loadConversationMessages(convId, isPolling = false) {
     loadConvFiles(convId);
   }
 
-  updateUnreadBadges();
 }
 
 // 防御性清洗机器人内部会话与调试链路元数据（如：会话 d311fc5d-1a47-438a-b95c-58d3b55a61b2）
@@ -4533,14 +4530,15 @@ function renderConvFiles() {
     panel.innerHTML = head + `<div class="cf-empty">${CF.items.length ? '只有图片，已隐藏' : '本会话还没有飞书文档链接或附件'}</div>`;
     return;
   }
-  panel.innerHTML = head + '<ul class="cf-list">' + list.map(f => {
+  panel.innerHTML = head + '<ul class="cf-list">' + list.map((f, index) => {
     const [ico, label] = cfIcon(f);
     const name = cfName(f);
     const safe = isSafeUrl(f.url);
     const href = safe ? escapeHTML(f.url) : '#';
-    // 链接：新标签页打开飞书；图片 / PDF：新标签页内联预览；其他附件：浏览器下载
-    const preview = f.kind === 'link' || f.kind === 'image' || f.type === 'image';
-    const attrs = preview ? 'target="_blank" rel="noopener noreferrer"' : 'rel="noopener noreferrer" download';
+    const kind = filePreviewKind({...f, name});
+    const attrs = safe && kind
+      ? `data-cf-preview="${index}"`
+      : f.kind === 'link' ? 'target="_blank" rel="noopener noreferrer"' : 'download';
     const who = f.sender_name || (f.sender_type === 'bot' ? '呆呆鸟' : (f.sender_type === 'user' ? getMyName() || '我' : ''));
     const times = f.occurrences > 1 ? ` · 出现 ${f.occurrences} 次` : '';
     return `
@@ -4581,7 +4579,19 @@ function installFilesHandlers() {
     const loc = e.target.closest('[data-cf-locate]');
     if (loc) { locateMessage(loc.dataset.cfLocate); return; }
     const a = e.target.closest('#filesPanel a.cf-name');
-    if (a && a.getAttribute('href') === '#') e.preventDefault();
+    if (!a) return;
+    if (a.getAttribute('href') === '#') {
+      e.preventDefault();
+      return;
+    }
+    if (a.dataset.cfPreview !== undefined) {
+      e.preventDefault();
+      const item = cfVisible()[Number(a.dataset.cfPreview)];
+      if (item) {
+        const file = {...item, name: cfName(item)};
+        void openFilePreview(file, filePreviewKind(file));
+      }
+    }
   });
   document.addEventListener('change', (e) => {
     const cb = e.target.closest('[data-cf-hide-img]');
@@ -5268,7 +5278,6 @@ async function pollConversationList() {
       // 当前打开的会话以本地「已读」为准，避免列表返回早于清除标记时闪红点
       state.allConversations = json.data.map(c => (c.id === state.selectedConvId ? { ...c, has_new: false } : c));
       filterAndRenderConversations();
-      updateUnreadBadges();
     }
   } catch (e) {
     // 容错忽略轮询波动
@@ -5959,7 +5968,6 @@ async function saveAllSettings() {
 }
 
 function updateTaskCountBadges() {
-  updateUnreadBadges();
 }
 
 function mapStatusLabel(status) {
@@ -6725,6 +6733,9 @@ function glRender() {
   const d = gl.data;
   const titleEl = document.getElementById('glTitle');
   if (titleEl) titleEl.textContent = def ? def.name : (d?.missing ? '清单不存在' : '清单');
+  const create = document.getElementById('glBtnCreate');
+  create.hidden = !def?.editable;
+  create.disabled = !glEditableFields().length;
   const btn = document.getElementById('glBtnSync');
   const syncing = !!d?.syncing;
   if (btn) {
@@ -6835,7 +6846,6 @@ document.addEventListener('mouseout', (e) => { if (e.target.closest('[data-fullt
 window.addEventListener('scroll', hideCellTip, true);
 
 // ---------- 可配置清单：编辑记录（右侧抽屉，保存即回写对应多维表格） ----------
-const glEditState = { recordId: '', initial: {} };
 
 function glEditFieldKind(f) {
   const t = Number(f.type);
@@ -6856,9 +6866,9 @@ function glEditableFields() {
 
 function glRecordById(id) { return (gl.data?.records || []).find(r => r.record_id === id) || null; }
 
-function glOpenEdit(recordId) {
+function glOpenEdit(recordId = '') {
   const def = glDef(gl.id), rec = glRecordById(recordId);
-  if (!def || !rec) return;
+  if (!def || (recordId && !rec) || glEditState.saving) return;
   if (!def.editable) {
     showToast('该清单未开启编辑，请管理员在「菜单管理」里勾选「允许编辑」', 'info');
     return;
@@ -6868,13 +6878,20 @@ function glOpenEdit(recordId) {
     showToast('这张清单没有可编辑的字段（文本 / 数字 / 日期 / 单选才能改）', 'info');
     return;
   }
+  glEditState.listId = gl.id;
   glEditState.recordId = recordId;
-  glEditState.initial = {};
-  const title = rec.fields?.[glTitleField(def, gl.data.fields || [])] || def.name;
-  document.getElementById('glEditTitle').textContent = `编辑：${title}`;
+  glEditState.initial = Object.create(null);
+  glEditState.clientToken = '';
+  glEditState.generation++;
+  document.getElementById('glAssistText').value = '';
+  document.getElementById('glAssistStatus').textContent = '';
+  document.getElementById('glAssistRun').disabled = false;
+  const title = rec?.fields?.[glTitleField(def, gl.data.fields || [])] || def.name;
+  document.getElementById('glEditTitle').textContent = rec ? `编辑：${title}` : `新建条目 · ${def.name}`;
+  document.getElementById('glEditSave').textContent = '保存并同步飞书';
   document.getElementById('glEditBody').innerHTML = fields.map(f => {
     const kind = glEditFieldKind(f);
-    const cur = rec.fields?.[f.name] ?? '';
+    const cur = rec?.fields?.[f.name] ?? '';
     glEditState.initial[f.name] = cur;
     let input;
     if (kind === 'select') {
@@ -6897,41 +6914,102 @@ function glOpenEdit(recordId) {
 
 function glCloseEdit() {
   const dr = document.getElementById('glEditDrawer');
-  if (!dr) return;
+  if (!dr || glEditState.saving) return;
   dr.classList.remove('open');
   dr.setAttribute('aria-hidden', 'true');
   document.getElementById('glEditMask').style.display = 'none';
+  glEditState.listId = '';
   glEditState.recordId = '';
+  glEditState.generation++;
+}
+
+async function glAssistEdit() {
+  const text = document.getElementById('glAssistText').value.trim();
+  const status = document.getElementById('glAssistStatus');
+  const btn = document.getElementById('glAssistRun');
+  const {listId, generation} = glEditState;
+  if (!text || !listId || btn.disabled || glEditState.saving) {
+    if (!text) status.textContent = '请先填写需求描述';
+    return;
+  }
+  const inputs = [...document.querySelectorAll('#glEditBody [data-gledit-name]')];
+  const before = inputs.map(input => input.value);
+  btn.disabled = true;
+  status.textContent = '正在识别字段…';
+  try {
+    const {json} = await apiFetch('/api/lists/' + encodeURIComponent(listId) + '/ai-assist', {
+      method: 'POST', timeout: 175000, body: JSON.stringify({text}),
+    });
+    if (generation !== glEditState.generation || glEditState.saving) return;
+    if (json.code !== 0) throw new Error(json.msg || 'AI 识别失败');
+    let filled = 0;
+    const fields = json.data?.fields || {};
+    inputs.forEach((input, index) => {
+      const name = input.dataset.gleditName;
+      if (input.value !== before[index] || !Object.hasOwn(fields, name)) return;
+      input.value = fields[name];
+      filled++;
+    });
+    status.textContent = filled ? '已回填 ' + filled + ' 个字段，请核对后保存' : '没有可回填的字段';
+  } catch (error) {
+    if (generation === glEditState.generation) status.textContent = error.message;
+  } finally {
+    if (generation === glEditState.generation) btn.disabled = false;
+  }
 }
 
 async function glSaveEdit() {
-  const recordId = glEditState.recordId;
-  if (!recordId) return;
-  const fields = {};
+  const {listId, recordId, saving} = glEditState;
+  if (!listId || saving) return;
+  const fields = Object.create(null);
   document.querySelectorAll('#glEditBody [data-gledit-name]').forEach(inp => {
     const name = inp.dataset.gleditName;
     if (inp.value !== glEditState.initial[name]) fields[name] = inp.value;
   });
-  if (!Object.keys(fields).length) { glCloseEdit(); return; }
+  if (!Object.keys(fields).length) {
+    if (recordId) glCloseEdit();
+    else showToast('请填写至少一个字段', 'info');
+    return;
+  }
   const btn = document.getElementById('glEditSave');
+  const url = '/api/lists/' + encodeURIComponent(listId) + '/records';
+  const payload = {fields};
+  if (!recordId) {
+    if (!glEditState.clientToken) {
+      const bytes = crypto.getRandomValues(new Uint8Array(16));
+      bytes[6] = (bytes[6] & 15) | 64;
+      bytes[8] = (bytes[8] & 63) | 128;
+      const hex = Array.from(bytes, b => b.toString(16).padStart(2, '0')).join('');
+      glEditState.clientToken = [hex.slice(0, 8), hex.slice(8, 12), hex.slice(12, 16), hex.slice(16, 20), hex.slice(20)].join('-');
+    }
+    payload.client_token = glEditState.clientToken;
+  }
+  glEditState.saving = true;
   btn.disabled = true;
-  btn.textContent = '保存中...';
+  btn.textContent = '保存中…';
   try {
-    const { json } = await apiFetch(`/api/lists/${encodeURIComponent(gl.id)}/records/${encodeURIComponent(recordId)}`, {
-      method: 'POST', timeout: 20000, body: JSON.stringify({ fields }),
+    const {json} = await apiFetch(recordId ? url + '/' + encodeURIComponent(recordId) : url, {
+      method: 'POST', timeout: 175000, body: JSON.stringify(payload),
     });
     if (json.code !== 0) { showToast(json.msg || '保存失败', 'error'); return; }
-    const target = glRecordById(recordId);
     const updated = json.data?.record;
-    if (target && updated && updated.fields) target.fields = updated.fields;
-    glRender();
-    showToast('已保存并回写多维表格', 'success');
+    if (gl.id === listId && gl.data && updated?.record_id) {
+      const index = gl.data.records.findIndex(row => row.record_id === updated.record_id);
+      if (index >= 0) gl.data.records[index] = updated;
+      else gl.data.records.unshift(updated);
+      if (!recordId) gl.page = 1;
+      glRender();
+    }
+    showToast(json.msg || '已保存并同步飞书', 'success');
+    glEditState.saving = false;
     glCloseEdit();
-  } catch (e) {
-    showToast('网络异常: ' + e.message, 'error');
+    void loadListItems();
+  } catch (error) {
+    showToast(error.message, 'error');
   } finally {
+    glEditState.saving = false;
     btn.disabled = false;
-    btn.textContent = '保存';
+    btn.textContent = '保存并同步飞书';
   }
 }
 
@@ -7027,6 +7105,8 @@ function glDispatch(recordId) {
 
 function bindGenericLists() {
   document.getElementById('glBtnSync')?.addEventListener('click', glSyncNow);
+  document.getElementById('glBtnCreate')?.addEventListener('click', () => glOpenEdit());
+  document.getElementById('glAssistRun')?.addEventListener('click', glAssistEdit);
   const search = document.getElementById('glSearch');
   search?.addEventListener('input', () => { gl.search = search.value.trim().toLowerCase(); gl.page = 1; glRender(); });
   document.getElementById('glHead')?.addEventListener('click', (e) => {

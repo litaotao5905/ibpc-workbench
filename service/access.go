@@ -7,6 +7,7 @@ import (
 	"strings"
 	"time"
 
+	"ibpc-workbench/feishu"
 	"ibpc-workbench/model"
 )
 
@@ -14,8 +15,6 @@ const (
 	// actorLockWarn 令牌锁排队 / 占用超过该时长时打告警日志：这把锁一旦被某个请求长时间占住，
 	// 所有要走飞书接口的请求（含登录回调）都会一起排队，日志里要能一眼看出来。
 	actorLockWarn = 20 * time.Second
-	// actorLockWait 登录换票排队上限。超时直接返回友好错误，不能让浏览器一直停在授权页。
-	actorLockWait = 15 * time.Second
 )
 
 // ErrMockLoginDisabled 非离线模拟模式时拒绝本地模拟登录。
@@ -98,39 +97,22 @@ func (s *WorkbenchService) persistPersonalAuth(auth *model.FeishuUserAuth) error
 		log.Printf("⚠️ 保存个人授权信息失败: %v", err)
 		return err
 	}
-	if auth != nil && (auth.OpenID == model.SeedAdminOpenID || auth.OpenID == "") {
-		go s.ForceStartupSync()
-	} else {
-		s.triggerBitableRefresh()
-	}
+	s.triggerBitableRefresh()
 	return nil
 }
 
 // CompleteLogin 用授权码完成工作台登录：换票、校验成员名单、保存该用户的个人令牌并签发会话。
 // 不在名单中的飞书用户不会留下令牌。
 func (s *WorkbenchService) CompleteLogin(code, redirectURI string) (*model.WorkbenchUser, *model.Session, error) {
-	// 换票要拿令牌锁。锁被别的请求占着时最多等 actorLockWait，超过就报错返回，
-	// 不能让用户在飞书授权完一直停在空白页/授权页。
-	deadline := time.Now().Add(actorLockWait)
-	for !s.actorMu.TryLock() {
-		if time.Now().After(deadline) {
-			return nil, nil, fmt.Errorf("系统繁忙（飞书令牌锁被占用超过 %d 秒），请稍后重新登录", int(actorLockWait.Seconds()))
-		}
-		time.Sleep(50 * time.Millisecond)
-	}
-	defer s.actorMu.Unlock()
-	prev := s.client.GetUserAuth()
-	auth, err := s.client.ExchangeOAuthCode(code, redirectURI)
+	auth, err := feishu.NewClient(s.cfg).ExchangeOAuthCode(code, redirectURI)
 	if err != nil {
 		return nil, nil, err
 	}
 	if auth == nil || strings.TrimSpace(auth.OpenID) == "" {
-		s.client.SetUserAuth(prev)
 		return nil, nil, fmt.Errorf("飞书未返回 open_id，无法登录")
 	}
 	user, err := s.store.AdmitOAuthUser(auth)
 	if err != nil {
-		s.client.SetUserAuth(prev)
 		if errors.Is(err, model.ErrNotMember) {
 			return nil, nil, &LoginDeniedError{OpenID: auth.OpenID, Name: auth.Name}
 		}
@@ -148,19 +130,16 @@ func (s *WorkbenchService) CompleteLogin(code, redirectURI string) (*model.Workb
 }
 
 // BindOAuthCode 把 OAuth 换到的个人令牌绑到当前登录用户。expectedOpenID 非空时必须一致。
-// 调用方若已持有 actorMu（HTTP 请求中间件），不要再套 WithActor。
+// 使用独立客户端换票，避免改动正在使用的共享飞书身份。
 func (s *WorkbenchService) BindOAuthCode(expectedOpenID, code, redirectURI string) (*model.FeishuUserAuth, error) {
-	prev := s.client.GetUserAuth()
-	auth, err := s.client.ExchangeOAuthCode(code, redirectURI)
+	auth, err := feishu.NewClient(s.cfg).ExchangeOAuthCode(code, redirectURI)
 	if err != nil {
 		return nil, err
 	}
 	if auth == nil || strings.TrimSpace(auth.OpenID) == "" {
-		s.client.SetUserAuth(prev)
 		return nil, fmt.Errorf("飞书未返回 open_id，无法绑定个人身份")
 	}
 	if expectedOpenID != "" && auth.OpenID != expectedOpenID {
-		s.client.SetUserAuth(prev)
 		return nil, fmt.Errorf("授权的飞书账号与当前登录用户不一致")
 	}
 	if err := s.persistPersonalAuth(auth); err != nil {
@@ -177,17 +156,14 @@ func (s *WorkbenchService) ExchangeOAuthCode(code, redirectURI string) (*model.F
 // VerifyAndSaveManualTokenFor 校验手动粘贴的 user_access_token。
 // expectedOpenID 非空时，令牌所属用户必须是当前登录用户。
 func (s *WorkbenchService) VerifyAndSaveManualTokenFor(expectedOpenID, token string) (*model.FeishuUserAuth, error) {
-	prev := s.client.GetUserAuth()
-	auth, err := s.client.VerifyManualToken(token)
+	auth, err := feishu.NewClient(s.cfg).VerifyManualToken(token)
 	if err != nil {
 		return nil, err
 	}
 	if auth == nil || strings.TrimSpace(auth.OpenID) == "" {
-		s.client.SetUserAuth(prev)
 		return nil, fmt.Errorf("个人令牌未返回 open_id，无法绑定")
 	}
 	if expectedOpenID != "" && auth.OpenID != expectedOpenID {
-		s.client.SetUserAuth(prev)
 		return nil, fmt.Errorf("令牌所属用户与当前登录用户不一致")
 	}
 	if err := s.persistPersonalAuth(auth); err != nil {

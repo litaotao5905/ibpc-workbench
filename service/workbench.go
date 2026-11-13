@@ -148,6 +148,7 @@ type WorkbenchService struct {
 
 func NewWorkbenchService(cfg *config.AppConfig, store *storage.Store) *WorkbenchService {
 	snap := cfg.Snapshot()
+	cleanupMediaCache(snap.Server.DataDir)
 
 	client := feishu.NewClient(cfg)
 	// 载入持久化的飞书个人身份凭据
@@ -161,7 +162,7 @@ func NewWorkbenchService(cfg *config.AppConfig, store *storage.Store) *Workbench
 		if a == nil {
 			return
 		}
-		if err := store.SaveUserAuth(a); err != nil {
+		if err := store.SaveRefreshedUserAuth(a); err != nil {
 			log.Printf("⚠️ 刷新后的飞书个人授权落盘失败: %v", err)
 		}
 	})
@@ -208,7 +209,7 @@ func NewWorkbenchService(cfg *config.AppConfig, store *storage.Store) *Workbench
 		},
 		cfg:            cfg,
 		store:          store,
-		projectStore:   storage.NewProjectStore(cfg.Server.DataDir),
+		projectStore:   storage.NewProjectStore(snap.Server.DataDir),
 		client:         client,
 		bitableService: bitableSvc,
 		imService:      imSvc,
@@ -2086,7 +2087,7 @@ func (s *WorkbenchService) CopyToWorkspace(actor Actor, req CopyToWorkspaceReq) 
 		if name == "" {
 			name = req.Key
 		}
-		res, err := s.GetMessageResource(req.ConvID, req.MsgID, req.Key, req.ResType)
+		res, err := s.GetMessageResource(actor.OpenID, req.ConvID, req.MsgID, req.Key, req.ResType)
 		if err != nil {
 			return "", "", fmt.Errorf("读取会话里的文件失败: %w", err)
 		}
@@ -2148,6 +2149,12 @@ func mapStatusText(status model.TaskStatus) string {
 // GetUserAuth 获取当前用户的飞书个人身份授权状态
 func (s *WorkbenchService) GetUserAuth() *model.FeishuUserAuth {
 	return s.client.GetUserAuth()
+}
+
+// HasPersonalAuthorization reports whether the given member has saved credentials.
+func (s *WorkbenchService) HasPersonalAuthorization(openID string) bool {
+	auth := s.personalAuth(openID)
+	return auth != nil && (auth.AccessToken != "" || auth.RefreshToken != "")
 }
 
 // GenerateOAuthURL 生成引导用户在飞书网页端授权的 URL

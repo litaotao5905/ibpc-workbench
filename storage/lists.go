@@ -35,19 +35,20 @@ func cloneListCache(c *model.ListCache) *model.ListCache {
 	}
 	cp.Records = make([]model.ListRecord, len(c.Records))
 	for i, r := range c.Records {
-		nr := model.ListRecord{RecordID: r.RecordID, Fields: maps.Clone(r.Fields)}
-		if r.Links != nil {
-			nr.Links = maps.Clone(r.Links)
-		}
-		if r.Images != nil {
-			nr.Images = make(map[string][]model.ListImage, len(r.Images))
-			for k, imgs := range r.Images {
-				nr.Images[k] = slices.Clone(imgs)
-			}
-		}
-		cp.Records[i] = nr
+		cp.Records[i] = cloneListRecord(r)
 	}
 	return &cp
+}
+
+func cloneListRecord(record model.ListRecord) model.ListRecord {
+	out := model.ListRecord{RecordID: record.RecordID, Fields: maps.Clone(record.Fields), Links: maps.Clone(record.Links)}
+	if record.Images != nil {
+		out.Images = make(map[string][]model.ListImage, len(record.Images))
+		for name, images := range record.Images {
+			out.Images[name] = slices.Clone(images)
+		}
+	}
+	return out
 }
 
 // ListListDefs 返回全部清单定义（按 order、创建时间排序）
@@ -198,8 +199,35 @@ func (s *Store) SaveListData(id string, fields []model.ListField, records []mode
 	return s.save()
 }
 
-// SetListRecordField 更新缓存中的一个字段，保留其他记录和同步状态。
+// UpsertListRecord merges a successful create response into the current cache.
+func (s *Store) UpsertListRecord(id string, record model.ListRecord) error {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	if s.data.ListDefs[id] == nil {
+		return ErrListNotFound
+	}
+	cache := s.data.ListCaches[id]
+	if cache == nil {
+		cache = &model.ListCache{}
+		s.data.ListCaches[id] = cache
+	}
+	record = cloneListRecord(record)
+	for i, current := range cache.Records {
+		if current.RecordID == record.RecordID {
+			cache.Records[i] = record
+			return s.save()
+		}
+	}
+	cache.Records = append(cache.Records, record)
+	return s.save()
+}
+
+// SetListRecordField updates a single field in the current cache.
 func (s *Store) SetListRecordField(id, recordID, field, value string) error {
+	return s.UpdateCachedListRecord(id, recordID, map[string]string{field: value})
+}
+
+func (s *Store) UpdateCachedListRecord(id, recordID string, fields map[string]string) error {
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	cache := s.data.ListCaches[id]
@@ -214,7 +242,7 @@ func (s *Store) SetListRecordField(id, recordID, field, value string) error {
 		if rec.Fields == nil {
 			rec.Fields = make(map[string]string)
 		}
-		rec.Fields[field] = value
+		maps.Copy(rec.Fields, fields)
 		return s.save()
 	}
 	return nil
