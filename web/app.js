@@ -78,11 +78,13 @@ function getFilterName() {
 // 统一 API 请求：默认 JSON 头、15 秒超时、校验 HTTP 状态与 JSON 响应
 // 返回 { ok, status, json }；网络/超时/非 JSON 时抛出带友好信息的 Error
 async function apiFetch(url, opts = {}) {
-  const { timeout = 15000, headers = {}, ...rest } = opts;
+  const { timeout = 15000, headers = {}, projectId, ...rest } = opts;
   const method = (rest.method || 'GET').toUpperCase();
   const finalHeaders = { Accept: 'application/json', ...headers };
-  if (state.currentProject?.id && state.currentProject.id !== 'default') {
-    finalHeaders['X-Workbench-Project'] = state.currentProject.id;
+  // projectId 显式指定项目（个人中心按左侧选中的项目读写）；未指定时用侧栏当前项目
+  const pid = projectId !== undefined ? projectId : state.currentProject?.id;
+  if (pid && pid !== 'default') {
+    finalHeaders['X-Workbench-Project'] = pid;
   }
   if (method !== 'GET' && method !== 'HEAD' && !finalHeaders['Content-Type'] && !(typeof FormData !== 'undefined' && rest.body instanceof FormData)) {
     finalHeaders['Content-Type'] = 'application/json';
@@ -1047,6 +1049,7 @@ async function init() {
   if (!authed) return;
   window.addEventListener('message', onFeishuOAuthMessage);
   await loadProjects();
+  void loadMyPrompts();
   const restored = restoreUIPlace();
   setChatInputEnabled(false, '请先在左侧选择或新建会话');
   // 开发清单先画本地缓存，再拉服务端缓存。字段、状态选项、头像不再挡在列表前面（它们以前每次都要等飞书）。
@@ -1105,7 +1108,7 @@ function bindEvents() {
   bindDevSelection();
 
   // 侧边栏开发机卡片快捷前往个人配置
-  el.sidebarDevCard.addEventListener('click', () => openPersonalCenter('projectProfile'));
+  el.sidebarDevCard.addEventListener('click', () => openPersonalCenter('projectCfg'));
 
   // 开发清单：和我相关 / 全部任务切换
   document.querySelectorAll('.scope-btn').forEach(btn => {
@@ -1259,9 +1262,8 @@ function bindEvents() {
       const targetPane = document.getElementById('settingsPane' + tab.dataset.tab.charAt(0).toUpperCase() + tab.dataset.tab.slice(1));
       if (targetPane) targetPane.classList.add('active');
       const tabName = tab.dataset.tab;
-      el.btnSaveAllSettings.hidden = !['developer', 'projectProfile', 'system', 'mapping'].includes(tabName);
-      if (tabName === 'developer') void loadPersonalSettings();
-      if (tabName === 'projectProfile') void loadProjectProfile();
+      el.btnSaveAllSettings.hidden = !(['system', 'mapping'].includes(tabName) || (tabName === 'projectCfg' && pc.sub === 'dev'));
+      if (tabName === 'projectCfg') pcOpen();
       if (tabName === 'system') void loadSystemSettings();
       if (tabName === 'members') loadMembers();
       if (tab.dataset.tab === 'lists') glRenderAdmin();
@@ -1346,7 +1348,7 @@ function applySettingsScope(viewName) {
   (active || el.viewSettings.querySelector('.settings-tab-btn:not([hidden])'))?.click();
 }
 
-function openPersonalCenter(tab = 'developer') {
+function openPersonalCenter(tab = 'projectCfg') {
   switchView('settings');
   document.querySelector('.settings-tab-btn[data-tab="' + tab + '"]')?.click();
 }
@@ -5576,6 +5578,8 @@ function openDispatchModal(opts = {}) {
   renderDispatchRepos();
   renderDevDocStatus();
   loadDevDoc();
+  state.dispSkillsTouched = false;
+  loadMyPrompts().then(changed => { if (changed && el.dispatchModal.style.display === 'flex') applyDispatchDefaults(); });
   el.dispatchModal.style.display = 'flex';
   setTimeout(() => { el.dispConvTitle.focus(); el.dispConvTitle.select(); }, 0);
 }
@@ -5590,6 +5594,8 @@ function applyDispatchDefaults() {
   const keepPrompt = state.dispPromptTouched ? el.dispPrompt.value : null;
   if (!items.length) {
     updateModalPromptForTask('');
+    const gen = effectivePromptTpl(GENERAL_MENU_ID);
+    if (gen.tpl) el.dispPrompt.value = renderPromptFromTemplate(gen.tpl, { fields: {} }, [], '通用协同');
     if (el.dispBindHint) el.dispBindHint.textContent = '未选择条目：作为通用协同 / 自由问答发起，之后可以在会话里再绑定。';
   } else if (items.length === 1 && items[0].list_id === DEV_LIST_ID) {
     updateModalPromptForTask(items[0].record_id); // 单条开发项：沿用现有模板
@@ -5615,11 +5621,26 @@ function applyDispatchDefaults() {
       return line;
     });
     el.dispPrompt.value = `【多条目协同】\n关联条目（${items.length} 项）:\n${lines.join('\n')}\n\n请结合上述条目协助处理：\n`;
+    // 配了提示词的清单：逐条按模板渲染后拼接
+    const eff = effectivePromptTpl(first.list_id);
+    if (eff.tpl) {
+      const parts = items.map((it, i) => {
+        let body = it.prompt || '';
+        if (it.list_id === DEV_LIST_ID) {
+          const t = (state.tasks || []).find(x => x.id === it.record_id);
+          body = t ? renderDevTemplate(eff.tpl, t, { round: 1, fs: getTaskFSDoc(t).url || '' }) : `开发清单 · ${it.title || it.record_id}`;
+        }
+        return `--- [${i + 1}] ${dispItemLabel(it)} ---\n${body || srcItemText(it)}`;
+      });
+      el.dispPrompt.value = `【多条目协同（${items.length} 项）】\n\n${parts.join('\n\n')}`;
+    }
     if (el.dispBindHint) el.dispBindHint.textContent = `新建后 ${items.length} 个条目都能在各自清单里看到这个会话。`;
   }
   if (keepTitle !== null) el.dispConvTitle.value = keepTitle;
   if (keepPrompt !== null) el.dispPrompt.value = keepPrompt;
   updateDispTitleCounter();
+  renderDispPromptSource();
+  renderDispatchSkills();
 }
 
 // 候选：只取弹窗所选清单的条目（开发清单=全部开发项；其他=该清单本地缓存条目）
@@ -5785,6 +5806,13 @@ function updateModalPromptForTask(taskId) {
 
     el.dispPrompt.value = `【阶段协同与交接推进 - 第 ${nextSeq} 轮】\n${task.code_hidden ? '' : '开发编号: ' + task.code + '\n'}任务名称: ${task.title}\n前期会话: ${prevConvTitle}\n${handoverDocLine}${fsDocLine}\n本轮为增量阶段协同，请结合上一轮的产出成果，继续推进后续开发与实现。`;
   }
+  // 我的提示词 / 管理员提示词优先于上面的系统默认（问题46）
+  const eff = effectivePromptTpl(DEV_LIST_ID);
+  if (eff.tpl) {
+    el.dispPrompt.value = renderDevTemplate(eff.tpl, task, {
+      round: nextSeq, prevConv: taskConvs[0]?.title || '', handover: task.handover_doc_url || '', fs: fsDoc.url || '',
+    });
+  }
 }
 
 function closeDispatchModal() {
@@ -5822,6 +5850,7 @@ async function handleConfirmDispatch() {
         conversation_title: convTitle,
         initial_prompt: prompt,
         attach_dev_profile: el.dispAttachProfile ? el.dispAttachProfile.checked : true,
+        skill_ids: selectedDispatchSkillIds(),
         repo_ids: selectedDispatchRepoIds(),
       })
     });
@@ -6049,7 +6078,7 @@ function settingsInput(id) {
 
 async function loadPersonalSettings() {
   try {
-    const { json } = await apiFetch('/api/personal-config');
+    const { json } = await apiFetch('/api/personal-config', { projectId: 'default' });
     if (json.code === 0) fillPersonalSettings(json.data);
   } catch (err) { showToast(err.message, 'error'); }
 }
@@ -6068,13 +6097,13 @@ function fillPersonalSettings(profile) {
 }
 
 async function loadProjectProfile() {
-  const id = state.currentProject?.id;
+  const id = pcProjectId();
   try {
-    const { json } = await apiFetch('/api/project-profile');
-    if (json.code !== 0 || id !== state.currentProject?.id) return;
+    const { json } = await apiFetch('/api/project-profile', { projectId: id });
+    if (json.code !== 0 || id !== pcProjectId()) return;
     const profile = json.data || {};
     const server = profile.server || {};
-    settingsInput('projectProfileTitle').textContent = state.currentProject?.name || '当前项目';
+    settingsInput('projectProfileTitle').hidden = true; // 说明已在上方提示条（pcDevHint）
     settingsInput('projectProfileName').value = profile.developer_name || '';
     settingsInput('projectProfileHost').value = server.host || '';
     settingsInput('projectProfilePort').value = server.port || '';
@@ -6098,7 +6127,13 @@ async function loadSystemSettings() {
 }
 
 async function saveAllSettings() {
-  const tab = el.viewSettings.querySelector('.settings-tab-btn.active')?.dataset.tab;
+  let tab = el.viewSettings.querySelector('.settings-tab-btn.active')?.dataset.tab;
+  let projectId;
+  if (tab === 'projectCfg') {
+    if (pc.sub !== 'dev') return;
+    projectId = pcProjectId();
+    tab = projectId === 'default' ? 'developer' : 'projectProfile';
+  }
   const val = id => settingsInput(id)?.value.trim() || '';
   let endpoint, payload;
   switch (tab) {
@@ -6151,10 +6186,11 @@ async function saveAllSettings() {
   }
   el.btnSaveAllSettings.disabled = true;
   try {
-    const { json } = await apiFetch('/api/' + endpoint, { method: 'PUT', body: JSON.stringify(payload) });
+    const { json } = await apiFetch('/api/' + endpoint, { method: 'PUT', body: JSON.stringify(payload), ...(projectId !== undefined ? { projectId } : {}) });
     if (json.code !== 0) throw new Error(json.msg || '保存失败');
     if (tab === 'developer') fillPersonalSettings(json.data);
     if (tab === 'projectProfile') await loadProjectProfile();
+    if (projectId !== undefined) pcRenderDevHint();
     if (tab === 'system') await loadSystemSettings();
     await loadConfig();
     if (tab === 'mapping') await loadLists();
@@ -7361,7 +7397,7 @@ function glDispatchSelected() {
   const items = (gl.data.records || []).filter(r => gl.sel.has(r.record_id))
     .map(r => {
       const title = (tf && String(r.fields?.[tf] || '').trim()) || glRecordNo(def, r.record_id);
-      const prompt = renderPromptFromTemplate(def.prompt_template, r, gl.data.fields || [], def.name);
+      const prompt = renderPromptFromTemplate(effectivePromptTpl(def.id).tpl, r, gl.data.fields || [], def.name);
       return { list_id: def.id, record_id: r.record_id, title, prompt };
     });
   if (items.length === 1) { glDispatch(items[0].record_id); return; }
@@ -7395,12 +7431,13 @@ function glShowConvPop(anchor, recordId) {
 }
 
 function renderPromptFromTemplate(tpl, rec, fields, defName) {
+  if (tpl === undefined || tpl === null || tpl === '') tpl = '';
   if (!tpl) {
     const lines = (fields || []).map(f => rec.fields?.[f.name] ? `${f.name}: ${rec.fields[f.name]}` : '').filter(Boolean).slice(0, 12);
     return `【${defName}】\n${lines.join('\n')}\n\n请协助处理上述事项：\n`;
   }
   let res = tpl.replace(/\{_清单名称\}/g, defName || '')
-               .replace(/\{_当前用户\}/g, state.user?.name || '');
+               .replace(/\{_当前用户\}/g, state.sessionUser?.name || state.user?.name || '');
   (fields || []).forEach(f => {
     const val = rec.fields?.[f.name] ?? '';
     const re = new RegExp('\\{' + f.name.replace(/[-\/\\^$*+?.()|[\]{}]/g, '\\$&') + '\\}', 'g');
@@ -7415,7 +7452,7 @@ function glDispatch(recordId) {
   if (!def || !rec) return;
   const tf = glTitleField(def, gl.data.fields || []);
   const title = (tf && String(rec.fields?.[tf] || '').trim()) || glRecordNo(def, rec.record_id);
-  const prompt = renderPromptFromTemplate(def.prompt_template, rec, gl.data.fields || [], def.name);
+  const prompt = renderPromptFromTemplate(effectivePromptTpl(def.id).tpl, rec, gl.data.fields || [], def.name);
   openDispatchModal({
     listId: def.id,
     items: [{ list_id: def.id, record_id: rec.record_id, title, prompt }],
@@ -7642,7 +7679,7 @@ function glRenderAdmin() {
     ${lists.map((l, i) => `<tr data-gl-id="${escapeHTML(l.id)}"><td>${i + 1}</td><td>${escapeHTML(l.name)}</td>
       <td><code>${escapeHTML(l.table_id)}</code>${l.view_id ? ` / <code>${escapeHTML(l.view_id)}</code>` : ''}</td>
       <td>${escapeHTML(l.title_field || '（默认）')}</td><td>${l.editable ? '是' : '否'}</td><td>${l.allow_dispatch ? '是' : '否'}</td>
-      <td class="gl-admin-ops"><button type="button" class="btn btn-secondary btn-sm" data-gl-act="up"${i === 0 ? ' disabled' : ''}>上移</button><button type="button" class="btn btn-secondary btn-sm" data-gl-act="down"${i === lists.length - 1 ? ' disabled' : ''}>下移</button>${l.kind === 'development' ? '<button type="button" class="btn btn-secondary btn-sm" data-gl-act="development">配置表与映射</button>' : '<button type="button" class="btn btn-secondary btn-sm" data-gl-act="edit">编辑</button><button type="button" class="btn btn-secondary btn-sm" data-gl-act="del">删除</button>'}</td></tr>`).join('')}
+      <td class="gl-admin-ops"><button type="button" class="btn btn-secondary btn-sm" data-gl-act="up"${i === 0 ? ' disabled' : ''}>上移</button><button type="button" class="btn btn-secondary btn-sm" data-gl-act="down"${i === lists.length - 1 ? ' disabled' : ''}>下移</button>${l.kind === 'development' ? '<button type="button" class="btn btn-secondary btn-sm" data-gl-act="development">配置表与映射</button><button type="button" class="btn btn-secondary btn-sm" data-gl-act="prompt">默认提示词</button>' : '<button type="button" class="btn btn-secondary btn-sm" data-gl-act="edit">编辑</button><button type="button" class="btn btn-secondary btn-sm" data-gl-act="del">删除</button>'}</td></tr>`).join('')}
   </tbody></table>`;
 }
 
@@ -7853,6 +7890,7 @@ async function glAdminAction(e) {
     return;
   }
   if (act === 'edit') { glOpenForm(id); return; }
+  if (act === 'prompt') { pcOpenAdminPrompt(id); return; }
   if (act === 'del') {
     const def = glDef(id);
     if (!confirm(`删除清单「${def?.name || ''}」？本地缓存一并清除（不影响飞书多维表格）。`)) return;
@@ -8027,3 +8065,425 @@ function bindProjectHandlers() {
     }
   });
 }
+
+// ================= 个人中心 · 项目配置（问题46） =================
+// 左侧项目列表；右侧 开发机与 Git / 我的提示词 / 我的 Skill，均按左侧所选项目读写（apiFetch 的 projectId）。
+// 发起会话时提示词优先级：我的提示词 > 管理员提示词（菜单管理）> 系统默认；变量只能引用该菜单已同步的字段与系统变量。
+const GENERAL_MENU_ID = '_general';
+const PROMPT_VAR_RE = /\{([^{}\r\n]{1,60})\}/g;
+const pc = { projectId: '', sub: 'dev', menus: [], skills: [], menuId: '', bound: false };
+state.myPrompts = { projectId: null, menus: [], skills: [] };
+
+function pcProjects() { return (state.projects && state.projects.length) ? state.projects : [{ id: 'default', name: '默认项目' }]; }
+function pcProjectId() { return pc.projectId || state.currentProject?.id || 'default'; }
+function pcProjectName(id) { return pcProjects().find(p => p.id === id)?.name || id; }
+function pcSettingsTabActive() { return el.viewSettings?.querySelector('.settings-tab-btn.active')?.dataset.tab === 'projectCfg'; }
+
+function pcOpen() {
+  pcBind();
+  if (!pc.projectId || !pcProjects().some(p => p.id === pc.projectId)) pc.projectId = state.currentProject?.id || pcProjects()[0].id;
+  pcRenderProjects();
+  pcSwitchSub(pc.sub);
+}
+
+function pcRenderProjects() {
+  const box = document.getElementById('pcProjList');
+  if (box) {
+    box.innerHTML = '<div class="pc-proj-title">项目</div>' + pcProjects().map(p => `
+      <button type="button" class="pc-proj-item${p.id === pc.projectId ? ' active' : ''}" data-pc-proj="${escapeHTML(p.id)}" title="${escapeHTML(p.name)}">
+        <span class="pc-proj-item-name">${escapeHTML(p.name)}</span>${p.id === (state.currentProject?.id || 'default') ? '<span class="pc-proj-cur">当前</span>' : ''}
+      </button>`).join('');
+  }
+  const name = document.getElementById('pcProjName');
+  if (name) name.textContent = pcProjectName(pc.projectId);
+}
+
+function pcSelectProject(id) {
+  if (id === pc.projectId) return;
+  pc.projectId = id;
+  pc.menuId = '';
+  pcRenderProjects();
+  pcSwitchSub(pc.sub);
+}
+
+function pcSwitchSub(sub) {
+  pc.sub = sub;
+  document.querySelectorAll('.pc-subtab').forEach(b => b.classList.toggle('active', b.dataset.pcTab === sub));
+  const panes = { dev: 'pcSubDev', prompts: 'pcSubPrompts', skills: 'pcSubSkills' };
+  Object.entries(panes).forEach(([k, id]) => document.getElementById(id)?.classList.toggle('active', k === sub));
+  if (pcSettingsTabActive()) el.btnSaveAllSettings.hidden = sub !== 'dev';
+  if (sub === 'dev') void pcLoadDev();
+  else if (sub === 'prompts') void pcLoadPrompts();
+  else void pcLoadSkills();
+}
+
+// ---------- 开发机与 Git ----------
+async function pcLoadDev() {
+  const isDefault = pcProjectId() === 'default';
+  document.getElementById('pcDevDefault').hidden = !isDefault;
+  document.getElementById('pcDevProject').hidden = isDefault;
+  pcRenderCopySelect();
+  pcRenderDevHint();
+  if (isDefault) await loadPersonalSettings();
+  else await loadProjectProfile();
+}
+
+function pcRenderDevHint() {
+  const hint = document.getElementById('pcDevHint');
+  if (!hint) return;
+  hint.textContent = pcProjectId() === 'default'
+    ? '默认项目的开发机与 Git：其他项目没有单独配置时沿用这里。'
+    : `「${pcProjectName(pcProjectId())}」专属的开发机与 Git；留空的项沿用默认项目。`;
+}
+
+function pcRenderCopySelect() {
+  const sel = document.getElementById('pcCopyFrom');
+  const ctrl = sel?.closest('.pc-copy-ctrl');
+  if (!sel) return;
+  const others = pcProjects().filter(p => p.id !== pcProjectId());
+  sel.innerHTML = '<option value="">选择来源项目…</option>' + others.map(p => `<option value="${escapeHTML(p.id)}">${escapeHTML(p.name)}</option>`).join('');
+  if (ctrl) ctrl.hidden = !others.length;
+}
+
+async function pcCopyDevProfile() {
+  const from = document.getElementById('pcCopyFrom')?.value;
+  const to = pcProjectId();
+  if (!from) { showToast('请先选择来源项目', 'info'); return; }
+  if (!confirm(`用「${pcProjectName(from)}」的开发机与 Git（含密码、私钥、Token）覆盖「${pcProjectName(to)}」的配置？`)) return;
+  try {
+    const { json } = await apiFetch('/api/project-profile/copy', { method: 'POST', projectId: 'default',
+      body: JSON.stringify({ from_project_id: from, to_project_id: to }) });
+    if (json.code !== 0) throw new Error(json.msg || '复制失败');
+    showToast('已复制开发机与 Git', 'success');
+    await pcLoadDev();
+    if (to === (state.currentProject?.id || 'default')) await loadConfig();
+  } catch (err) { showToast(err.message, 'error'); }
+}
+
+// ---------- 我的提示词 ----------
+async function pcFetchPrompts(pid) {
+  const { json } = await apiFetch('/api/my/prompts', { projectId: pid });
+  if (json.code !== 0) throw new Error(json.msg || '读取提示词失败');
+  return json.data?.menus || [];
+}
+async function pcFetchSkills(pid) {
+  const { json } = await apiFetch('/api/my/skills', { projectId: pid });
+  if (json.code !== 0) throw new Error(json.msg || '读取 Skill 失败');
+  return json.data?.skills || [];
+}
+
+async function pcLoadPrompts() {
+  const pid = pcProjectId();
+  try {
+    const [menus, skills] = await Promise.all([pcFetchPrompts(pid), pcFetchSkills(pid)]);
+    if (pid !== pcProjectId()) return;
+    pc.menus = menus;
+    pc.skills = skills;
+    if (!menus.some(m => m.menu_id === pc.menuId)) pc.menuId = menus[0]?.menu_id || '';
+    pcRenderPromptMenus();
+    pcRenderPromptEditor();
+  } catch (err) { showToast(err.message, 'error'); }
+}
+
+function pcMenu() { return pc.menus.find(m => m.menu_id === pc.menuId) || null; }
+
+function pcRenderPromptMenus() {
+  const box = document.getElementById('pcPromptMenus');
+  if (!box) return;
+  box.innerHTML = pc.menus.map(m => {
+    const tag = m.my_template ? '<span class="pc-tag pc-tag-mine">我的</span>' : m.admin_template ? '<span class="pc-tag">管理员</span>' : '<span class="pc-tag pc-tag-sys">默认</span>';
+    return `<button type="button" class="pc-menu-item${m.menu_id === pc.menuId ? ' active' : ''}" data-pc-menu="${escapeHTML(m.menu_id)}"><span>${escapeHTML(m.name)}</span>${tag}</button>`;
+  }).join('') || '<div class="ws-hint">本项目没有开启发起会话的菜单</div>';
+}
+
+function pcBuiltinDesc(m) {
+  if (!m) return '';
+  if (m.kind === 'development') return '（未配置，使用系统默认：首轮列出编号、任务名称、FS 文档、需求描述；续轮带上前期会话与交接文档）';
+  if (m.kind === 'general') return '（系统默认：【通用协同】请协助解答以下技术问题或方案设计）';
+  return '（未配置，使用系统默认：列出该条目前 12 个有值的字段）';
+}
+
+function pcVarChips(m) {
+  const fields = (m.field_vars || []).map(v => `<button type="button" class="btn-var-pill" data-var="${escapeHTML(v)}" title="插入字段 {${escapeHTML(v)}}">+{${escapeHTML(v)}}</button>`).join('');
+  const sys = (m.system_vars || []).map(v => `<button type="button" class="btn-var-pill pc-var-sys" data-var="${escapeHTML(v)}" title="插入系统变量 {${escapeHTML(v)}}">+{${escapeHTML(v)}}</button>`).join('');
+  const none = (m.kind !== 'general' && !(m.field_vars || []).length)
+    ? '<span class="label-sub">该菜单的多维表格还没有同步到字段，暂不能插入字段变量</span>' : '';
+  return fields + sys + none;
+}
+
+function pcInvalidVars(tpl, m) {
+  const allowed = new Set([...(m?.field_vars || []), ...(m?.system_vars || [])]);
+  const bad = [];
+  for (const mm of String(tpl || '').matchAll(PROMPT_VAR_RE)) {
+    if (!allowed.has(mm[1]) && !bad.includes('{' + mm[1] + '}')) bad.push('{' + mm[1] + '}');
+  }
+  return bad;
+}
+
+function pcShowVarErr(errEl, bad) {
+  if (!errEl) return;
+  errEl.hidden = !bad.length;
+  errEl.textContent = bad.length ? `以下变量在该菜单的多维表格里不存在，无法使用：${bad.join('、')}` : '';
+}
+
+function pcRenderPromptEditor() {
+  const m = pcMenu();
+  const editor = document.getElementById('pcPromptEditor');
+  if (!editor) return;
+  editor.hidden = !m;
+  if (!m) return;
+  document.getElementById('pcPromptTitle').textContent = m.name;
+  document.getElementById('pcPromptAdmin').textContent = m.admin_template || pcBuiltinDesc(m);
+  document.getElementById('pcPromptVars').innerHTML = pcVarChips(m);
+  const ta = document.getElementById('pcPromptText');
+  ta.value = m.my_template || '';
+  pcShowVarErr(document.getElementById('pcPromptErr'), []);
+  const skillBox = document.getElementById('pcPromptSkills');
+  skillBox.innerHTML = pc.skills.length
+    ? pc.skills.map(sk => `<label class="repo-check"><input type="checkbox" value="${escapeHTML(sk.id)}"${(m.skill_ids || []).includes(sk.id) ? ' checked' : ''}><span>${escapeHTML(sk.name)}</span></label>`).join('')
+    : '<span class="label-sub">还没有上传 Skill，可在「我的 Skill」页签上传</span>';
+  document.getElementById('pcPromptReset').disabled = !m.my_template;
+}
+
+async function pcSavePrompt(reset) {
+  const m = pcMenu();
+  if (!m) return;
+  const tpl = reset ? '' : document.getElementById('pcPromptText').value.trim();
+  if (!reset) {
+    const bad = pcInvalidVars(tpl, m);
+    if (bad.length) { pcShowVarErr(document.getElementById('pcPromptErr'), bad); return; }
+  } else if (!confirm('恢复默认后，该位置发起会话将使用管理员提示词（或系统默认），确定？')) {
+    return;
+  }
+  const skillIds = Array.from(document.querySelectorAll('#pcPromptSkills input:checked')).map(i => i.value);
+  const pid = pcProjectId();
+  try {
+    const { json } = await apiFetch('/api/my/prompts', { method: 'PUT', projectId: pid,
+      body: JSON.stringify({ menu_id: m.menu_id, template: tpl, skill_ids: skillIds }) });
+    if (json.code !== 0) throw new Error(json.msg || '保存失败');
+    if (pid === pcProjectId()) {
+      pc.menus = json.data?.menus || pc.menus;
+      pcRenderPromptMenus();
+      pcRenderPromptEditor();
+    }
+    if (pid === (state.currentProject?.id || 'default')) void loadMyPrompts();
+    showToast(reset ? '已恢复默认' : '我的提示词已保存', 'success');
+  } catch (err) { showToast(err.message, 'error'); }
+}
+
+function pcInsertVar(ta, name) {
+  if (!ta) return;
+  const v = '{' + name + '}';
+  const start = ta.selectionStart ?? ta.value.length;
+  const end = ta.selectionEnd ?? ta.value.length;
+  ta.value = ta.value.slice(0, start) + v + ta.value.slice(end);
+  ta.focus();
+  ta.setSelectionRange(start + v.length, start + v.length);
+  ta.dispatchEvent(new Event('input'));
+}
+
+// ---------- 我的 Skill ----------
+async function pcLoadSkills() {
+  const pid = pcProjectId();
+  try {
+    const skills = await pcFetchSkills(pid);
+    if (pid !== pcProjectId()) return;
+    pc.skills = skills;
+    pcRenderSkills();
+  } catch (err) { showToast(err.message, 'error'); }
+}
+
+function pcFmtSize(n) {
+  if (n >= 1 << 20) return (n / (1 << 20)).toFixed(1) + ' MB';
+  if (n >= 1024) return Math.round(n / 1024) + ' KB';
+  return n + ' B';
+}
+
+function pcRenderSkills() {
+  const box = document.getElementById('pcSkillTable');
+  if (!box) return;
+  if (!pc.skills.length) { box.innerHTML = '<div class="ws-hint">本项目还没有上传 Skill</div>'; return; }
+  box.innerHTML = `<table class="member-table pc-skill-table"><thead><tr><th>名称</th><th>文件</th><th>大小</th><th>上传时间</th><th>操作</th></tr></thead><tbody>${
+    pc.skills.map(sk => `<tr><td>${escapeHTML(sk.name)}</td>
+      <td>${sk.url ? `<a href="${escapeHTML(sk.url)}" target="_blank" rel="noopener">${escapeHTML(sk.file_name)} ↗</a>` : escapeHTML(sk.file_name) + (sk.mock ? ' <span class="label-sub">（离线模式未上传）</span>' : '')}</td>
+      <td>${pcFmtSize(sk.size || 0)}</td><td>${escapeHTML(String(sk.uploaded_at || '').slice(0, 16).replace('T', ' '))}</td>
+      <td><button type="button" class="btn btn-secondary btn-sm" data-pc-skill-del="${escapeHTML(sk.id)}">删除</button></td></tr>`).join('')
+  }</tbody></table>`;
+}
+
+async function pcUploadSkill(e) {
+  e.preventDefault();
+  const fileEl = document.getElementById('pcSkillFile');
+  const file = fileEl?.files?.[0];
+  if (!file) { showToast('请选择要上传的 Skill 文件', 'info'); return; }
+  if (file.size > 20 * 1024 * 1024) { showToast('Skill 文件不能超过 20MB', 'error'); return; }
+  const fd = new FormData();
+  fd.append('file', file);
+  fd.append('name', document.getElementById('pcSkillName').value.trim());
+  const btn = document.getElementById('pcSkillUpload');
+  btn.disabled = true;
+  const pid = pcProjectId();
+  try {
+    const { json } = await apiFetch('/api/my/skills', { method: 'POST', body: fd, projectId: pid, timeout: 180000 });
+    if (json.code !== 0) throw new Error(json.msg || '上传失败');
+    fileEl.value = '';
+    document.getElementById('pcSkillName').value = '';
+    showToast('Skill 已上传', 'success');
+    await pcLoadSkills();
+    if (pid === (state.currentProject?.id || 'default')) void loadMyPrompts();
+  } catch (err) { showToast(err.message, 'error'); } finally { btn.disabled = false; }
+}
+
+async function pcDeleteSkill(id) {
+  const sk = pc.skills.find(x => x.id === id);
+  if (!confirm(`删除 Skill「${sk?.name || ''}」？（飞书云盘里的文件不会删除）`)) return;
+  const pid = pcProjectId();
+  try {
+    const { json } = await apiFetch('/api/my/skills/' + encodeURIComponent(id), { method: 'DELETE', projectId: pid });
+    if (json.code !== 0) throw new Error(json.msg || '删除失败');
+    await pcLoadSkills();
+    if (pid === (state.currentProject?.id || 'default')) void loadMyPrompts();
+  } catch (err) { showToast(err.message, 'error'); }
+}
+
+// ---------- 管理员：菜单默认提示词（开发清单用；其余清单在编辑表单里改） ----------
+async function pcOpenAdminPrompt(listId) {
+  const dlg = document.getElementById('pcAdminPromptDialog');
+  if (!dlg) return;
+  try {
+    const menus = await pcFetchPrompts(state.currentProject?.id || 'default');
+    const m = menus.find(x => x.menu_id === listId);
+    if (!m) { showToast('请先开启该菜单的「发起会话」', 'info'); return; }
+    dlg.dataset.listId = listId;
+    dlg._menu = m;
+    document.getElementById('pcAdminPromptTitle').textContent = `「${m.name}」默认提示词`;
+    document.getElementById('pcAdminPromptVars').innerHTML = pcVarChips(m);
+    document.getElementById('pcAdminPromptText').value = m.admin_template || '';
+    pcShowVarErr(document.getElementById('pcAdminPromptErr'), []);
+    dlg.showModal();
+  } catch (err) { showToast(err.message, 'error'); }
+}
+
+async function pcSaveAdminPrompt() {
+  const dlg = document.getElementById('pcAdminPromptDialog');
+  const tpl = document.getElementById('pcAdminPromptText').value.trim();
+  const bad = pcInvalidVars(tpl, dlg._menu);
+  if (bad.length) { pcShowVarErr(document.getElementById('pcAdminPromptErr'), bad); return; }
+  try {
+    const { json } = await apiFetch(`/api/lists/${encodeURIComponent(dlg.dataset.listId)}/prompt`, { method: 'PUT', body: JSON.stringify({ template: tpl }) });
+    if (json.code !== 0) throw new Error(json.msg || '保存失败');
+    dlg.close();
+    showToast('默认提示词已保存', 'success');
+    await loadLists();
+    void loadMyPrompts();
+  } catch (err) { showToast(err.message, 'error'); }
+}
+
+// ---------- 发起会话：取生效模板、Skill ----------
+async function loadMyPrompts() {
+  const pid = state.currentProject?.id || 'default';
+  try {
+    const [menus, skills] = await Promise.all([pcFetchPrompts(pid), pcFetchSkills(pid)]);
+    const before = JSON.stringify(state.myPrompts);
+    state.myPrompts = { projectId: pid, menus, skills };
+    return JSON.stringify(state.myPrompts) !== before;
+  } catch (err) { return false; }
+}
+
+function effectivePromptTpl(menuId) {
+  const m = (state.myPrompts?.menus || []).find(x => x.menu_id === menuId);
+  if (m?.my_template) return { tpl: m.my_template, source: 'mine' };
+  const adminTpl = m ? m.admin_template : (menuId === GENERAL_MENU_ID ? '' : (state.lists || []).find(l => l.id === menuId)?.prompt_template);
+  if (adminTpl) return { tpl: adminTpl, source: 'admin' };
+  return { tpl: '', source: 'builtin' };
+}
+
+function dispMenuId() { return (state.dispItems || []).length ? (state.dispListId || DEV_LIST_ID) : GENERAL_MENU_ID; }
+
+function renderDispPromptSource() {
+  const box = document.getElementById('dispPromptSource');
+  if (!box) return;
+  const src = effectivePromptTpl(dispMenuId()).source;
+  box.textContent = state.dispPromptTouched ? '已手动修改' : ({ mine: '使用：我的提示词', admin: '使用：管理员提示词', builtin: '使用：系统默认' })[src];
+}
+
+// 开发清单模板渲染：系统变量 + 开发项字段（未知变量原样保留，便于发现）
+function renderDevTemplate(tpl, task, ctx = {}) {
+  const fields = task?.fields || {};
+  const known = new Set((state.bitableFields || []).map(f => f.field_name || f.name).filter(Boolean));
+  const sys = {
+    _清单名称: '开发清单', _当前用户: state.sessionUser?.name || '', _编号: task?.code_hidden ? '' : (task?.code || ''),
+    _FS文档: ctx.fs || '', _轮次: String(ctx.round || 1), _前期会话: ctx.prevConv || '', _交接文档: ctx.handover || '',
+  };
+  return String(tpl).replace(PROMPT_VAR_RE, (all, name) => {
+    if (Object.hasOwn(sys, name)) return sys[name];
+    if (Object.hasOwn(fields, name) || known.has(name)) {
+      const v = formatFieldValue(fields[name]);
+      return v === '-' ? '' : v;
+    }
+    return all;
+  });
+}
+
+function renderDispatchSkills() {
+  const group = document.getElementById('dispSkillGroup');
+  const list = document.getElementById('dispSkillList');
+  if (!group || !list) return;
+  const skills = state.myPrompts?.skills || [];
+  if (!skills.length) { group.hidden = true; list.innerHTML = ''; return; }
+  if (state.dispSkillsTouched && list.children.length) return;
+  const m = (state.myPrompts?.menus || []).find(x => x.menu_id === dispMenuId());
+  const def = m?.skill_ids || [];
+  list.innerHTML = skills.map(sk => `<label class="repo-check"><input type="checkbox" value="${escapeHTML(sk.id)}"${def.includes(sk.id) ? ' checked' : ''}><span>${escapeHTML(sk.name)}</span></label>`).join('');
+  group.hidden = false;
+}
+
+function selectedDispatchSkillIds() {
+  const list = document.getElementById('dispSkillList');
+  if (!list || document.getElementById('dispSkillGroup')?.hidden) return [];
+  return Array.from(list.querySelectorAll('input:checked')).map(i => i.value);
+}
+
+function pcBind() {
+  if (pc.bound) return;
+  pc.bound = true;
+  document.getElementById('pcProjList')?.addEventListener('click', e => {
+    const b = e.target.closest('[data-pc-proj]');
+    if (b) pcSelectProject(b.dataset.pcProj);
+  });
+  document.querySelectorAll('.pc-subtab').forEach(b => b.addEventListener('click', () => pcSwitchSub(b.dataset.pcTab)));
+  document.getElementById('pcCopyBtn')?.addEventListener('click', pcCopyDevProfile);
+  document.getElementById('pcPromptMenus')?.addEventListener('click', e => {
+    const b = e.target.closest('[data-pc-menu]');
+    if (!b) return;
+    pc.menuId = b.dataset.pcMenu;
+    pcRenderPromptMenus();
+    pcRenderPromptEditor();
+  });
+  document.getElementById('pcPromptVars')?.addEventListener('click', e => {
+    const b = e.target.closest('[data-var]');
+    if (b) pcInsertVar(document.getElementById('pcPromptText'), b.dataset.var);
+  });
+  document.getElementById('pcPromptText')?.addEventListener('input', e => {
+    pcShowVarErr(document.getElementById('pcPromptErr'), pcInvalidVars(e.target.value, pcMenu()));
+  });
+  document.getElementById('pcPromptSave')?.addEventListener('click', () => pcSavePrompt(false));
+  document.getElementById('pcPromptReset')?.addEventListener('click', () => pcSavePrompt(true));
+  document.getElementById('pcSkillForm')?.addEventListener('submit', pcUploadSkill);
+  document.getElementById('pcSkillTable')?.addEventListener('click', e => {
+    const b = e.target.closest('[data-pc-skill-del]');
+    if (b) pcDeleteSkill(b.dataset.pcSkillDel);
+  });
+  document.getElementById('pcAdminPromptVars')?.addEventListener('click', e => {
+    const b = e.target.closest('[data-var]');
+    if (b) pcInsertVar(document.getElementById('pcAdminPromptText'), b.dataset.var);
+  });
+  document.getElementById('pcAdminPromptText')?.addEventListener('input', e => {
+    pcShowVarErr(document.getElementById('pcAdminPromptErr'), pcInvalidVars(e.target.value, document.getElementById('pcAdminPromptDialog')._menu));
+  });
+  document.getElementById('pcAdminPromptSave')?.addEventListener('click', pcSaveAdminPrompt);
+  document.getElementById('pcAdminPromptCancel')?.addEventListener('click', () => document.getElementById('pcAdminPromptDialog').close());
+  document.getElementById('dispSkillList')?.addEventListener('change', () => { state.dispSkillsTouched = true; });
+  document.getElementById('dispPrompt')?.addEventListener('input', () => renderDispPromptSource());
+}
+pcBind();

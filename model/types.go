@@ -292,6 +292,7 @@ type DispatchTaskReq struct {
 	SourceRecordID    string       `json:"source_record_id,omitempty"` // 旧：单个可配置清单来源记录
 	TaskIDs           []string     `json:"task_ids,omitempty"`         // 多个开发清单条目（与 TaskID 合并去重，第一个为主开发项）
 	SourceItems       []SourceItem `json:"source_items,omitempty"`     // 多个可配置清单条目
+	SkillIDs          []string     `json:"skill_ids,omitempty"`        // 本次附带的个人 Skill（本人在本项目登记的），链接追加到首条指令末尾
 }
 
 // DevListID 开发清单在「会话↔条目」关系里的固定清单 ID（其条目即开发项，走 TaskIDs 存储）

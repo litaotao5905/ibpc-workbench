@@ -64,6 +64,10 @@ type StoreData struct {
 	AIConfig *model.AIConfig `json:"ai_config,omitempty"`
 	// DevDoc 旧版全局单条记录：只在加载时读出并作废（见 discardLegacyDevDocLocked），不再写入
 	DevDoc *model.DevDocRecord `json:"dev_doc,omitempty"`
+	// PersonalPrompts 个人提示词：open_id → 菜单 ID → 提示词（项目库各存一份）
+	PersonalPrompts map[string]map[string]*model.PersonalPrompt `json:"personal_prompts,omitempty"`
+	// PersonalSkills 个人 Skill 附件：open_id → 列表（项目库各存一份）
+	PersonalSkills map[string][]model.PersonalSkill `json:"personal_skills,omitempty"`
 }
 
 // Store 本地 JSON 持久化存储。
