@@ -54,12 +54,16 @@ func (h *Handler) handleListAIAssist(w http.ResponseWriter, r *http.Request, id 
 		return
 	}
 	var req struct {
-		Text string `json:"text"`
+		Text    string                `json:"text"`
+		History []service.ChatMessage `json:"history"`
 	}
 	files, err := readListAttachments(w, r)
 	if err == nil && r.MultipartForm != nil {
 		defer r.MultipartForm.RemoveAll()
 		req.Text = r.FormValue("text")
+		if raw := r.FormValue("history"); raw != "" {
+			err = json.Unmarshal([]byte(raw), &req.History)
+		}
 	} else if err == nil {
 		err = json.NewDecoder(r.Body).Decode(&req)
 	}
@@ -69,7 +73,7 @@ func (h *Handler) handleListAIAssist(w http.ResponseWriter, r *http.Request, id 
 	}
 	ctx, cancel := context.WithTimeout(r.Context(), 170*time.Second)
 	defer cancel()
-	fields, err := h.svc.AssistListRecordWithAttachments(ctx, id, req.Text, files)
+	fields, err := h.svc.AssistListRecordWithAttachments(ctx, id, req.Text, files, req.History...)
 	if err != nil {
 		h.listRecordError(w, err)
 		return

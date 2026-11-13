@@ -1272,7 +1272,7 @@ function bindEvents() {
 }
 
 // 视图切换控制器。chromeOnly 只改高亮和页面，不拉数据（刷新恢复时用，避免和 init 抢一次会话列表）。
-const glEditState = { listId: '', recordId: '', initial: {}, clientToken: '', saving: false, generation: 0, files: [] };
+const glEditState = { listId: '', recordId: '', initial: {}, clientToken: '', saving: false, generation: 0, files: [], history: [] };
 
 function switchView(viewName, opts = {}) {
   if (viewName === 'tasks') viewName = 'list:' + DEV_LIST_ID; // 开发清单已并入通用清单
@@ -6678,18 +6678,20 @@ function listView(def) { return 'list:' + (def?.id || ''); }
 function glDef(id) { return (state.lists || []).find(l => l.id === id) || null; }
 
 async function glOpen(id) {
-  if (gl.id !== id) { gl.id = id; gl.data = null; gl.search = ''; gl.sel = new Set(); gl.page = 1; const s = document.getElementById('glSearch'); if (s) s.value = ''; }
+  if (gl.id !== id) { gl.manualSync = null; gl.revealRecord = ''; gl.id = id; gl.data = null; gl.search = ''; gl.sel = new Set(); gl.page = 1; const s = document.getElementById('glSearch'); if (s) s.value = ''; }
   glRender();
   await glFetch();
 }
 
 async function glFetch() {
+  if (gl.manualSync?.waiting) return;
   const id = gl.id;
+  const pending = gl.manualSync;
   if (!id) return;
   try {
     const { json, status } = await apiFetch(`/api/lists/${encodeURIComponent(id)}/data`);
-    if (gl.id !== id) return;
-    if (json.code === 0) gl.data = json.data;
+    if (gl.id !== id || pending !== gl.manualSync) return;
+    if (json.code === 0) { gl.data = json.data; glFinishManualSync(); }
     else if (status === 404) gl.data = { missing: true };
   } catch (e) { /* 保留旧数据 */ }
   glRender();
@@ -6706,18 +6708,50 @@ function glSchedulePoll() {
 
 async function glSyncNow() {
   const id = gl.id;
-  if (!id) return;
+  if (!id || gl.manualSync) return;
+  const known = new Set((gl.data?.records || []).map(r => r.record_id));
+  const operation = {id, known, waiting: true};
+  gl.manualSync = operation;
+  clearTimeout(gl.pollTimer);
   if (gl.data) gl.data.syncing = true;
   glRender();
   try {
-    const { json } = await apiFetch(`/api/lists/${encodeURIComponent(id)}/sync`, { method: 'POST' });
-    if (gl.id === id && json.code === 0) gl.data = json.data;
-    else if (json.code !== 0) showToast('同步失败: ' + (json.msg || ''), 'error');
+    const { json } = await apiFetch(`/api/lists/${encodeURIComponent(id)}/sync?wait=1`, { method: 'POST', timeout: 75000 });
+    if (gl.id !== id || gl.manualSync !== operation) return;
+    if (json.code !== 0) throw new Error(json.msg || '同步失败');
+    operation.waiting = false;
+    gl.data = json.data;
+    glFinishManualSync();
   } catch (e) {
-    showToast('网络异常: ' + e.message, 'error');
+    if (gl.id === id && gl.manualSync === operation) {
+      gl.manualSync = null;
+      showToast('同步失败: ' + e.message, 'error');
+      await glFetch();
+    }
   }
   glRender();
   glSchedulePoll();
+}
+
+function glFinishManualSync() {
+  const pending = gl.manualSync;
+  if (!pending || pending.id !== gl.id || gl.data?.syncing) return;
+  gl.manualSync = null;
+  if (gl.data?.last_error) {
+    showToast('同步失败: ' + gl.data.last_error, 'error');
+    return;
+  }
+  const records = gl.data?.records || [];
+  const added = records.filter(r => !pending.known.has(r.record_id));
+  if (added.length) {
+    gl.search = '';
+    document.getElementById('glSearch').value = '';
+    gl.mine = false;
+    gl.collapsed?.clear();
+    gl.revealRecord = added[0].record_id;
+  }
+  showToast(`同步完成，共 ${records.length} 条${added.length ? '，新增 ' + added.length + ' 条，已定位新增记录所在页' : ''}`, 'success');
+  void loadListItems();
 }
 
 function glVisibleFields(d) {
@@ -6764,7 +6798,7 @@ function glCellHTML(r, f) {
     if (href) return { cls: 'gl-cell', tip: ` data-fulltext="${escapeHTML(v || href)}"`, html: linkHTML(href, v) };
   }
   if (t === 17 || f.ui_type === 'Attachment') {
-    const imgs = r.images?.[f.name] || [];
+    const imgs = imagesOf(r.images?.[f.name] || []);
     if (imgs.length) return { cls: 'gl-cell gl-cell-media', tip: '', html: imgThumbsHTML(imgs) };
   }
   return { cls: 'gl-cell', tip: v ? ` data-fulltext="${escapeHTML(v)}"` : '', html: escapeHTML(v) };
@@ -6829,6 +6863,11 @@ function glRender() {
   const dispatch = def?.allow_dispatch;
   document.getElementById('glCount').textContent = q ? `匹配 ${rows.length} / 共 ${(d.records || []).length} 条` : `共 ${(d.records || []).length} 条`;
   // 分页：默认 50 条/页，可切到 100 条/页
+  if (gl.revealRecord) {
+    const index = rows.findIndex(({r}) => r.record_id === gl.revealRecord);
+    if (index >= 0) gl.page = Math.floor(index / state.pageSize) + 1;
+    gl.revealRecord = '';
+  }
   const page = pagerSlice(gl.page, rows.length, state.pageSize);
   gl.page = page.page;
   renderPager('gl', page.total, page.page, page.pages, page.size);
@@ -6983,8 +7022,11 @@ function glOpenEdit(recordId = '', definition = glDef(gl.id), data = gl.data) {
   glEditState.initial = Object.create(null);
   glEditState.clientToken = '';
   glEditState.generation++;
+  glEditState.history = [];
+  document.getElementById('glAssistChat').replaceChildren();
   glResetAttachments();
   document.getElementById('glAssistAttachments').hidden = !!recordId;
+  document.getElementById('glAssistDrop').hidden = !!recordId;
   document.getElementById('glAttachmentField').replaceChildren(...attachmentFields.map(f => new Option(f.name, f.name)));
   document.getElementById('glAssistText').value = '';
   document.getElementById('glAssistStatus').textContent = '';
@@ -7012,7 +7054,7 @@ function glOpenEdit(recordId = '', definition = glDef(gl.id), data = gl.data) {
   const dr = document.getElementById('glEditDrawer');
   dr.setAttribute('aria-hidden', 'false');
   requestAnimationFrame(() => dr.classList.add('open'));
-  dr.querySelector('[data-gledit-name]')?.focus();
+  document.getElementById('glAssistText').focus();
 }
 
 function glCloseEdit() {
@@ -7053,7 +7095,9 @@ function glRenderAttachments(preferDefault = false) {
     if (preview) {
       const img = document.createElement('img');
       img.src = preview;
-      img.alt = '';
+      img.alt = file.name;
+      img.dataset.imgUrl = preview;
+      img.dataset.imgName = file.name;
       row.append(img);
     }
     const name = document.createElement('span');
@@ -7102,6 +7146,15 @@ function glAttachmentBody(values) {
   return body;
 }
 
+function aiFormChat(id, role, text) {
+  const box = document.getElementById(id);
+  const row = document.createElement('div');
+  row.className = 'ai-form-message ' + role;
+  row.textContent = text;
+  box.append(row);
+  row.scrollIntoView({block: 'nearest'});
+}
+
 async function glAssistEdit() {
   const text = document.getElementById('glAssistText').value.trim();
   const status = document.getElementById('glAssistStatus');
@@ -7115,10 +7168,11 @@ async function glAssistEdit() {
   const inputs = [...document.querySelectorAll('#glEditBody [data-gledit-name]')];
   const before = inputs.map(input => input.value);
   btn.disabled = true;
+  aiFormChat('glAssistChat', 'user', text || '识别已添加的附件');
   status.textContent = '正在识别字段…';
   try {
     const {json} = await apiFetch('/api/lists/' + encodeURIComponent(listId) + '/ai-assist', {
-      method: 'POST', timeout: 175000, body: glAttachmentBody({text}),
+      method: 'POST', timeout: 175000, body: glAttachmentBody({text: text || '请识别附件中当前标注的内容', history: glEditState.history}),
     });
     if (generation !== glEditState.generation || glEditState.saving) return;
     if (json.code !== 0) throw new Error(json.msg || 'AI 识别失败');
@@ -7130,7 +7184,11 @@ async function glAssistEdit() {
       input.value = fields[name];
       filled++;
     });
-    status.textContent = filled ? '已回填 ' + filled + ' 个字段，请核对后保存' : '没有可回填的字段';
+    status.textContent = filled ? '已回填 ' + filled + ' 个字段，请核对后保存' : '没有可回填的字段，可补充描述后重试';
+    glEditState.history.push({role: 'user', content: text || '识别已添加的附件'}, {role: 'assistant', content: JSON.stringify(fields)});
+    glEditState.history = glEditState.history.slice(-18);
+    aiFormChat('glAssistChat', 'assistant', status.textContent);
+    document.getElementById('glAssistText').value = '';
   } catch (error) {
     if (generation === glEditState.generation) status.textContent = error.message;
   } finally {
@@ -7555,6 +7613,8 @@ function bindConversationSummary() {
   function update() {
     const count = Array.from(text.value.trim()).length;
     generate.disabled = !!busy;
+    document.getElementById('conversationSummaryRefine').disabled = !!busy;
+    fieldSelect.disabled = busy === 'apply';
     apply.disabled = !!busy || count === 0 || count > 150;
     text.disabled = !!busy;
     target.disabled = busy === 'apply';
@@ -7566,7 +7626,13 @@ function bindConversationSummary() {
     if (busy || !convId) return;
     const selected = targets[Number(target.value)];
     const requestId = ++request;
+    if (!selected) return;
     const body = { action, target_list_id: selected.listId, record_id: selected.recordId };
+    if (action === 'generate') {
+      const instruction = document.getElementById('conversationSummaryInstructions').value.trim();
+      body.instructions = instruction ? instruction + '\n当前待改稿：\n' + text.value : '';
+      aiFormChat('conversationSummaryChat', 'user', instruction || '请根据当前会话生成总结');
+    }
     if (action === 'apply') {
       body.summary = text.value.trim();
       const chosenField = fieldSelect ? fieldSelect.value : '';
@@ -7582,6 +7648,8 @@ function bindConversationSummary() {
       if (!ok || json.code !== 0) throw new Error(json.msg || '会话总结处理失败');
       if (action === 'generate') {
         text.value = json.data.summary;
+        aiFormChat('conversationSummaryChat', 'assistant', text.value);
+        document.getElementById('conversationSummaryInstructions').value = '';
         status.textContent = Array.from(text.value).length + ' / 150 字';
       } else {
         dialog.close();
@@ -7606,6 +7674,8 @@ function bindConversationSummary() {
     convId = conv.id;
     busy = '';
     text.value = '';
+    document.getElementById('conversationSummaryInstructions').value = '';
+    document.getElementById('conversationSummaryChat').replaceChildren();
     target.replaceChildren(...targets.map((item, i) => new Option(item.label, String(i))));
     async function updateFieldOptions() {
       if (!fieldSelect) return;
@@ -7613,13 +7683,9 @@ function bindConversationSummary() {
       if (!curTarget) return;
       fieldSelect.innerHTML = '<option value="">默认（自动追加到说明/描述/备注）</option>';
       try {
-        let fieldList = [];
-        if (curTarget.listId === DEV_LIST_ID) {
-          fieldList = (state.bitableFields || []).map(f => f.name || f.field_name);
-        } else {
-          const { json } = await apiFetch('/api/lists/' + encodeURIComponent(curTarget.listId) + '/data');
-          fieldList = (json.data?.fields || []).filter(f => !f.read_only).map(f => f.name);
-        }
+        const { json } = await apiFetch('/api/lists/' + encodeURIComponent(curTarget.listId) + '/data');
+        if (!dialog.open || curTarget !== targets[Number(target.value)]) return;
+        const fieldList = (json.data?.fields || []).filter(f => !f.read_only && (Number(f.type) === 1 || f.ui_type === 'Text')).map(f => f.name);
         fieldList.forEach(name => {
           if (name) fieldSelect.appendChild(new Option(name, name));
         });
@@ -7631,6 +7697,7 @@ function bindConversationSummary() {
     void submit('generate');
   });
   generate.addEventListener('click', () => void submit('generate'));
+  document.getElementById('conversationSummaryRefine').addEventListener('click', () => void submit('generate'));
   text.addEventListener('input', () => {
     status.textContent = Array.from(text.value.trim()).length + ' / 150 字';
     update();
@@ -7797,7 +7864,9 @@ async function loadProjects() {
 function renderProjectSelector() {
   const sel = document.getElementById("sbProjectSelect");
   if (!sel) return;
-  sel.innerHTML = state.projects.map(p => `<option value="${escapeHTML(p.id)}"${p.id === state.currentProject?.id ? " selected" : ""}>${escapeHTML(p.name)}</option>`).join("");
+  sel.innerHTML = state.projects.map(p => `<option value="${escapeHTML(p.id)}"${p.id === state.currentProject?.id ? " selected" : ""}>${escapeHTML(String(p.name || "").trim() || "未命名项目")}</option>`).join("");
+  sel.title = String(state.currentProject?.name || "").trim() || "未命名项目";
+  sel.setAttribute("aria-label", "当前项目：" + sel.title);
   const sub = document.getElementById("sbProjectSub");
   if (sub && state.currentProject) {
     sub.textContent = state.currentProject.description || "项目工作台";

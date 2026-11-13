@@ -2470,8 +2470,8 @@ img.cell-thumb:hover { transform: scale(1.06); box-shadow: 0 4px 12px rgba(16, 2
 }
 .brand-project-select {
   background: rgba(255, 255, 255, 0.12);
-  color: #fff;
-  border: 1px solid rgba(255, 255, 255, 0.2);
+  color: var(--text-primary, #1f2937);
+  border: 1px solid var(--border-color, #d1d5db);
   border-radius: 6px;
   font-size: 14px;
   font-weight: 600;
@@ -2481,8 +2481,8 @@ img.cell-thumb:hover { transform: scale(1.06); box-shadow: 0 4px 12px rgba(16, 2
   max-width: 150px;
 }
 .brand-project-select option {
-  background: #1e293b;
-  color: #f8fafc;
+  background: #fff;
+  color: #1f2937;
 }
 .ws-global-tag {
   display: inline-block;
@@ -2827,3 +2827,35 @@ body:not(.is-project-mgr) .project-mgr-only { display: none !important; }
   .cc-msg { max-width: 100%; }
   .cc-card { min-width: 0; }
 }
+
+/* AI-assisted forms: conversation and confirmation stay visible together. */
+#glEditDrawer {
+  inset: 5vh auto auto 50%; width: min(1100px, 94vw); height: 90vh;
+  transform: translate(-50%, 12px); opacity: 0; visibility: hidden;
+  border-radius: 14px; overflow: hidden;
+}
+#glEditDrawer.open { transform: translate(-50%, 0); opacity: 1; visibility: visible; }
+.ai-form-layout { display: grid; grid-template-columns: minmax(0, 1fr) minmax(0, 1fr); min-height: 0; flex: 1; overflow: hidden; }
+.ai-form-conversation, .ai-form-fields { min-width: 0; padding: 20px; overflow-y: auto; }
+.ai-form-conversation { display: flex; flex-direction: column; gap: 12px; background: #f8fafc; border-right: 1px solid #e2e8f0; }
+.ai-form-layout h4 { margin: 0 0 8px; }
+.ai-form-layout textarea, .ai-form-layout select { width: 100%; }
+.ai-form-chat { flex: 1; min-height: 100px; overflow-y: auto; }
+.ai-form-message { padding: 12px; margin-bottom: 12px; border-radius: 10px; background: #fff; white-space: pre-wrap; overflow-wrap: anywhere; }
+.ai-form-message.user { background: #e8efff; margin-left: 24px; }
+.ai-form-message.assistant { margin-right: 24px; }
+#glAssistStatus { min-height: 1.5em; }
+.gl-attachment-preview img { cursor: zoom-in; }
+.conversation-summary-dialog { width: min(1100px, 94vw); max-width: 94vw; }
+.conversation-summary-dialog .ai-form-layout { height: min(65vh, 650px); }
+.brand-title { flex: 1; }
+.brand-project-select { width: 100%; max-width: 100%; min-width: 0; }
+@media (max-width: 700px) {
+  .ai-form-layout { grid-template-columns: 1fr; overflow-y: auto; }
+  .ai-form-conversation, .ai-form-fields { overflow: visible; }
+  .ai-form-chat { max-height: 160px; flex: none; }
+  .ai-form-conversation { border-right: 0; border-bottom: 1px solid #e2e8f0; }
+}
+.ai-form-fields .form-group { margin-bottom: 16px; }
+.ai-form-fields .form-group > label { display: block; margin-bottom: 6px; }
+.ai-form-fields .edit-kind { margin-left: 8px; color: var(--text-3, #8b95a5); font-size: 12px; }

@@ -434,17 +434,28 @@
       <dialog id="conversationSummaryDialog" class="conversation-summary-dialog" aria-labelledby="conversationSummaryTitle">
         <form id="conversationSummaryForm">
           <h3 id="conversationSummaryTitle">会话总结</h3>
-          <div class="form-group">
-            <label for="conversationSummaryTarget">回写条目</label>
-            <select id="conversationSummaryTarget" class="form-select" required></select>
-          </div>
-          <div class="form-group">
-            <label for="conversationSummaryField">写入字段</label>
-            <select id="conversationSummaryField" class="form-select"></select>
-          </div>
-          <div class="form-group">
-            <label for="conversationSummaryText">总结正文（最多 150 字）</label>
-            <textarea id="conversationSummaryText" rows="5" required></textarea>
+          <div class="ai-form-layout">
+            <section class="ai-form-conversation" aria-label="AI 总结对话">
+              <h4>AI 会话总结</h4>
+              <div id="conversationSummaryChat" class="ai-form-chat" role="log" aria-live="polite"></div>
+              <label for="conversationSummaryInstructions">补充整理要求</label>
+              <textarea id="conversationSummaryInstructions" rows="4" maxlength="4000" placeholder="例如：保留已确认结果，压缩背景说明"></textarea>
+              <button type="button" class="btn btn-secondary" id="conversationSummaryRefine">按要求调整</button>
+            </section>
+            <section class="ai-form-fields" aria-label="总结待填入字段">
+              <div class="form-group">
+                <label for="conversationSummaryTarget">回写条目</label>
+                <select id="conversationSummaryTarget" class="form-select" required></select>
+              </div>
+              <div class="form-group">
+                <label for="conversationSummaryField">写入字段</label>
+                <select id="conversationSummaryField" class="form-select"></select>
+              </div>
+              <div class="form-group">
+                <label for="conversationSummaryText">总结正文（最多 150 字）</label>
+                <textarea id="conversationSummaryText" rows="8" required></textarea>
+              </div>
+            </section>
           </div>
           <p id="conversationSummaryStatus" role="status" aria-live="polite"></p>
           <div class="gl-form-actions">
@@ -944,24 +955,31 @@
         <h3 id="glEditTitle">编辑记录</h3>
         <button type="button" class="modal-close" id="glEditClose" aria-label="关闭">&times;</button>
       </header>
-      <div class="edit-drawer-body">
-        <div class="form-group gl-ai-assist">
-          <label for="glAssistText">AI 智能填单</label>
-          <textarea id="glAssistText" rows="3" maxlength="8000" placeholder="粘贴需求或问题描述"></textarea>
+      <div class="ai-form-layout">
+        <section class="ai-form-conversation" aria-label="AI 填单对话">
+          <h4>AI 智能填单</h4>
+          <div id="glAssistChat" class="ai-form-chat" role="log" aria-live="polite"></div>
+          <label for="glAssistText">描述事项或继续补充</label>
+          <textarea id="glAssistText" rows="4" maxlength="8000" placeholder="描述要提交的事项，支持粘贴截图；识别后可以继续补充或纠正"></textarea>
+          <div id="glAssistDrop" class="gl-attach-drop" tabindex="0">
+            <input type="file" id="glAssistFiles" multiple hidden>
+            <button type="button" class="btn btn-secondary btn-sm" id="glAssistBrowse">添加附件</button>
+            <span>粘贴或拖入附件，最多 5 个，共 20 MB</span>
+          </div>
+          <button type="button" class="btn btn-primary btn-sm" id="glAssistRun">识别并填入</button>
+          <p id="glAssistStatus" role="status"></p>
+        </section>
+        <section class="ai-form-fields" aria-label="待填入字段">
+          <h4>待填入字段</h4>
+          <p class="text-weak">核对内容后保存到飞书，可直接修改字段。</p>
+          <div id="glEditBody"></div>
           <div id="glAssistAttachments" hidden>
-            <div id="glAssistDrop" class="gl-attach-drop" tabindex="0">
-              <input type="file" id="glAssistFiles" multiple hidden>
-              <button type="button" class="btn btn-secondary btn-sm" id="glAssistBrowse">添加附件</button>
-              <span>粘贴截图或拖入附件，最多 5 个，共 20 MB</span>
-            </div>
-            <div id="glAssistPreviews" class="gl-attachment-previews"></div>
+            <h4>附件</h4>
             <label id="glAttachmentFieldLabel" for="glAttachmentField" hidden>保存到飞书附件字段</label>
             <select id="glAttachmentField" hidden></select>
+            <div id="glAssistPreviews" class="gl-attachment-previews"></div>
           </div>
-          <button type="button" class="btn btn-secondary btn-sm" id="glAssistRun">识别并填入</button>
-          <p id="glAssistStatus" role="status"></p>
-        </div>
-        <div id="glEditBody"></div>
+        </section>
       </div>
       <footer class="edit-drawer-foot">
         <button type="button" class="btn btn-secondary" id="glEditCancel">取消</button>

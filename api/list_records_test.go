@@ -237,6 +237,10 @@ func TestListRecordAttachmentDraftAndSave(t *testing.T) {
 			t.Fatalf("create with files: %d %s", w.Code, w.Body.String())
 		}
 	}
+	images := store.GetListCache(list.ID).Records[0].Images["截图"]
+	if len(images) != 1 || images[0].Name != "login.png" || !strings.HasSuffix(images[0].URL, "/medias/box_1/download") {
+		t.Fatalf("uploaded image missing from record preview: %+v", images)
+	}
 	if uploads.Load() != 3 || creates.Load() != 2 || len(store.GetListCache(list.ID).Records) != 1 {
 		t.Fatalf("retry should reuse uploads and cache one record, got %d uploads and %d create calls", uploads.Load(), creates.Load())
 	}

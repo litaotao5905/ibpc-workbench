@@ -25,6 +25,7 @@ func (h *Handler) handleConversationSummary(w http.ResponseWriter, r *http.Reque
 	}
 	var req struct {
 		Action       string `json:"action"`
+		Instructions string `json:"instructions"`
 		Summary      string `json:"summary"`
 		SummaryField string `json:"summary_field"`
 		service.SummaryTarget
@@ -39,7 +40,7 @@ func (h *Handler) handleConversationSummary(w http.ResponseWriter, r *http.Reque
 	actor := service.ActorFromUser(u)
 	switch req.Action {
 	case "generate":
-		summary, err := h.svc.GenerateConversationSummary(ctx, actor, convID)
+		summary, err := h.svc.GenerateConversationSummary(ctx, actor, convID, req.Instructions)
 		if err != nil {
 			h.summaryError(w, err)
 			return
