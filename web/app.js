@@ -5107,7 +5107,15 @@ function restoreFailedContent(item) {
     return;
   }
   if (files.length || refs.length) { pendingFiles.push(...files); pendingRefs.push(...refs); renderAttachChips(); }
-  if (txt && el.chatInput && !el.chatInput.value.trim()) { el.chatInput.value = txt; autoGrowChatInput(); }
+  if (txt && el.chatInput) {
+    if (!el.chatInput.value.trim()) {
+      el.chatInput.value = txt;
+    } else if (el.chatInput.value.indexOf(txt) === -1) {
+      el.chatInput.value = el.chatInput.value + "\n\n" + txt;
+    }
+    autoGrowChatInput();
+    el.chatInput.focus();
+  }
 }
 
 function friendlySendError(msg) {
@@ -5220,8 +5228,8 @@ async function pollConversationList() {
 function updateDispTitleCounter() {
   if (!el.dispConvTitle || !el.dispTitleCounter) return;
   const len = Array.from(el.dispConvTitle.value).length;
-  el.dispTitleCounter.textContent = `${len}/20 字`;
-  el.dispTitleCounter.classList.toggle('is-over', len > 20);
+  el.dispTitleCounter.textContent = `${len}/80 字`;
+  el.dispTitleCounter.classList.toggle('is-over', len > 80);
 }
 
 // 从任务中智能提取 FS 功能文档链接
@@ -5349,7 +5357,7 @@ function applyDispatchDefaults() {
     updateModalPromptForTask(items[0].record_id); // 单条开发项：沿用现有模板
   } else if (items.length === 1) {
     const it = items[0];
-    el.dispConvTitle.value = truncRunes(it.title || listNameOf(it.list_id), 20);
+    el.dispConvTitle.value = truncRunes(it.title || listNameOf(it.list_id), 80);
     if (el.dispPromptLabel) el.dispPromptLabel.textContent = '首次协同指令 / 提问内容：';
     el.dispPrompt.value = it.prompt || `【${listNameOf(it.list_id)}】\n- ${srcItemText(it)}\n\n请协助处理上述事项：\n`;
     if (el.dispBindHint) el.dispBindHint.textContent = '新建后该条目在其清单里可以看到这个会话。';
@@ -5552,7 +5560,7 @@ async function handleConfirmDispatch() {
     return;
   }
   if (Array.from(convTitle).length > 20) {
-    showToast('会话主题不能超过 20 个字（飞书群话题规范）', 'error');
+    showToast('会话主题不能超过 80 个字（飞书群话题规范）', 'error');
     return;
   }
 

@@ -434,7 +434,7 @@ func listRecordTitle(def *model.ListDef, cache *model.ListCache, recordID string
 // MultiItemTitle 多条目会话默认标题：「<首条标题截断>等N项」，总长不超过 20 字
 func MultiItemTitle(first string, n int) string {
 	suffix := fmt.Sprintf("等%d项", n)
-	room := 20 - len([]rune(suffix))
+	room := 80 - len([]rune(suffix))
 	r := []rune(strings.TrimSpace(first))
 	if len(r) > room {
 		r = r[:room]

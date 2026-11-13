@@ -161,8 +161,8 @@ func (s *IMService) DispatchTaskTopic(task *model.Task, convTitle, initialPrompt
 		convTitle = "方案评审"
 	}
 	titleRunes := []rune(convTitle)
-	if len(titleRunes) > 20 {
-		convTitle = string(titleRunes[:20])
+	if len(titleRunes) > 80 {
+		convTitle = string(titleRunes[:80])
 	}
 
 	var postTitle string

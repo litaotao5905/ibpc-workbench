@@ -90,6 +90,10 @@ func (h *Handler) consumeOAuthState(st string) (string, bool) {
 
 // writeOAuthResultPage 输出授权结果页（所有动态内容均已转义）
 func writeOAuthResultPage(w http.ResponseWriter, status int, ok bool, title, detail, userName string) {
+	actionBtn := ""
+	if !ok {
+		actionBtn = `<a class="btn-action" href="/login">返回登录</a>`
+	}
 	icon, color := "✕", "#dc2626"
 	if ok {
 		icon, color = "✓", "#16a34a"
@@ -123,10 +127,12 @@ func writeOAuthResultPage(w http.ResponseWriter, status int, ok bool, title, det
           font-size:22px; font-weight:600; color:#fff; background:%s; }
   h2 { margin:0 0 8px; font-size:17px; font-weight:600; }
   p { margin:6px 0 0; font-size:13px; line-height:1.6; color:#646a73; word-break:break-all; }
+  .btn-action { display:inline-block; margin-top:20px; padding:8px 20px; border-radius:6px; background:#2563eb; color:#fff; text-decoration:none; font-size:14px; font-weight:500; transition:background .15s; }
+  .btn-action:hover { background:#1d4ed8; }
 </style>
 </head>
-<body><div class="card"><div class="icon">%s</div><h2>%s</h2><p>%s</p></div>%s</body>
-</html>`, html.EscapeString(title), color, icon, html.EscapeString(title), detail, script)
+<body><div class="card"><div class="icon">%s</div><h2>%s</h2><p>%s</p>%s</div>%s</body>
+</html>`, html.EscapeString(title), color, icon, html.EscapeString(title), detail, actionBtn, script)
 }
 
 func NewHandler(cfg *config.AppConfig, svc *service.WorkbenchService) *Handler {
@@ -871,8 +877,8 @@ func (h *Handler) handleDispatchTask(w http.ResponseWriter, r *http.Request) {
 			h.error(w, http.StatusBadRequest, "会话主题不能为空")
 			return
 		}
-	} else if len(runes) > 20 {
-		req.ConversationTitle = string(runes[:20])
+	} else if len(runes) > 80 {
+		req.ConversationTitle = string(runes[:80])
 	}
 
 	conv, initialMsg, err := h.svc.DispatchTask(service.ActorFromUser(userFrom(r)), req)

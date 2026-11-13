@@ -934,8 +934,8 @@ func (s *WorkbenchService) DispatchTask(actor Actor, req model.DispatchTaskReq) 
 		}
 	}
 	titleRunes := []rune(title)
-	if len(titleRunes) > 20 {
-		title = string(titleRunes[:20])
+	if len(titleRunes) > 80 {
+		title = string(titleRunes[:80])
 	}
 
 	// 严格按请求决定是否附带个人凭据私密文档（通用会话同样支持）；凭据未变化时复用同一份文档。
@@ -2059,8 +2059,8 @@ func (s *WorkbenchService) CopyToWorkspace(actor Actor, req CopyToWorkspaceReq) 
 // SetConversationTitle 设置会话自定义标题（≤20 字；空=恢复默认）
 func (s *WorkbenchService) SetConversationTitle(convID, title string) (string, error) {
 	title = strings.TrimSpace(title)
-	if len([]rune(title)) > 20 {
-		return "", fmt.Errorf("标题不能超过 20 个字")
+	if len([]rune(title)) > 80 {
+		return "", fmt.Errorf("标题不能超过 80 个字")
 	}
 	if err := s.store.SetConvTitle(convID, title); err != nil {
 		return "", err

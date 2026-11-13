@@ -13,8 +13,8 @@ func TestMultiItemTitle(t *testing.T) {
 	if got := MultiItemTitle("短标题", 3); got != "短标题等3项" {
 		t.Fatal(got)
 	}
-	got := MultiItemTitle(strings.Repeat("长", 30), 12)
-	if len([]rune(got)) != 20 || !strings.HasSuffix(got, "等12项") {
+	got := MultiItemTitle(strings.Repeat("长", 90), 12)
+	if len([]rune(got)) != 80 || !strings.HasSuffix(got, "等12项") {
 		t.Fatal(got)
 	}
 }
@@ -47,7 +47,7 @@ func TestDispatchTask_MultiTasksAndSourceItems(t *testing.T) {
 	if len(conv.SourceItems) != 1 || conv.SourceItems[0].Title != "需求二" {
 		t.Fatalf("来源条目不对: %+v", conv.SourceItems)
 	}
-	if !strings.HasSuffix(conv.Title, "等3项") || len([]rune(conv.Title)) > 20 {
+	if !strings.HasSuffix(conv.Title, "等3项") || len([]rune(conv.Title)) > 80 {
 		t.Fatalf("默认标题不对: %q", conv.Title)
 	}
 	for _, tid := range []string{"task_001", "task_002"} {
