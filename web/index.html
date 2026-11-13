@@ -333,7 +333,17 @@
                       </div>
                     </div>
                   </div>
-                  <span class="topic-src-tags" id="topicSrcTags" hidden></span>
+                  <div class="topic-bind topic-src" id="topicSrcBar" hidden>
+                    <button type="button" class="topic-bind-chip is-bound topic-src-chip" id="topicSrcChip" aria-haspopup="dialog" aria-expanded="false" title="本话题关联的清单条目">
+                      <span id="topicSrcCurrent"></span>
+                      <svg width="12" height="12" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" aria-hidden="true"><polyline points="6 9 12 15 18 9"></polyline></svg>
+                    </button>
+                    <div class="topic-bind-menu topic-src-menu" id="topicSrcMenu" hidden role="dialog" aria-label="本话题关联的清单条目">
+                      <input type="search" class="topic-bind-search" id="topicSrcSearch" placeholder="搜索条目" autocomplete="off" aria-label="搜索关联条目">
+                      <div class="topic-bind-list topic-src-list" id="topicSrcList" role="list"></div>
+                      <div class="topic-src-foot" id="topicSrcFoot"></div>
+                    </div>
+                  </div>
                   <span class="chat-module-tag" id="chatTaskModule">我的蓝筹</span>
                 </div>
                 <div class="chat-meta-row">

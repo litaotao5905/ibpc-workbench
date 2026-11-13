@@ -343,6 +343,7 @@
   .topic-bind-search { min-height: 44px; height: 44px; font-size: 16px; }
   .topic-bind-list { max-height: 40vh; }
   .topic-bind-opt { min-height: 44px; font-size: 15px; }
+  .topic-src-opt { min-height: 44px; font-size: 15px; }
   .topic-bind-tag { height: 28px; font-size: 13px; }
   .topic-bind-tag-x { width: 26px; height: 26px; font-size: 16px; }
   .topic-bind-clear,
