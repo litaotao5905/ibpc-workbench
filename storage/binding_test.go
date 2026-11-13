@@ -14,11 +14,11 @@ import (
 func TestLoad_MigratesLegacyDevListAndBindings(t *testing.T) {
 	dir := t.TempDir()
 	raw := `{
-  "bitable_fields": [{"field_name": "任务名称", "type": 1, "is_primary": true}, {"field_name": "负责人", "type": 1}],
+  "bitable_fields": [{"field_name": "任务名称", "type": 1, "is_primary": true}, {"field_name": "负责人", "type": 1}, {"field_name": "父记录", "type": 18}],
   "tasks": {
     "task_bt_r1": {"id": "task_bt_r1", "code": "DEV-001", "bitable_record_id": "r1", "sort_order": 20, "fields": {"任务名称": "甲", "负责人": "张三"}},
     "task_bt_r2": {"id": "task_bt_r2", "code": "DEV-002", "bitable_record_id": "r2", "sort_order": 10, "fields": {"任务名称": "乙"}},
-    "task_bt_r3": {"id": "task_bt_r3", "code": "DEV-003", "bitable_record_id": "r3", "fields": {"任务名称": "丙", "备注": "x"}}
+    "task_bt_r3": {"id": "task_bt_r3", "code": "DEV-003", "bitable_record_id": "r3", "parent_record_id": "r1", "fields": {"任务名称": "丙", "备注": "x"}}
   },
   "conversations": {
     "c_old": {"id": "c_old", "task_id": "task_bt_r1", "task_code": "DEV-001", "title": "旧"},
@@ -51,7 +51,10 @@ func TestLoad_MigratesLegacyDevListAndBindings(t *testing.T) {
 	if cache.Records[1].Fields["负责人"] != "张三" || cache.Records[2].Fields["备注"] != "x" {
 		t.Fatalf("字段值 = %+v", cache.Records)
 	}
-	if len(cache.Fields) != 3 || cache.Fields[0].Name != "任务名称" || !cache.Fields[0].Primary {
+	if got := cache.Records[2].LinkIDs["父记录"]; len(got) != 1 || got[0] != "r1" {
+		t.Fatalf("父记录应带入 link_ids: %+v", cache.Records[2])
+	}
+	if len(cache.Fields) != 4 || cache.Fields[0].Name != "任务名称" || !cache.Fields[0].Primary {
 		t.Fatalf("字段定义 = %+v", cache.Fields)
 	}
 

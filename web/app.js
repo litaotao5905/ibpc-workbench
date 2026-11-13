@@ -1041,9 +1041,6 @@ async function init() {
     fetchUserAvatars(),
     loadConvPins(),
     loadBitableFields(),
-    loadListColumns(),
-    loadCellSync(),
-    loadStatusOptions(),
     loadLists(),
     loadListItems(),
   ]);
@@ -1113,7 +1110,7 @@ function bindEvents() {
   });
 
   // 刷新多维表格
-  el.btnRefreshBitable.addEventListener('click', refreshBitableData);
+  el.btnRefreshBitable?.addEventListener('click', () => switchView('list:' + DEV_LIST_ID));
 
   // 会话页面列 2 分类 Tab (全部会话 / 当前项 / 通用问答)
   document.querySelectorAll('.conv-filter-tabs .conv-tab-btn').forEach(btn => {
@@ -1176,7 +1173,6 @@ function bindEvents() {
     el.topicBindSearch.addEventListener('input', () => renderTopicBindPicker());
   }
   el.btnConfirmDispatch.addEventListener('click', handleConfirmDispatch);
-  initTaskReorder();
   if (el.dispAttachProfile) el.dispAttachProfile.addEventListener('change', syncDispatchRepoVisibility);
   document.addEventListener('click', (e) => {
     if (e.target.closest('[data-repo-add]')) {
@@ -1264,7 +1260,7 @@ function bindEvents() {
   if (el.btnSaveManualToken) el.btnSaveManualToken.addEventListener('click', saveManualToken);
   if (el.btnClearAuth) el.btnClearAuth.addEventListener('click', clearFeishuAuth);
   if (el.btnTestBitableAuth) el.btnTestBitableAuth.addEventListener('click', testBitableAuth);
-  if (el.btnSyncNowAuth) el.btnSyncNowAuth.addEventListener('click', refreshBitableData);
+  if (el.btnSyncNowAuth) el.btnSyncNowAuth.addEventListener('click', () => switchView('list:' + DEV_LIST_ID));
   if (el.btnLogout) el.btnLogout.addEventListener('click', logoutWorkbench);
   if (el.memberAddForm) el.memberAddForm.addEventListener('submit', addMember);
   if (el.memberTable) {
@@ -1277,6 +1273,7 @@ function bindEvents() {
 const glEditState = { listId: '', recordId: '', initial: {}, clientToken: '', saving: false, generation: 0, files: [] };
 
 function switchView(viewName, opts = {}) {
+  if (viewName === 'tasks') viewName = 'list:' + DEV_LIST_ID; // 开发清单已并入通用清单
   if (!isUIView(viewName)) return;
   if (viewName === 'project-settings' && !document.body.classList.contains('is-project-mgr')) viewName = 'tasks';
   if (viewName === 'system-settings' && state.sessionUser?.role !== 'admin') viewName = 'tasks';
@@ -1434,18 +1431,33 @@ function scheduleTaskResync() {
 }
 
 function refreshTaskDecorations() {
-  Promise.allSettled([loadStatusOptions(), loadBitableFields(), loadListColumns(), loadCellSync()]).then(() => {
+  Promise.allSettled([loadBitableFields()]).then(() => {
     if (state.currentView === 'tasks' && !taskTableEditing()) renderTasksTable();
   });
 }
 
 // 加载任务数据。服务端先回本地缓存；syncing 时飞书在后台刷新，随后再拉一次。
+// 开发清单条目（通用清单 dev 的本地缓存）转成会话侧栏使用的条目对象：id=record_id，编号=「清单名 #位置」
+function devItemsFromListData(data) {
+  const def = (state.lists || []).find(l => l.id === DEV_LIST_ID) || { id: DEV_LIST_ID, name: '开发清单' };
+  const fields = Array.isArray(data?.fields) ? data.fields : [];
+  const tf = (def.title_field && fields.some(f => f.name === def.title_field)) ? def.title_field
+    : (fields.find(f => f.type === 1) || fields.find(f => f.ui_type === 'Text') || fields.find(f => f.primary) || fields[0] || {}).name || '';
+  return (data?.records || []).map((r, i) => {
+    const f = r.fields || {};
+    return {
+      id: r.record_id, bitable_record_id: r.record_id, code: `${def.name} #${i + 1}`, code_hidden: false, seq_no: i + 1,
+      title: f[tf] || `${def.name} #${i + 1}`, assignee: def.assignee_field ? (f[def.assignee_field] || '') : '',
+      fields: f, links: r.links || {}, images: r.images || {},
+    };
+  });
+}
+
 async function loadTasks(opts = {}) {
   try {
-    const { json } = await apiFetch('/api/tasks?only_mine=false');
-    if (json.code !== 0 || !Array.isArray(json.data)) {
-      throw new Error(json.msg || '返回数据格式异常');
-    }
+    const { json: raw } = await apiFetch('/api/lists/' + DEV_LIST_ID + '/data');
+    if (raw.code !== 0 || !raw.data) throw new Error(raw.msg || '返回数据格式异常');
+    const json = { code: 0, data: devItemsFromListData(raw.data), syncing: !!raw.data.syncing };
     const syncing = !!json.syncing;
     state.tasksSyncing = syncing;
     // 同步进行中且服务端还是空的：保留已画出的本地缓存，避免刷新时先闪成空白
@@ -1473,15 +1485,8 @@ async function loadTasks(opts = {}) {
       }
     }
     updateTaskCountBadges();
-    if (!taskTableEditing()) {
-      if (state.tasks.length === 0 && syncing) {
-        showTaskSyncingPlaceholder();
-      } else {
-        renderTasksTable();
-        if (!el.dispatchModal || el.dispatchModal.style.display === 'none') {
-          populateConvTaskDropdown();
-        }
-      }
+    if (!el.dispatchModal || el.dispatchModal.style.display === 'none') {
+      populateConvTaskDropdown();
     }
     if (syncing) {
       scheduleTaskResync();
@@ -2796,36 +2801,30 @@ async function toggleConvPin(convId) {
   }
 }
 
-// 会话绑定的开发项（多对多）：优先 task_ids，旧数据只有 task_id
+// 会话关联的开发清单条目 record_id（source_items 里 list_id=dev 的条目，按关联顺序）
 function convTaskIds(c) {
-  if (!c) return [];
-  if (Array.isArray(c.task_ids) && c.task_ids.length) {
-    return c.task_ids.filter(id => id && id !== 'general' && id !== 'none');
-  }
-  return (c.task_id && c.task_id !== 'general' && c.task_id !== 'none') ? [c.task_id] : [];
+  if (!c || !Array.isArray(c.source_items)) return [];
+  return c.source_items.filter(it => it && it.list_id === DEV_LIST_ID && it.record_id).map(it => it.record_id);
 }
 
-// 会话绑定的开发编号（与 task_ids 一一对应；旧数据只有 task_code）
+// 会话关联的开发清单条目标题快照（与 convTaskIds 一一对应）
 function convTaskCodes(c) {
-  if (!c) return [];
-  if (Array.isArray(c.task_codes) && c.task_codes.length) return c.task_codes.filter(Boolean).map(String);
-  return c.task_code ? [String(c.task_code)] : [];
+  if (!c || !Array.isArray(c.source_items)) return [];
+  return c.source_items.filter(it => it && it.list_id === DEV_LIST_ID && it.record_id).map(it => String(it.title || ''));
 }
 
 function hasTaskIdConv(c) {
   return convTaskIds(c).length > 0;
 }
 
-// 会话是否绑定到该开发项：绑定列表任一项的 ID 或编号匹配即算
+// 会话是否关联该开发清单条目
 function convHasTask(c, task) {
-  if (!c || !task) return false;
-  if (task.id && convTaskIds(c).includes(task.id)) return true;
-  return !!task.code && convTaskCodes(c).includes(task.code);
+  return !!(c && task && task.id && convTaskIds(c).includes(task.id));
 }
 
-// 通用协同会话：既没有关联开发项 ID，也没有识别出开发编号（只带编号的群话题归该开发项，不算通用）
+// 通用协同会话：没有关联任何清单条目
 function isGeneralConv(c) {
-  return !hasTaskIdConv(c) && convTaskCodes(c).length === 0;
+  return !c || !Array.isArray(c.source_items) || c.source_items.length === 0;
 }
 
 // 按活动时间倒序（不考虑新消息标记），用于「切到某开发项后打开最新会话」
@@ -2841,10 +2840,8 @@ function boundTasksOfConv(conv) {
   const add = t => { if (t && !seen.has(t.id)) { seen.add(t.id); out.push(t); } };
   const ids = convTaskIds(conv);
   const codes = convTaskCodes(conv);
-  ids.forEach((id, i) => {
-    add(state.tasks.find(t => t.id === id) || (codes[i] ? state.tasks.find(t => t.code && t.code === codes[i]) : null));
-  });
-  if (!ids.length) codes.forEach(code => add(state.tasks.find(t => t.code && t.code === code)));
+  ids.forEach(id => add(state.tasks.find(t => t.id === id)));
+  void codes;
   return out;
 }
 
@@ -2867,7 +2864,7 @@ function bindCodesLabel(codes) {
 function convBoundCodes(conv) {
   const tasks = boundTasksOfConv(conv);
   const codes = convTaskCodes(conv);
-  if (tasks.length >= codes.length) return tasks.map(t => t.code).filter(Boolean);
+  if (tasks.length >= codes.length) return tasks.map(t => t.title || t.code).filter(Boolean);
   return codes;
 }
 
@@ -3101,9 +3098,8 @@ function rememberConversation(conv) {
     ...conv,
     has_new: conv.id === state.selectedConvId ? false : !!(prev ? prev.has_new : conv.has_new),
   };
-  // 清空绑定时响应里不带 task_ids / task_codes（omitempty），不能沿用旧值
-  if (!Array.isArray(conv.task_ids)) merged.task_ids = [];
-  if (!Array.isArray(conv.task_codes)) merged.task_codes = [];
+  // 清空关联时响应里不带 source_items（omitempty），不能沿用旧值
+  if (!Array.isArray(conv.source_items)) merged.source_items = [];
   if (i >= 0) list[i] = merged;
   else list.unshift(merged);
   state.allConversations = list;
@@ -3144,7 +3140,7 @@ async function setTopicBinding(taskIds) {
   try {
     const { ok, json } = await apiFetch(`/api/conversations/${encodeURIComponent(conv.id)}/binding`, {
       method: 'POST',
-      body: JSON.stringify({ task_ids: next }),
+      body: JSON.stringify({ source_items: next.map(id => ({ list_id: DEV_LIST_ID, record_id: id })) }),
     });
     if (!ok || json.code !== 0 || !json.data) {
       showToast(json.msg || '更新绑定失败', 'error');
@@ -3508,8 +3504,8 @@ function renderConversationsList(force = false) {
     let ownerAvatar = '';
 
     // 1. 任务责任人优先
-    if (c.task_id || c.task_code) {
-      const task = (state.tasks || []).find(t => (c.task_id && t.id === c.task_id) || (c.task_code && t.code === c.task_code));
+    if (convTaskIds(c).length) {
+      const task = (state.tasks || []).find(t => t.id === convTaskIds(c)[0]);
       if (task && task.assignee) {
         const primary = task.assignee.split(/[,，]/)[0].trim();
         if (primary) {
@@ -3765,8 +3761,10 @@ function renderTaskDetailSidebar() {
   if (WS.tab === 'workspace') renderWorkspace();
 
   const task = state.selectedTask;
-  const srcItems = convSourceItems(currentConv());
-  if (!task && srcItems.length) {
+  // 会话关联了清单条目（任何清单，含开发清单）：逐条显示条目全部字段
+  const conv0 = currentConv();
+  const srcItems = Array.isArray(conv0?.source_items) ? conv0.source_items.filter(it => it && it.list_id && it.record_id) : [];
+  if (srcItems.length) {
     el.detailPanelBody.innerHTML = focusTaskSelectHTML() + srcItemsDetailHTML(srcItems);
     syncFocusTaskSelect();
     return;
@@ -5692,9 +5690,7 @@ function closeDispatchModal() {
 
 async function handleConfirmDispatch() {
   const items = state.dispItems || [];
-  const devIds = items.filter(it => it.list_id === DEV_LIST_ID).map(it => it.record_id);
-  const srcItems = items.filter(it => it.list_id !== DEV_LIST_ID).map(it => ({ list_id: it.list_id, record_id: it.record_id, title: it.title || '' }));
-  const targetTaskId = devIds[0] || '';
+  const srcItems = items.map(it => ({ list_id: it.list_id, record_id: it.record_id, title: it.title || '' }));
   const convTitle = el.dispConvTitle.value.trim();
   const prompt = el.dispPrompt.value.trim();
 
@@ -5715,8 +5711,6 @@ async function handleConfirmDispatch() {
       method: 'POST',
       timeout: 60000,
       body: JSON.stringify({
-        task_id: targetTaskId,
-        task_ids: devIds,
         source_items: srcItems,
         conversation_title: convTitle,
         initial_prompt: prompt,
@@ -6620,6 +6614,8 @@ async function loadLists() {
     const { json } = await apiFetch('/api/lists');
     if (json.code === 0) state.lists = json.data?.lists || [];
   } catch (e) { /* 保持旧值 */ }
+  // 开发清单条目的标题/负责人取决于清单定义：定义到了再按它重算一次
+  if (state.taskListReady) void loadTasks();
   renderNavLists();
   const createDev = document.getElementById('btnCreateDevelopment');
   const dev = (state.lists || []).find(def => def.kind === 'development');
@@ -6638,7 +6634,7 @@ function renderNavLists() {
     </button>`).join('');
 }
 
-function listView(def) { return def?.kind === 'development' ? 'tasks' : 'list:' + (def?.id || ''); }
+function listView(def) { return 'list:' + (def?.id || ''); }
 
 function glDef(id) { return (state.lists || []).find(l => l.id === id) || null; }
 
@@ -7157,7 +7153,7 @@ async function glSaveEdit() {
     glEditState.saving = false;
     glCloseEdit();
     if (glDef(listId)?.kind === 'development') void loadTasks();
-    else void loadListItems();
+    void loadListItems();
   } catch (error) {
     showToast(error.message, 'error');
   } finally {
@@ -7273,7 +7269,7 @@ function bindGenericLists() {
     try {
       const {json} = await apiFetch('/api/lists/' + encodeURIComponent(dev.id) + '/data');
       if (json.code !== 0) throw new Error(json.msg || '读取开发清单字段失败');
-      if (state.currentView === 'tasks') glOpenEdit('', dev, json.data);
+      if (state.currentView === listView(dev)) glOpenEdit('', dev, json.data);
     } catch (err) { showToast(err.message, 'error'); }
   });
   document.getElementById('glAssistRun')?.addEventListener('click', glAssistEdit);

@@ -51,8 +51,12 @@ func (s *Store) migrateTasksToDevListLocked() bool {
 			continue
 		}
 		seen[name] = true
-		types[name] = f.Type
-		fields = append(fields, model.ListField{Name: name, Type: f.Type, UIType: f.UIType, Primary: f.IsPrimary, Options: append([]string(nil), f.Options...)})
+		typ := f.Type
+		if typ == 0 { // 旧缓存里只有 ui_type（如模拟数据）：按 ui_type 推出字段类型，日期/数字才能正确显示
+			typ = map[string]int{"Text": 1, "Number": 2, "SingleSelect": 3, "MultiSelect": 4, "DateTime": 5, "User": 11}[f.UIType]
+		}
+		types[name] = typ
+		fields = append(fields, model.ListField{Name: name, Type: typ, UIType: f.UIType, Primary: f.IsPrimary, Options: append([]string(nil), f.Options...)})
 	}
 	var extra []string
 	for _, t := range tasks {
@@ -68,6 +72,33 @@ func (s *Store) migrateTasksToDevListLocked() bool {
 		fields = append(fields, model.ListField{Name: k, Type: 1})
 	}
 
+	// 旧任务的父记录（ParentRecordID）放进关联字段的 link_ids，供父子树形显示；之后真实同步会覆盖
+	parentField := ""
+	for _, f := range fields {
+		if f.Name == "父记录" {
+			parentField = f.Name
+			break
+		}
+	}
+	if parentField == "" {
+		for _, f := range fields {
+			if f.Type == 18 || f.Type == 21 {
+				parentField = f.Name
+				break
+			}
+		}
+	}
+
+	if parentField == "" {
+		for _, t := range tasks {
+			if strings.TrimSpace(t.ParentRecordID) != "" { // 字段定义里没有关联字段（如模拟数据）：补一个「父记录」
+				parentField = "父记录"
+				fields = append(fields, model.ListField{Name: parentField, Type: 18, ReadOnly: true})
+				break
+			}
+		}
+	}
+
 	records := make([]model.ListRecord, 0, len(tasks))
 	for _, t := range tasks {
 		rid := model.DevRecordID(t.ID)
@@ -80,7 +111,11 @@ func (s *Store) migrateTasksToDevListLocked() bool {
 				vals[k] = txt
 			}
 		}
-		records = append(records, model.ListRecord{RecordID: rid, Fields: vals})
+		rec := model.ListRecord{RecordID: rid, Fields: vals}
+		if p := strings.TrimSpace(t.ParentRecordID); p != "" && parentField != "" {
+			rec.LinkIDs = map[string][]string{parentField: {p}}
+		}
+		records = append(records, rec)
 	}
 	if s.data.ListCaches == nil {
 		s.data.ListCaches = map[string]*model.ListCache{}

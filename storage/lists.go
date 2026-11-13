@@ -48,6 +48,12 @@ func cloneListRecord(record model.ListRecord) model.ListRecord {
 			out.Images[name] = slices.Clone(images)
 		}
 	}
+	if record.LinkIDs != nil {
+		out.LinkIDs = make(map[string][]string, len(record.LinkIDs))
+		for name, ids := range record.LinkIDs {
+			out.LinkIDs[name] = slices.Clone(ids)
+		}
+	}
 	return out
 }
 
