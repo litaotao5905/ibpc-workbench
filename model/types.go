@@ -217,13 +217,12 @@ type Task struct {
 
 // Conversation 表示围绕某个开发任务发起的一个飞书群话题/会话
 type Conversation struct {
-	ID       string `json:"id"`        // 会话ID (conv_xxxx)
-	TaskID   string `json:"task_id"`   // 归属开发任务ID
-	TaskCode string `json:"task_code"` // 开发编号
+	ID       string `json:"id"`                  // 会话ID (conv_xxxx)
+	TaskID   string `json:"task_id,omitempty"`   // 旧：主开发项 ID（只读迁移）
+	TaskCode string `json:"task_code,omitempty"` // 旧：主开发项编号（只读迁移）
 	// BindingManual 用户在工作台明确选定或清空过绑定。为 true 时，飞书话题同步不再按标题或正文里的开发编号改写 TaskID / TaskCode。
 	BindingManual bool `json:"binding_manual,omitempty"`
-	// TaskIDs / TaskCodes 绑定的全部开发项（多对多，按绑定先后排列，两者一一对应）。
-	// TaskID / TaskCode 保留为「主开发项」= 列表第一个，供话题标题、派发卡片等旧逻辑使用。
+	// TaskID / TaskCode / TaskIDs / TaskCodes 旧版开发项绑定，只在读取旧数据时由 NormalizeBinding 迁移进 SourceItems 后清空。
 	TaskIDs   []string `json:"task_ids,omitempty"`
 	TaskCodes []string `json:"task_codes,omitempty"`
 	// BindingRev 绑定每改一次加 1（用于判断推送多维表格期间绑定是否又被改过）
@@ -238,8 +237,7 @@ type Conversation struct {
 	// 旧字段，读取时由 NormalizeSources 迁移进 SourceItems 后清空。
 	SourceListID   string `json:"source_list_id,omitempty"`
 	SourceRecordID string `json:"source_record_id,omitempty"`
-	// SourceItems 关联的清单条目（多对多）。开发清单条目（list_id="dev"）由 NormalizeBinding 按 TaskIDs 镜像生成，
-	// 过渡期 TaskIDs 仍是开发清单绑定的权威来源。
+	// SourceItems 关联的清单条目（多对多）：会话绑定的唯一依据，开发清单条目 list_id="dev"。
 	SourceItems []SourceItem `json:"source_items,omitempty"`
 
 	Title         string    `json:"title"`                    // 会话主题
@@ -295,7 +293,7 @@ type DispatchTaskReq struct {
 	SourceItems       []SourceItem `json:"source_items,omitempty"`     // 多个可配置清单条目
 }
 
-// DevListID 开发清单在「会话↔条目」关系里的固定清单 ID（其条目即开发项，走 TaskIDs 存储）
+// DevListID 开发清单的固定清单 ID
 const DevListID = "dev"
 
 // SourceItem 会话关联的一个可配置清单条目
@@ -411,82 +409,64 @@ type BitableTableInfo struct {
 	Name    string `json:"name"`
 }
 
-// NormalizeBinding 整理绑定字段（原地修改）：
-//   - 旧数据只有 TaskID / TaskCode 时迁移为单元素列表；
-//   - 去掉空项与重复项，TaskCodes 补齐到与 TaskIDs 等长；
-//   - TaskID / TaskCode 同步为列表第一个（列表为空时保留只有编号的旧绑定）。
+// NormalizeBinding 把旧版开发项绑定（TaskID/TaskCode/TaskIDs/TaskCodes）迁移进 SourceItems（list_id="dev"），
+// 然后清空旧字段（原地修改，幂等）。record_id = 旧开发项 ID 去掉 "task_bt_" 前缀；无前缀（如模拟数据 task_001）原样使用。
+// 只有编号、没有开发项 ID 的旧绑定无法对应到条目，直接丢弃。
 func (c *Conversation) NormalizeBinding() {
 	if c == nil {
 		return
-	}
-	if isNoTask(c.TaskID) {
-		c.TaskID = ""
 	}
 	src, srcCodes := c.TaskIDs, c.TaskCodes
 	if len(src) == 0 && strings.TrimSpace(c.TaskID) != "" {
 		src, srcCodes = []string{c.TaskID}, []string{c.TaskCode}
 	}
-	ids := make([]string, 0, len(src))
-	codes := make([]string, 0, len(src))
-	seen := map[string]bool{}
-	for i, id := range src {
-		id = strings.TrimSpace(id)
-		if id == "" || isNoTask(id) || seen[id] {
-			continue
+	if len(src) > 0 {
+		titles := map[string]string{}
+		var dev, others []SourceItem
+		for _, it := range c.SourceItems {
+			if it.ListID == DevListID {
+				dev = append(dev, it)
+				if it.Title != "" {
+					titles[it.RecordID] = it.Title
+				}
+				continue
+			}
+			others = append(others, it)
 		}
-		seen[id] = true
-		code := ""
-		if i < len(srcCodes) {
-			code = strings.TrimSpace(srcCodes[i])
+		var migrated []SourceItem
+		for i, id := range src {
+			rid := DevRecordID(id)
+			if rid == "" {
+				continue
+			}
+			title := titles[rid]
+			if title == "" && i < len(srcCodes) {
+				title = strings.TrimSpace(srcCodes[i])
+			}
+			migrated = append(migrated, SourceItem{ListID: DevListID, RecordID: rid, Title: title})
 		}
-		ids = append(ids, id)
-		codes = append(codes, code)
+		c.SourceItems = append(append(migrated, dev...), others...)
 	}
-	if len(ids) == 0 {
-		// 没有任何开发项 ID：保留只识别出编号的旧绑定（TaskCode），由编号匹配归属
-		c.TaskIDs, c.TaskCodes, c.TaskID = nil, nil, ""
-		c.syncDevSourceItems()
-		return
+	c.TaskIDs, c.TaskCodes, c.TaskID, c.TaskCode = nil, nil, "", ""
+	c.SourceItems = NormalizeSourceItems(c.SourceItems)
+	if len(c.SourceItems) == 0 {
+		c.SourceItems = nil
 	}
-	c.TaskIDs, c.TaskCodes = ids, codes
-	c.TaskID, c.TaskCode = ids[0], codes[0]
-	c.syncDevSourceItems()
 }
 
-// DevTaskIDPrefix 开发清单条目在 TaskIDs 里的 ID 前缀（task_bt_<record_id>）
+// DevTaskIDPrefix 旧版开发项 ID 前缀（task_bt_<record_id>），仅用于迁移旧数据
 const DevTaskIDPrefix = "task_bt_"
 
-// syncDevSourceItems 按 TaskIDs 重建 SourceItems 中的开发清单条目（list_id="dev"，record_id=多维表格 record_id），
-// 其他清单条目保持不变。保留已有标题快照，标题为空时用开发编号兜底。幂等。
-func (c *Conversation) syncDevSourceItems() {
-	titles := map[string]string{}
-	var others []SourceItem
-	for _, it := range c.SourceItems {
-		if it.ListID == DevListID {
-			if it.Title != "" {
-				titles[it.RecordID] = it.Title
-			}
-			continue
-		}
-		others = append(others, it)
+// DevRecordID 旧版开发项 ID → 开发清单条目 record_id；general/none/空 返回空
+func DevRecordID(id string) string {
+	id = strings.TrimSpace(id)
+	if id == "" || isNoTask(id) {
+		return ""
 	}
-	var dev []SourceItem
-	for i, id := range c.TaskIDs {
-		rid, ok := strings.CutPrefix(id, DevTaskIDPrefix)
-		if !ok || rid == "" {
-			continue
-		}
-		title := titles[rid]
-		if title == "" && i < len(c.TaskCodes) {
-			title = c.TaskCodes[i]
-		}
-		dev = append(dev, SourceItem{ListID: DevListID, RecordID: rid, Title: title})
+	if rid, ok := strings.CutPrefix(id, DevTaskIDPrefix); ok {
+		return strings.TrimSpace(rid)
 	}
-	if len(dev) == 0 && len(others) == 0 {
-		c.SourceItems = nil
-		return
-	}
-	c.SourceItems = append(dev, others...)
+	return id
 }
 
 // DevRecordIDs 会话绑定的开发清单条目 record_id（按绑定顺序）
@@ -505,45 +485,30 @@ func isNoTask(id string) bool {
 	return strings.EqualFold(id, "general") || strings.EqualFold(id, "none")
 }
 
-// HasBinding 是否绑定了任何开发项（含只识别出编号的旧绑定）
+// HasBinding 是否关联了任何清单条目
 func (c *Conversation) HasBinding() bool {
-	if c == nil {
-		return false
-	}
-	return len(c.TaskIDs) > 0 || strings.TrimSpace(c.TaskID) != "" || strings.TrimSpace(c.TaskCode) != ""
+	return c != nil && len(c.SourceItems) > 0
 }
 
-// BoundTo 会话是否绑定到该开发项：绑定列表任一项的 ID 或编号匹配即算（taskCodeUpper 须为大写去空格）
-func (c *Conversation) BoundTo(taskID, taskCodeUpper string) bool {
-	if c == nil {
-		return false
-	}
-	if taskID != "" && (c.TaskID == taskID || slices.Contains(c.TaskIDs, taskID)) {
-		return true
-	}
-	if taskCodeUpper == "" {
-		return false
-	}
-	if strings.ToUpper(strings.TrimSpace(c.TaskCode)) == taskCodeUpper {
-		return true
-	}
-	for _, code := range c.TaskCodes {
-		if strings.ToUpper(strings.TrimSpace(code)) == taskCodeUpper {
-			return true
+// SetDevBinding 用一组开发清单条目替换会话的开发清单绑定（其他清单条目保留）。返回绑定集合是否有变化。
+func (c *Conversation) SetDevBinding(items []SourceItem) bool {
+	before := c.DevRecordIDs()
+	var others []SourceItem
+	for _, it := range c.SourceItems {
+		if it.ListID != DevListID {
+			others = append(others, it)
 		}
 	}
-	return false
-}
-
-// SetBinding 用一组开发项（ID 与编号一一对应）替换绑定，并同步主开发项。返回绑定集合是否有变化。
-func (c *Conversation) SetBinding(ids, codes []string) bool {
-	before := slices.Clone(c.TaskIDs)
-	beforeCode := c.TaskCode
-	c.TaskIDs = slices.Clone(ids)
-	c.TaskCodes = slices.Clone(codes)
-	c.TaskID, c.TaskCode = "", ""
-	c.NormalizeBinding()
-	return !slices.Equal(before, c.TaskIDs) || (len(before) == 0 && beforeCode != "" && len(c.TaskIDs) == 0)
+	var dev []SourceItem
+	for _, it := range items {
+		it.ListID = DevListID
+		dev = append(dev, it)
+	}
+	c.SourceItems = NormalizeSourceItems(append(dev, others...))
+	if len(c.SourceItems) == 0 {
+		c.SourceItems = nil
+	}
+	return !slices.Equal(before, c.DevRecordIDs())
 }
 
 // Clone 深拷贝会话（切片字段独立）

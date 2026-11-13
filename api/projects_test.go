@@ -189,16 +189,17 @@ func TestProjectGroupChatBoundOnceAndUnique(t *testing.T) {
 func TestDevelopmentListEditableInMenuManagement(t *testing.T) {
 	_, mux, _, _ := newAuthStack(t, true)
 	admin := mockAdminCookie(t, mux)
-	if w := do(mux, http.MethodPut, "/api/lists/dev", `{"name":"开发清单","title_field":"功能点","assignee_field":"开发负责人","prompt_template":"处理 {功能点}"}`, admin); w.Code != http.StatusOK {
+	if w := do(mux, http.MethodPut, "/api/lists/dev", `{"name":"改名无效","title_field":"功能点","assignee_field":"开发负责人","parent_field":"父记录","prompt_template":"处理 {功能点}"}`, admin); w.Code != http.StatusOK {
 		t.Fatalf("update development list: %d %s", w.Code, w.Body.String())
 	}
 	w := do(mux, http.MethodGet, "/api/lists", "", admin)
-	for _, want := range []string{`"assignee_field":"开发负责人"`, `"title_field":"功能点"`, `"prompt_template":"处理 {功能点}"`} {
+	for _, want := range []string{`"assignee_field":"开发负责人"`, `"title_field":"功能点"`, `"parent_field":"父记录"`, `"prompt_template":"处理 {功能点}"`, `"name":"开发清单"`} {
 		if !bytes.Contains(w.Body.Bytes(), []byte(want)) {
 			t.Fatalf("development list missing %s: %s", want, w.Body.String())
 		}
 	}
-	if w := do(mux, http.MethodGet, "/api/config", "", admin); getPath(t, w, "data", "bitable", "field_mapping", "assignee") != "开发负责人" {
-		t.Fatalf("assignee mapping not written back: %s", w.Body.String())
+	// 开发清单的标题/负责人只存在清单定义上，不再写回旧的字段映射
+	if w := do(mux, http.MethodGet, "/api/config", "", admin); getPath(t, w, "data", "bitable", "field_mapping", "assignee") == "开发负责人" {
+		t.Fatalf("should not write field_mapping: %s", w.Body.String())
 	}
 }

@@ -10,7 +10,6 @@ import (
 	"time"
 	"unicode/utf8"
 
-	"ibpc-workbench/config"
 	"ibpc-workbench/feishu"
 	"ibpc-workbench/model"
 )
@@ -121,8 +120,8 @@ type SummaryTarget struct {
 
 type summaryDestination struct {
 	SummaryTarget
-	appToken, tableID, taskID, field string
-	appendText                       bool
+	appToken, tableID, field string
+	appendText               bool
 }
 
 func (s *WorkbenchService) summaryDestination(actor Actor, admin bool, conv *model.Conversation, target SummaryTarget) (summaryDestination, error) {
@@ -131,24 +130,7 @@ func (s *WorkbenchService) summaryDestination(actor Actor, admin bool, conv *mod
 
 func (s *WorkbenchService) summaryDestinationWithField(actor Actor, admin bool, conv *model.Conversation, target SummaryTarget, chosenField string) (summaryDestination, error) {
 	conv.NormalizeSources()
-	var candidates []model.SourceItem
-	for _, it := range conv.SourceItems {
-		if it.ListID != model.DevListID { // 开发清单条目下面按已同步的开发项补入（过渡期）
-			candidates = append(candidates, it)
-		}
-	}
-	tasks := make(map[string]*model.Task)
-	if conv.HasBinding() {
-		for _, task := range s.store.GetAllTasks() {
-			if task.BitableRecordID != "" && conv.BoundTo(task.ID, strings.ToUpper(strings.TrimSpace(task.Code))) {
-				if _, seen := tasks[task.BitableRecordID]; seen {
-					continue
-				}
-				candidates = append(candidates, model.SourceItem{ListID: model.DevListID, RecordID: task.BitableRecordID})
-				tasks[task.BitableRecordID] = task
-			}
-		}
-	}
+	candidates := conv.SourceItems
 	var matches []model.SourceItem
 	for _, item := range candidates {
 		if (target.ListID == "" || item.ListID == target.ListID) && (target.RecordID == "" || item.RecordID == target.RecordID) {
@@ -162,42 +144,21 @@ func (s *WorkbenchService) summaryDestinationWithField(actor Actor, admin bool, 
 	dest := summaryDestination{SummaryTarget: SummaryTarget{item.ListID, item.RecordID}}
 	var fields []model.ListField
 	var names []string
-	if item.ListID == model.DevListID {
-		task := tasks[item.RecordID]
-		if !canEditTask(actor, admin, task) {
-			return dest, ErrCellForbidden
-		}
-		dest.taskID = task.ID
-		snap := s.cfg.Snapshot()
-		def := s.store.GetListDef(model.DevListID)
-		if def == nil {
-			return dest, ErrListNotFound
-		}
-		dest.appToken, dest.tableID = def.AppToken, def.TableID
-		names = append(names, config.SplitCols(snap.Bitable.FieldMapping.Description)...)
-		for _, f := range s.bitableFields() {
-			fields = append(fields, model.ListField{Name: f.FieldName, Type: f.Type, UIType: f.UIType})
-		}
-	} else {
-		def := s.store.GetListDef(item.ListID)
-		if def == nil {
-			return dest, ErrListNotFound
-		}
-		if !def.Editable {
-			return dest, ErrListNotEditable
-		}
-		dest.appToken, dest.tableID = def.AppToken, def.TableID
-		fields = s.store.GetListCache(def.ID).Fields
-		if chosenField != "" {
-			names = []string{chosenField}
-		} else if def.SummaryField != "" {
-			names = []string{def.SummaryField}
-		}
+	def := s.store.GetListDef(item.ListID)
+	if def == nil {
+		return dest, ErrListNotFound
 	}
-	if chosenField != "" && item.ListID == model.DevListID {
+	if !def.Editable {
+		return dest, ErrListNotEditable
+	}
+	dest.appToken, dest.tableID = def.AppToken, def.TableID
+	fields = s.store.GetListCache(def.ID).Fields
+	if chosenField != "" {
 		names = []string{chosenField}
+	} else if def.SummaryField != "" {
+		names = []string{def.SummaryField}
 	}
-	dest.appendText = (item.ListID == model.DevListID && chosenField == "") || len(names) == 0
+	dest.appendText = len(names) == 0
 	if dest.appendText {
 		names = append(names, "说明", "描述", "备注", "需求说明", "任务描述", "需求描述", "详细说明")
 	}
@@ -283,15 +244,7 @@ func (s *WorkbenchService) writeConversationSummary(dest summaryDestination, sum
 			return err
 		}
 	}
-	if dest.taskID != "" {
-		mapping := s.cfg.Snapshot().Bitable.FieldMapping
-		_, err := s.store.SetTaskField(dest.taskID, dest.field, value, func(task *model.Task) {
-			s.bitableService.RefreshNormalized(task, mapping)
-		})
-		if err != nil {
-			log.Printf("更新开发清单总结缓存失败: %v", err)
-		}
-	} else if err := s.store.SetListRecordField(dest.ListID, dest.RecordID, dest.field, value); err != nil {
+	if err := s.store.SetListRecordField(dest.ListID, dest.RecordID, dest.field, value); err != nil {
 		log.Printf("更新清单总结缓存失败: %v", err)
 	}
 	return nil

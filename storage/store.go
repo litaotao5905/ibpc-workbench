@@ -29,10 +29,8 @@ type StoreData struct {
 	Users         map[string]*model.WorkbenchUser  `json:"users,omitempty"`      // 工作台登录成员（admin / member）
 	Sessions      map[string]*model.Session        `json:"sessions,omitempty"`   // 登录会话，key 为 cookie 中的会话 ID
 	BitableFields []model.BitableField             `json:"bitable_fields"`
-	Tasks         map[string]*model.Task           `json:"tasks"`
-	// TaskNumbers 工作台自维护的开发编号映射：多维表格 record_id → 编号数字（显示为 DEV-%03d）。
-	// 只增不删：记录删除后编号也不回收，避免别的记录顶号。
-	TaskNumbers    map[string]int                   `json:"task_numbers,omitempty"`
+	// Tasks 旧版开发清单任务：只在加载时迁移进 ListCaches["dev"] 后清空，不再写入
+	Tasks          map[string]*model.Task           `json:"tasks,omitempty"`
 	Conversations  map[string]*model.Conversation   `json:"conversations"`
 	Messages       map[string][]*model.Message      `json:"messages"`                  // key: conversation_id
 	ProjectMembers map[string]model.UserProfileInfo `json:"project_members,omitempty"` // 项目成员及飞书头像缓存
@@ -43,12 +41,6 @@ type StoreData struct {
 	DevDocs map[string]*model.DevDocRecord `json:"dev_docs,omitempty"`
 	// DevDocRevokedAt 每个人最近一次「重新生成/作废」私密文档的时间：此时间之前发起的会话里带的文档链接已作废，不再当作「最近一次附带」展示
 	DevDocRevokedAt map[string]time.Time `json:"dev_doc_revoked_at,omitempty"`
-	// ListColumns 开发清单列表显示哪些多维表格字段、什么顺序（全员共用一份，管理员维护）。
-	// ListColumnsSet=false 表示从未配置过，页面按默认列显示。
-	ListColumns    []string `json:"list_columns,omitempty"`
-	ListColumnsSet bool     `json:"list_columns_set,omitempty"`
-	// ListColumnsEditable 列表中可直接编辑的字段（须同时在 ListColumns 里）；可编辑=修改后同步回写多维表格，二者绑定
-	ListColumnsEditable []string `json:"list_columns_editable,omitempty"`
 	// ConvTitles 会话自定义标题映射：conversation_id → 标题（≤20 字）；没有记录=沿用默认标题
 	ConvTitles map[string]string `json:"conv_titles,omitempty"`
 	// ConvPins 每个人自己的置顶：open_id → conversation_id → 置顶时间（Unix 毫秒）
@@ -70,10 +62,9 @@ type StoreData struct {
 // 约定：所有读接口返回深拷贝，调用方修改返回值不会影响内部数据；
 // 需要修改数据时必须调用写方法（如 UpdateConversationFn），在写锁内完成修改与落盘。
 type Store struct {
-	filePath    string
-	mu          sync.RWMutex
-	data        StoreData
-	statusField string // 多维表格「状态」列名（FieldMapping.Status），用于本地 Fields 同步
+	filePath string
+	mu       sync.RWMutex
+	data     StoreData
 }
 
 func NewStore(dataDir string) (*Store, error) {
@@ -89,7 +80,6 @@ func NewStore(dataDir string) (*Store, error) {
 		filePath: filePath,
 		data: StoreData{
 			BitableFields:  make([]model.BitableField, 0),
-			Tasks:          make(map[string]*model.Task),
 			Conversations:  make(map[string]*model.Conversation),
 			Messages:       make(map[string][]*model.Message),
 			ProjectMembers: make(map[string]model.UserProfileInfo),
@@ -107,19 +97,13 @@ func NewStore(dataDir string) (*Store, error) {
 func (s *Store) SeedDemoDataIfEmpty() error {
 	s.mu.Lock()
 	defer s.mu.Unlock()
-	if len(s.data.Tasks) > 0 {
+	if c := s.data.ListCaches[model.DevListID]; (c != nil && len(c.Records) > 0) || len(s.data.Conversations) > 0 {
 		return nil
 	}
 	s.seedInitialData()
 	s.migrateBindingsLocked()
+	s.migrateTasksToDevListLocked()
 	return s.save()
-}
-
-// SetStatusFieldName 设置多维表格状态列名（与 config FieldMapping.Status 保持一致）
-func (s *Store) SetStatusFieldName(name string) {
-	s.mu.Lock()
-	defer s.mu.Unlock()
-	s.statusField = strings.TrimSpace(name)
 }
 
 func (s *Store) load() error {
@@ -156,9 +140,6 @@ func (s *Store) load() error {
 	if parsed.BitableFields == nil {
 		parsed.BitableFields = make([]model.BitableField, 0)
 	}
-	if parsed.Tasks == nil {
-		parsed.Tasks = make(map[string]*model.Task)
-	}
 	if parsed.Conversations == nil {
 		parsed.Conversations = make(map[string]*model.Conversation)
 	}
@@ -171,6 +152,12 @@ func (s *Store) load() error {
 	s.data = parsed
 	s.ensureMapsLocked()
 	devMigrated := s.migrateBindingsLocked()
+	if s.migrateTasksToDevListLocked() {
+		devMigrated = true
+	}
+	if s.migrateTaskWorkspaceScopesLocked() {
+		devMigrated = true
+	}
 	changed := s.migrateUserAuthLocked()
 	if devMigrated {
 		if err := s.backupBeforeDevMigrationLocked(data); err != nil {
@@ -239,16 +226,6 @@ func writeFileAtomic(path string, data []byte, perm os.FileMode) error {
 }
 
 // ---------- 深拷贝工具 ----------
-
-func cloneTask(t *model.Task) *model.Task {
-	if t == nil {
-		return nil
-	}
-	cp := *t
-	cp.Fields = maps.Clone(t.Fields)
-	cp.AssigneeUsers = slices.Clone(t.AssigneeUsers)
-	return &cp
-}
 
 func cloneConversation(c *model.Conversation) *model.Conversation {
 	return c.Clone()
@@ -414,6 +391,7 @@ func (s *Store) seedInitialData() {
 		},
 	}
 
+	s.data.Tasks = map[string]*model.Task{}
 	for _, t := range tasks {
 		s.data.Tasks[t.ID] = t
 	}
@@ -475,71 +453,6 @@ func (s *Store) seedInitialData() {
 	}
 }
 
-// GetListColumns 返回开发清单列表的显示列（字段名，按显示顺序）；第二个返回值为是否配置过
-func (s *Store) GetListColumns() ([]string, bool) {
-	s.mu.RLock()
-	defer s.mu.RUnlock()
-	return slices.Clone(s.data.ListColumns), s.data.ListColumnsSet
-}
-
-// SaveListColumns 保存开发清单列表的显示列
-func (s *Store) SaveListColumns(cols []string) error {
-	return s.SaveListColumnsConfig(cols, s.GetListColumnsEditable())
-}
-
-// GetListColumnsEditable 返回列表中可编辑（并回写多维表格）的字段名
-func (s *Store) GetListColumnsEditable() []string {
-	s.mu.RLock()
-	defer s.mu.RUnlock()
-	return slices.Clone(s.data.ListColumnsEditable)
-}
-
-// SaveListColumnsConfig 同时保存显示列与其中的可编辑列
-func (s *Store) SaveListColumnsConfig(cols, editable []string) error {
-	s.mu.Lock()
-	defer s.mu.Unlock()
-	prior := s.data
-	s.data.ListColumns = slices.Clone(cols)
-	s.data.ListColumnsSet = true
-	s.data.ListColumnsEditable = slices.Clone(editable)
-	if err := s.save(); err != nil {
-		s.data = prior
-		return err
-	}
-	return nil
-}
-
-// SetTaskField 只改本地任务的一个动态字段值（value=nil 表示清空），mutate 可选，在改完字段后修正任务的归一化字段；返回任务副本
-func (s *Store) SetTaskField(taskID, field string, value interface{}, mutate func(*model.Task)) (*model.Task, error) {
-	s.mu.Lock()
-	defer s.mu.Unlock()
-	task, ok := s.data.Tasks[taskID]
-	if !ok {
-		return nil, fmt.Errorf("任务不存在: %s", taskID)
-	}
-	updated := cloneTask(task)
-	if updated.Fields == nil {
-		updated.Fields = make(map[string]interface{})
-	}
-	if value == nil {
-		delete(updated.Fields, field)
-	} else {
-		updated.Fields[field] = value
-	}
-	if mutate != nil {
-		mutate(updated) // 由原生字段重新推导标题/优先级/日期等归一化字段
-	}
-	updated.UpdatedAt = time.Now()
-	s.data.Tasks[taskID] = updated
-	if err := s.save(); err != nil {
-		s.data.Tasks[taskID] = task
-		return nil, err
-	}
-	cp := cloneTask(updated)
-	cp.ConversationCount = s.countConversationsLocked(updated)
-	return cp, nil
-}
-
 func (s *Store) SaveBitableFields(fields []model.BitableField) error {
 	s.mu.Lock()
 	defer s.mu.Unlock()
@@ -580,67 +493,18 @@ func cloneBitableFields(fields []model.BitableField) []model.BitableField {
 	return out
 }
 
-// GetTasks 获取任务列表（副本），支持筛选负责人和状态；结果按 ID 排序保证稳定
-func (s *Store) GetTasks(filterAssignee string, status string) []*model.Task {
-	s.mu.RLock()
-	defer s.mu.RUnlock()
-
-	var result []*model.Task
-	filterAssignee = strings.TrimSpace(strings.ToLower(filterAssignee))
-	status = strings.TrimSpace(status)
-
-	for _, t := range s.data.Tasks {
-		// 负责人匹配
-		if filterAssignee != "" {
-			assignee := strings.ToLower(t.Assignee)
-			assigneeID := strings.ToLower(t.AssigneeID)
-			matched := strings.Contains(assignee, filterAssignee) || strings.Contains(assigneeID, filterAssignee)
-			if !matched {
-				continue
-			}
-		}
-
-		// 状态匹配
-		if status != "" && status != "all" && string(t.Status) != status {
-			continue
-		}
-
-		cp := cloneTask(t)
-		cp.ConversationCount = s.countConversationsLocked(t)
-		result = append(result, cp)
-	}
-
-	sort.Slice(result, func(i, j int) bool { return result[i].ID < result[j].ID })
-	return result
-}
-
-// GetAllTasks 获取所有任务
-func (s *Store) GetAllTasks() []*model.Task {
-	return s.GetTasks("", "")
-}
-
-// convBelongsToTask 会话归属判断：仅看显式绑定（绑定列表任一项的 ID 或编号匹配），不再看标题/消息文本
-func convBelongsToTask(c *model.Conversation, taskID, taskCodeUpper string) bool {
-	return c.BoundTo(taskID, taskCodeUpper)
-}
-
-// migrateBindingsLocked 旧数据（只有 task_id / task_code）迁移为绑定列表；只有编号的旧绑定按编号找回开发项 ID。
-// 只改内存，下次写入时一并落盘。调用方须持有写锁。
+// migrateBindingsLocked 旧版开发项绑定（task_id / task_ids）迁移进 source_items（list_id="dev"）。
+// 只改内存，由调用方落盘。调用方须持有写锁。返回是否改动了开发清单绑定。
 func (s *Store) migrateBindingsLocked() bool {
 	devChanged := false
 	for _, c := range s.data.Conversations {
 		if c == nil {
 			continue
 		}
-		if len(c.TaskIDs) == 0 && strings.TrimSpace(c.TaskID) == "" && strings.TrimSpace(c.TaskCode) != "" {
-			if t := s.taskByCodeLocked(c.TaskCode); t != nil {
-				c.TaskID = t.ID
-			}
-		}
-		before := c.DevRecordIDs()
+		legacy := len(c.TaskIDs) > 0 || strings.TrimSpace(c.TaskID) != "" || strings.TrimSpace(c.TaskCode) != ""
 		c.NormalizeBinding()
 		c.NormalizeSources()
-		if !slices.Equal(before, c.DevRecordIDs()) {
+		if legacy {
 			devChanged = true
 		}
 	}
@@ -656,294 +520,12 @@ func (s *Store) backupBeforeDevMigrationLocked(raw []byte) error {
 	return writeFileAtomic(bak, raw, 0o600)
 }
 
-func (s *Store) taskByCodeLocked(code string) *model.Task {
-	code = strings.TrimSpace(code)
-	if code == "" {
-		return nil
-	}
-	for _, t := range s.data.Tasks {
-		if strings.EqualFold(strings.TrimSpace(t.Code), code) {
-			return t
-		}
-	}
-	return nil
-}
-
-func (s *Store) countConversationsLocked(task *model.Task) int {
-	if task == nil {
-		return 0
-	}
-	code := strings.ToUpper(strings.TrimSpace(task.Code))
-	cnt := 0
-	for _, c := range s.data.Conversations {
-		if convBelongsToTask(c, task.ID, code) {
-			cnt++
-		}
-	}
-	return cnt
-}
-
-func (s *Store) GetTaskByID(id string) *model.Task {
-	s.mu.RLock()
-	defer s.mu.RUnlock()
-	if t, ok := s.data.Tasks[id]; ok {
-		cp := cloneTask(t)
-		cp.ConversationCount = s.countConversationsLocked(t)
-		return cp
-	}
-	return nil
-}
-
-func (s *Store) GetTaskByCode(code string) *model.Task {
-	if strings.TrimSpace(code) == "" {
-		return nil
-	}
-	s.mu.RLock()
-	defer s.mu.RUnlock()
-	for _, t := range s.data.Tasks {
-		if t.Code == code {
-			cp := cloneTask(t)
-			cp.ConversationCount = s.countConversationsLocked(t)
-			return cp
-		}
-	}
-	return nil
-}
-
-func (s *Store) UpsertTask(task *model.Task) error {
-	s.mu.Lock()
-	defer s.mu.Unlock()
-
-	now := time.Now()
-	stored := cloneTask(task)
-	if existing, ok := s.data.Tasks[stored.ID]; ok {
-		stored.CreatedAt = existing.CreatedAt
-	} else if stored.CreatedAt.IsZero() {
-		stored.CreatedAt = now
-	}
-	stored.UpdatedAt = now
-
-	previous := s.data.Tasks[stored.ID]
-	s.data.Tasks[stored.ID] = stored
-	if err := s.save(); err != nil {
-		if previous == nil {
-			delete(s.data.Tasks, stored.ID)
-		} else {
-			s.data.Tasks[stored.ID] = previous
-		}
-		return err
-	}
-	return nil
-}
-
-func (s *Store) ReplaceTasks(tasks []*model.Task) error {
-	s.mu.Lock()
-	defer s.mu.Unlock()
-	previous := s.data
-	s.data.TaskNumbers = maps.Clone(s.data.TaskNumbers)
-	s.assignTaskNumbersLocked(tasks)
-
-	newMap := make(map[string]*model.Task, len(tasks))
-	now := time.Now()
-
-	for i, task := range tasks {
-		stored := cloneTask(task)
-		if stored == nil {
-			continue
-		}
-		if stored.ID == "" {
-			if stored.BitableRecordID != "" {
-				stored.ID = fmt.Sprintf("task_bt_%s", stored.BitableRecordID)
-			} else {
-				stored.ID = fmt.Sprintf("task_%d_%d", now.UnixNano(), i)
-			}
-		}
-
-		if existing, ok := s.data.Tasks[stored.ID]; ok {
-			stored.CreatedAt = existing.CreatedAt
-		} else if stored.CreatedAt.IsZero() {
-			stored.CreatedAt = now
-		}
-		stored.UpdatedAt = now
-		newMap[stored.ID] = stored
-	}
-
-	st := s.migrateTableSwitchLocked(newMap)
-	s.data.Tasks = newMap
-	if err := s.save(); err != nil {
-		s.data = previous
-		return err
-	}
-	if st.Switched {
-		log.Printf("🔀 检测到开发清单换表：会话绑定按标题迁移 %d 条，无法对应而转为通用的 %d 条", st.Rebound, st.Unmatched)
-	}
-	return nil
-}
-
-func (s *Store) BatchUpsertTasks(tasks []*model.Task) error {
-	s.mu.Lock()
-	defer s.mu.Unlock()
-	previousTasks, previousNumbers := s.data.Tasks, s.data.TaskNumbers
-	s.data.Tasks = maps.Clone(previousTasks)
-	s.data.TaskNumbers = maps.Clone(previousNumbers)
-	s.assignTaskNumbersLocked(tasks)
-
-	// 当成功拉取到飞书真实多维表格数据时，清除初始演示种子任务，保证清单真实纯粹
-	if len(tasks) > 0 {
-		for id, t := range s.data.Tasks {
-			if strings.HasPrefix(id, "task_00") || strings.HasPrefix(t.BitableRecordID, "rec_demo_") {
-				delete(s.data.Tasks, id)
-			}
-		}
-	}
-
-	now := time.Now()
-	for i, task := range tasks {
-		stored := cloneTask(task)
-		if stored == nil {
-			continue
-		}
-		var existingID string
-		for _, ex := range s.data.Tasks {
-			if (stored.BitableRecordID != "" && ex.BitableRecordID == stored.BitableRecordID) ||
-				(stored.Code != "" && ex.Code == stored.Code) {
-				existingID = ex.ID
-				break
-			}
-		}
-
-		if existingID != "" {
-			existing := s.data.Tasks[existingID]
-			stored.ID = existingID
-			stored.CreatedAt = existing.CreatedAt
-		} else {
-			if stored.ID == "" {
-				stored.ID = fmt.Sprintf("task_%d_%d", now.UnixNano(), i)
-			}
-			stored.CreatedAt = now
-		}
-		stored.UpdatedAt = now
-		s.data.Tasks[stored.ID] = stored
-	}
-
-	if err := s.save(); err != nil {
-		s.data.Tasks, s.data.TaskNumbers = previousTasks, previousNumbers
-		return err
-	}
-	return nil
-}
-
-// UpdateTaskStatus 更新任务状态（本地 Fields 状态列使用 SetStatusFieldName 设置的列名）
-func (s *Store) UpdateTaskStatus(taskID string, status model.TaskStatus) (*model.Task, error) {
-	return s.UpdateTaskStatusWithField(taskID, status, "")
-}
-
-// UpdateTaskStatusWithField 更新任务状态，并把中文状态写入本地 Fields[statusField]；
-// statusField 为空时使用 SetStatusFieldName 设置的列名，再为空时使用「状态」。返回副本。
-func (s *Store) UpdateTaskStatusWithField(taskID string, status model.TaskStatus, statusField string) (*model.Task, error) {
-	s.mu.Lock()
-	defer s.mu.Unlock()
-
-	task, ok := s.data.Tasks[taskID]
-	if !ok {
-		return nil, fmt.Errorf("任务不存在: %s", taskID)
-	}
-
-	col := strings.TrimSpace(statusField)
-	if col == "" {
-		col = s.statusField
-	}
-	if col == "" {
-		col = defaultStatusField
-	}
-
-	updated := cloneTask(task)
-	updated.Status = status
-	updated.UpdatedAt = time.Now()
-	if updated.Fields != nil {
-		updated.Fields[col] = mapStatusToChinese(status)
-	}
-	s.data.Tasks[taskID] = updated
-	if err := s.save(); err != nil {
-		s.data.Tasks[taskID] = task // 落盘失败回滚
-		return nil, err
-	}
-	cp := cloneTask(updated)
-	cp.ConversationCount = s.countConversationsLocked(updated)
-	return cp, nil
-}
-
-// UpdateTaskStatusOption 按多维表格「开发状态」真实选项更新本地任务：Fields[statusField]=option、Status=status；
-// progress>=0 时同时更新 Progress。statusField 为空时同 UpdateTaskStatusWithField 的取列规则。返回副本。
-func (s *Store) UpdateTaskStatusOption(taskID, statusField, option string, status model.TaskStatus, progress int) (*model.Task, error) {
-	s.mu.Lock()
-	defer s.mu.Unlock()
-
-	task, ok := s.data.Tasks[taskID]
-	if !ok {
-		return nil, fmt.Errorf("任务不存在: %s", taskID)
-	}
-
-	col := strings.TrimSpace(statusField)
-	if col == "" {
-		col = s.statusField
-	}
-	if col == "" {
-		col = defaultStatusField
-	}
-
-	updated := cloneTask(task)
-	updated.Status = status
-	if progress >= 0 {
-		updated.Progress = progress
-	}
-	updated.UpdatedAt = time.Now()
-	if updated.Fields == nil {
-		updated.Fields = make(map[string]interface{})
-	}
-	updated.Fields[col] = option
-	s.data.Tasks[taskID] = updated
-	if err := s.save(); err != nil {
-		s.data.Tasks[taskID] = task // 落盘失败回滚
-		return nil, err
-	}
-	cp := cloneTask(updated)
-	cp.ConversationCount = s.countConversationsLocked(updated)
-	return cp, nil
-}
-
-func mapStatusToChinese(s model.TaskStatus) string {
-	switch s {
-	case model.StatusPending:
-		return "待开发"
-	case model.StatusInProgress:
-		return "进行中"
-	case model.StatusReview:
-		return "联调中"
-	case model.StatusDone:
-		return "已完成"
-	case model.StatusBlocked:
-		return "已挂起"
-	default:
-		return string(s)
-	}
-}
-
 // convViewLocked 生成会话的只读副本（补齐消息数与发起人头像），不修改共享数据。调用方须持有读锁或写锁。
 func (s *Store) convViewLocked(c *model.Conversation) *model.Conversation {
 	cp := cloneConversation(c)
 	cp.CustomTitle = s.data.ConvTitles[c.ID]
 	if n := len(s.data.Messages[c.ID]); n > 0 {
 		cp.MessageCount = n
-	}
-	// 编号以当前开发清单为准（开发项编号由工作台映射，通常不变；这里只修正展示）
-	for i, id := range cp.TaskIDs {
-		if t := s.data.Tasks[id]; t != nil && t.Code != "" && i < len(cp.TaskCodes) {
-			cp.TaskCodes[i] = t.Code
-		}
-	}
-	if len(cp.TaskCodes) > 0 {
-		cp.TaskCode = cp.TaskCodes[0]
 	}
 	s.enrichConversation(cp)
 	return cp
@@ -962,35 +544,19 @@ func sortConvsByLastMessage(result []*model.Conversation) {
 	})
 }
 
-// GetConversationsByTask 根据任务 ID 或开发项编号过滤会话（只看显式绑定，返回副本）
-func (s *Store) GetConversationsByTask(taskID, taskCode string) []*model.Conversation {
-	taskID = strings.TrimSpace(taskID)
-	taskCode = strings.ToUpper(strings.TrimSpace(taskCode))
-
-	if strings.ToLower(taskID) == "general" || strings.ToLower(taskID) == "none" || taskCode == "GENERAL" {
-		return s.GetGeneralConversations()
-	}
-
+// GetConversationsBySource 关联了某个清单条目的会话（返回副本，按最后发言倒序）
+func (s *Store) GetConversationsBySource(listID, recordID string) []*model.Conversation {
 	s.mu.RLock()
 	defer s.mu.RUnlock()
-
-	if taskCode == "" && taskID != "" {
-		if t, ok := s.data.Tasks[taskID]; ok {
-			taskCode = strings.ToUpper(strings.TrimSpace(t.Code))
-		}
-	}
-
 	result := make([]*model.Conversation, 0)
-	if taskCode == "" && taskID == "" {
+	if strings.TrimSpace(listID) == "" || strings.TrimSpace(recordID) == "" {
 		return result
 	}
-
 	for _, c := range s.data.Conversations {
-		if convBelongsToTask(c, taskID, taskCode) {
+		if c.HasSource(listID, recordID) {
 			result = append(result, s.convViewLocked(c))
 		}
 	}
-
 	sortConvsByLastMessage(result)
 	return result
 }
@@ -1007,10 +573,6 @@ func (s *Store) GetGeneralConversations() []*model.Conversation {
 	}
 	sortConvsByLastMessage(result)
 	return result
-}
-
-func (s *Store) GetConversationsByTaskID(taskID string) []*model.Conversation {
-	return s.GetConversationsByTask(taskID, "")
 }
 
 func (s *Store) GetAllConversations() []*model.Conversation {
@@ -1166,11 +728,6 @@ func (b *ConversationBatch) Add(conv *model.Conversation) {
 // Get 按会话 ID 取内部对象（仅可在回调内修改；不存在返回 nil）
 func (b *ConversationBatch) Get(convID string) *model.Conversation {
 	return b.s.data.Conversations[convID]
-}
-
-// Task 按开发项 ID 取内部对象（只读）
-func (b *ConversationBatch) Task(taskID string) *model.Task {
-	return b.s.data.Tasks[taskID]
 }
 
 // MarkChanged 标记有修改，回调结束后落盘
@@ -1690,30 +1247,6 @@ func (s *Store) GetProjectMember(nameOrID string) *model.UserProfileInfo {
 func (s *Store) enrichConversation(c *model.Conversation) {
 	if c == nil {
 		return
-	}
-
-	// 1. 若绑定了开发任务，优先以任务的主责任人(Assignee)为话题归属人
-	if c.TaskID != "" || c.TaskCode != "" {
-		var task *model.Task
-		if c.TaskID != "" {
-			task = s.data.Tasks[c.TaskID]
-		}
-		if task == nil && c.TaskCode != "" {
-			for _, t := range s.data.Tasks {
-				if strings.EqualFold(strings.TrimSpace(t.Code), strings.TrimSpace(c.TaskCode)) {
-					task = t
-					break
-				}
-			}
-		}
-		if task != nil && task.Assignee != "" {
-			primary := strings.TrimSpace(strings.Split(strings.Split(task.Assignee, ",")[0], "，")[0])
-			if primary != "" {
-				c.CreatorName = primary
-				c.CreatorAvatar = s.getUserAvatarLocked(primary)
-				return
-			}
-		}
 	}
 
 	// 2. 如果自身没有 CreatorName，从会话第一条用户消息反推

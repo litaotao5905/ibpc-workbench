@@ -198,8 +198,8 @@ func (s *WorkbenchService) warmWorkspace(ctx context.Context) {
 				continue
 			}
 			scopes := []string{"conv:" + conv.ID}
-			for _, taskID := range conv.TaskIDs {
-				scopes = append(scopes, "task:"+taskID)
+			for _, it := range conv.SourceItems {
+				scopes = append(scopes, "item:"+it.ListID+":"+it.RecordID)
 			}
 			for _, scope := range scopes {
 				for _, link := range s.store.GetWorkspaceLinks(openID, scope) {

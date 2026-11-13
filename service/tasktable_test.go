@@ -283,15 +283,23 @@ func newTaskTableService(t *testing.T, exists bool) (*WorkbenchService, *fakeTas
 	return svc, f
 }
 
+func devItems(ids ...string) []model.SourceItem {
+	out := make([]model.SourceItem, 0, len(ids))
+	for _, id := range ids {
+		out = append(out, model.SourceItem{ListID: model.DevListID, RecordID: id})
+	}
+	return out
+}
+
 func TestSyncTaskTable_TwoWay(t *testing.T) {
 	svc, f := newTaskTableService(t, true)
 
-	// 1. 存量会话（种子里两个会话都只绑了 task_001）上线时自动补建行，一次批量请求
+	// 1. 存量会话（种子里两个会话都只关联开发清单 task_001）上线时自动补建行，一次批量请求
 	svc.syncTaskTable()
 	if f.creates != 1 || len(f.order) != 2 {
 		t.Fatalf("应一次批量新建 2 行: creates=%d rows=%d", f.creates, len(f.order))
 	}
-	if got := f.linksOf("conv_001_1"); !slices.Equal(got, []string{"rec_demo_001"}) {
+	if got := f.linksOf("conv_001_1"); !slices.Equal(got, []string{"task_001"}) {
 		t.Fatalf("conv_001_1 行关联 = %v", got)
 	}
 	c1 := svc.GetConversation("conv_001_1")
@@ -299,23 +307,23 @@ func TestSyncTaskTable_TwoWay(t *testing.T) {
 		t.Fatalf("建行后应记录行号并清除未推送: %+v", c1)
 	}
 
-	// 2. 工作台改绑定 → 立即推送
-	if _, err := svc.BindConversationTasks("conv_001_1", []string{"task_001", "iBPC-DEV-2026-002", "task_003", "task_001"}); err != nil {
+	// 2. 工作台改关联 → 立即推送（重复项去重）
+	if _, err := svc.BindConversationItems("conv_001_1", devItems("task_001", "task_002", "task_003", "task_001")); err != nil {
 		t.Fatal(err)
 	}
-	if got := f.linksOf("conv_001_1"); !slices.Equal(got, []string{"rec_demo_001", "rec_demo_002", "rec_demo_003"}) {
-		t.Fatalf("改绑定后表格关联 = %v", got)
+	if got := f.linksOf("conv_001_1"); !slices.Equal(got, []string{"task_001", "task_002", "task_003"}) {
+		t.Fatalf("改关联后表格关联 = %v", got)
 	}
-	if c := svc.GetConversation("conv_001_1"); c.TaskRowDirty || len(c.TaskIDs) != 3 {
+	if c := svc.GetConversation("conv_001_1"); c.TaskRowDirty || len(c.DevRecordIDs()) != 3 {
 		t.Fatalf("推送成功后应清除未推送标记: %+v", c)
 	}
 
-	// 3. 表格里改了关联（含本地不存在的开发项）→ 全量同步时采纳
-	f.setLinks("conv_001_2", "rec_demo_003", "rec_unknown")
+	// 3. 表格里改了关联（含本地不存在的条目）→ 全量同步时采纳
+	f.setLinks("conv_001_2", "task_003", "rec_unknown")
 	updatesBefore := f.updates
 	svc.syncTaskTable()
 	c2 := svc.GetConversation("conv_001_2")
-	if !slices.Equal(c2.TaskIDs, []string{"task_003"}) || c2.TaskID != "task_003" || !c2.BindingManual || c2.TaskRowDirty {
+	if !slices.Equal(c2.DevRecordIDs(), []string{"task_003"}) || c2.SourceItems[0].Title == "" || !c2.BindingManual || c2.TaskRowDirty {
 		t.Fatalf("应采纳表格的关联: %+v", c2)
 	}
 	if f.updates != updatesBefore {
@@ -323,25 +331,25 @@ func TestSyncTaskTable_TwoWay(t *testing.T) {
 	}
 
 	// 4. 冲突：表格改了，同时工作台也改了但推送失败 → 下次同步工作台覆盖表格
-	f.setLinks("conv_001_1", "rec_demo_004")
+	f.setLinks("conv_001_1", "task_004")
 	f.failUpdate = true
-	if _, err := svc.BindConversationTasks("conv_001_1", []string{"task_002"}); err != nil {
-		t.Fatalf("推送失败不应让绑定失败: %v", err)
+	if _, err := svc.BindConversationItems("conv_001_1", devItems("task_002")); err != nil {
+		t.Fatalf("推送失败不应让关联失败: %v", err)
 	}
-	if c := svc.GetConversation("conv_001_1"); !c.TaskRowDirty || !slices.Equal(c.TaskIDs, []string{"task_002"}) {
+	if c := svc.GetConversation("conv_001_1"); !c.TaskRowDirty || !slices.Equal(c.DevRecordIDs(), []string{"task_002"}) {
 		t.Fatalf("推送失败应保留未推送标记: %+v", c)
 	}
 	f.failUpdate = false
 	svc.syncTaskTable()
-	if got := f.linksOf("conv_001_1"); !slices.Equal(got, []string{"rec_demo_002"}) {
+	if got := f.linksOf("conv_001_1"); !slices.Equal(got, []string{"task_002"}) {
 		t.Fatalf("冲突时应以工作台为准，表格关联 = %v", got)
 	}
-	if c := svc.GetConversation("conv_001_1"); c.TaskRowDirty || !slices.Equal(c.TaskIDs, []string{"task_002"}) {
+	if c := svc.GetConversation("conv_001_1"); c.TaskRowDirty || !slices.Equal(c.DevRecordIDs(), []string{"task_002"}) {
 		t.Fatalf("冲突后本地应保持工作台的值: %+v", c)
 	}
 
-	// 5. 清空绑定：保留行，关联清空；归入通用会话
-	if _, err := svc.BindConversationTasks("conv_001_1", nil); err != nil {
+	// 5. 清空关联：保留行，关联清空；归入通用会话
+	if _, err := svc.BindConversationItems("conv_001_1", nil); err != nil {
 		t.Fatal(err)
 	}
 	if got := f.linksOf("conv_001_1"); len(got) != 0 || len(f.order) != 2 {
@@ -361,44 +369,43 @@ func TestSyncTaskTable_TwoWay(t *testing.T) {
 
 func TestSyncTaskTable_TableMissingDisablesQuietly(t *testing.T) {
 	svc, f := newTaskTableService(t, false)
-	if _, err := svc.BindConversationTasks("conv_001_1", []string{"task_002"}); err != nil {
-		t.Fatalf("没有「开发任务」表时绑定仍应成功: %v", err)
+	if _, err := svc.BindConversationItems("conv_001_1", devItems("task_002")); err != nil {
+		t.Fatalf("没有「开发任务」表时关联仍应成功: %v", err)
 	}
 	svc.syncTaskTable()
 	if f.creates+f.updates+f.lists != 0 {
 		t.Fatalf("表不存在时不应读写记录: %+v", f)
 	}
-	if c := svc.GetConversation("conv_001_1"); !c.TaskRowDirty || !slices.Equal(c.TaskIDs, []string{"task_002"}) {
-		t.Fatalf("本地绑定照常生效并保留未推送: %+v", c)
+	if c := svc.GetConversation("conv_001_1"); !c.TaskRowDirty || !slices.Equal(c.DevRecordIDs(), []string{"task_002"}) {
+		t.Fatalf("本地关联照常生效并保留未推送: %+v", c)
 	}
 }
 
-// mock 模式：多选绑定照常可用，不访问飞书
-func TestBindConversationTasks_MockMultiAndAutoAppend(t *testing.T) {
+// mock 模式：多选关联照常可用，不访问飞书；飞书话题同步不再按标题编号自动绑定
+func TestBindConversationItems_MockMulti(t *testing.T) {
 	svc, store := newMockService(t)
-	conv, err := svc.BindConversationTasks("conv_001_1", []string{"task_002", "task_003", "task_004"})
+	conv, err := svc.BindConversationItems("conv_001_1", devItems("task_002", "task_003", "task_004"))
 	if err != nil {
 		t.Fatal(err)
 	}
-	if conv.TaskID != "task_002" || !slices.Equal(conv.TaskIDs, []string{"task_002", "task_003", "task_004"}) || len(conv.TaskCodes) != 3 {
-		t.Fatalf("绑定 3 项: %+v", conv)
+	if !slices.Equal(conv.DevRecordIDs(), []string{"task_002", "task_003", "task_004"}) || conv.SourceItems[0].Title == "" {
+		t.Fatalf("关联 3 项: %+v", conv)
 	}
 	for _, id := range []string{"task_002", "task_003", "task_004"} {
-		if !hasConv(svc.GetTaskConversations(id), conv.ID) {
+		if !hasConv(svc.GetSourceConversations(model.DevListID, id), conv.ID) {
 			t.Fatalf("%s 的关联话题应包含该会话", id)
 		}
 	}
-	if hasConv(svc.GetTaskConversations("task_001"), conv.ID) {
+	if hasConv(svc.GetSourceConversations(model.DevListID, "task_001"), conv.ID) {
 		t.Fatal("task_001 不应再包含该会话")
 	}
-	if _, err := svc.BindConversationTasks(conv.ID, []string{"task_002", "task_missing"}); err == nil {
-		t.Fatal("有不存在的开发项时应报错")
+	if _, err := svc.BindConversationItems(conv.ID, []model.SourceItem{{ListID: "nope", RecordID: "x"}}); err == nil {
+		t.Fatal("不存在的清单应报错")
 	}
-	if c := store.GetConversationByID(conv.ID); len(c.TaskIDs) != 3 {
-		t.Fatalf("校验失败时不应修改绑定: %+v", c)
+	if c := store.GetConversationByID(conv.ID); len(c.DevRecordIDs()) != 3 {
+		t.Fatalf("校验失败时不应修改关联: %+v", c)
 	}
 
-	// 自动绑定：未手动改过的会话，话题里识别到的编号追加进列表，不删除已有
 	svc.fetchGroupTopics = func(chatID string) ([]*feishu.FeishuTopic, error) {
 		return []*feishu.FeishuTopic{
 			{MessageID: "om_seed_root_002", Title: "iBPC-DEV-2026-003 与 iBPC-DEV-2026-002 联调"},
@@ -408,17 +415,10 @@ func TestBindConversationTasks_MockMultiAndAutoAppend(t *testing.T) {
 	if err := svc.syncGroupTopicsOnce(); err != nil {
 		t.Fatal(err)
 	}
-	c2 := store.GetConversationByID("conv_001_2")
-	if !slices.Equal(c2.TaskIDs, []string{"task_001", "task_003", "task_002"}) || c2.TaskID != "task_001" || c2.BindingManual || !c2.TaskRowDirty {
-		t.Fatalf("应追加识别到的编号: %+v", c2)
+	if c2 := store.GetConversationByID("conv_001_2"); !slices.Equal(c2.DevRecordIDs(), []string{"task_001"}) {
+		t.Fatalf("话题同步不应改写关联: %+v", c2)
 	}
-	nc := store.GetConversationByRootID("om_new_two")
-	if nc == nil || !slices.Equal(nc.TaskIDs, []string{"task_004", "task_001"}) {
-		t.Fatalf("新话题应按出现顺序绑定全部编号: %+v", nc)
+	if nc := store.GetConversationByRootID("om_new_two"); nc == nil || nc.HasBinding() {
+		t.Fatalf("新话题不再按编号自动关联: %+v", nc)
 	}
-	// 手动改过的会话不追加
-	if c := store.GetConversationByID("conv_001_1"); !slices.Equal(c.TaskIDs, []string{"task_002", "task_003", "task_004"}) {
-		t.Fatalf("手动绑定不应被同步改写: %+v", c)
-	}
-	_ = model.StatusDone
 }

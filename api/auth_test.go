@@ -112,7 +112,7 @@ func cookieFrom(w *httptest.ResponseRecorder) *http.Cookie {
 
 func TestGateBlocksAnonymousAPI(t *testing.T) {
 	_, mux, _, _ := newAuthStack(t, false)
-	w := do(mux, http.MethodGet, "/api/tasks", "", nil)
+	w := do(mux, http.MethodGet, "/api/conversations", "", nil)
 	if w.Code != http.StatusUnauthorized {
 		t.Fatalf("未登录任务接口应 401，实际 %d %s", w.Code, w.Body.String())
 	}
@@ -231,7 +231,7 @@ func TestAdminMemberPermissionsAndMockLogin(t *testing.T) {
 	if forbidden.Code != http.StatusForbidden {
 		t.Fatalf("成员不能管理用户: %d %s", forbidden.Code, forbidden.Body.String())
 	}
-	tasks := do(mux, http.MethodGet, "/api/tasks?only_mine=false", "", memberCookie)
+	tasks := do(mux, http.MethodGet, "/api/lists", "", memberCookie)
 	if tasks.Code != http.StatusOK {
 		t.Fatalf("成员应能使用工作台: %d %s", tasks.Code, tasks.Body.String())
 	}

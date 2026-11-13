@@ -149,13 +149,11 @@ func planTaskRows(convs []taskRowConv, rows []feishu.TaskTableRow, known map[str
 	return actions
 }
 
-// taskRowConvState 会话 → 计划状态（关联用开发项的 record_id）
-func taskRowConvState(c *model.Conversation, recordOf map[string]string) taskRowConv {
-	links := make([]string, 0, len(c.TaskIDs))
-	for _, id := range c.TaskIDs {
-		if rid := recordOf[id]; rid != "" {
-			links = append(links, rid)
-		}
+// taskRowConvState 会话 → 计划状态（关联=会话绑定的开发清单条目 record_id）
+func taskRowConvState(c *model.Conversation) taskRowConv {
+	links := c.DevRecordIDs()
+	if links == nil {
+		links = []string{}
 	}
 	return taskRowConv{
 		ConvID:   c.ID,
@@ -207,16 +205,14 @@ func (s *WorkbenchService) syncTaskTable(onlyConvIDs ...string) {
 	}
 	s.taskTableLastErr = ""
 
-	tasks := s.store.GetAllTasks()
-	known := make(map[string]bool, len(tasks))
-	recordOf := make(map[string]string, len(tasks))
-	taskOfRecord := make(map[string]*model.Task, len(tasks))
-	for _, t := range tasks {
-		if t.BitableRecordID != "" {
-			known[t.BitableRecordID] = true
-			recordOf[t.ID] = t.BitableRecordID
-			taskOfRecord[t.BitableRecordID] = t
-		}
+	def := s.store.GetListDef(model.DevListID)
+	cache := s.store.GetListCache(model.DevListID)
+	known := make(map[string]bool, len(cache.Records))
+	titleOf := make(map[string]string, len(cache.Records))
+	tf := listTitleField(def, cache.Fields)
+	for _, r := range cache.Records {
+		known[r.RecordID] = true
+		titleOf[r.RecordID] = strings.TrimSpace(r.Fields[tf])
 	}
 	only := map[string]bool{}
 	for _, id := range onlyConvIDs {
@@ -227,7 +223,7 @@ func (s *WorkbenchService) syncTaskTable(onlyConvIDs ...string) {
 		if len(only) > 0 && !only[c.ID] {
 			continue
 		}
-		states = append(states, taskRowConvState(c, recordOf))
+		states = append(states, taskRowConvState(c))
 	}
 	actions := planTaskRows(states, rows, known)
 	if len(actions) == 0 {
@@ -302,15 +298,13 @@ func (s *WorkbenchService) syncTaskTable(onlyConvIDs ...string) {
 				continue
 			}
 			if a.Adopt {
-				ids := make([]string, 0, len(a.AdoptLinks))
-				codes := make([]string, 0, len(a.AdoptLinks))
+				items := make([]model.SourceItem, 0, len(a.AdoptLinks))
 				for _, rid := range a.AdoptLinks {
-					if t := taskOfRecord[rid]; t != nil {
-						ids = append(ids, t.ID)
-						codes = append(codes, t.Code)
+					if known[rid] {
+						items = append(items, model.SourceItem{ListID: model.DevListID, RecordID: rid, Title: titleOf[rid]})
 					}
 				}
-				c.SetBinding(ids, codes)
+				c.SetDevBinding(items)
 				c.BindingManual = true
 				adopted++
 			}
@@ -328,48 +322,37 @@ func (s *WorkbenchService) syncTaskTable(onlyConvIDs ...string) {
 	}
 }
 
-// BindConversationTasks 用一组开发项替换会话的绑定（多对多）。taskIDs 为空=清空全部绑定。
-// 每项可以是任务 ID，也可以是开发编号；全部校验存在，按传入顺序去重，第一个为主开发项。
-// 记为手动绑定（飞书话题同步不再自动改）；绑定有变化时立即尝试推送到「开发任务」表，失败下次同步重试。
-func (s *WorkbenchService) BindConversationTasks(convID string, taskIDs []string) (*model.Conversation, error) {
+// BindConversationItems 用一组清单条目替换会话的全部关联（多对多，条目须来自同一清单）。items 为空=清空全部关联。
+// 记为手动绑定；开发清单条目有变化时立即尝试推送到「开发任务」表，失败下次同步重试。
+func (s *WorkbenchService) BindConversationItems(convID string, items []model.SourceItem) (*model.Conversation, error) {
 	convID = strings.TrimSpace(convID)
 	if s.store.GetConversationByID(convID) == nil {
 		return nil, fmt.Errorf("%w: %s", storage.ErrConversationNotFound, convID)
 	}
-	var ids, codes []string
-	seen := map[string]bool{}
-	for _, raw := range taskIDs {
-		raw = strings.TrimSpace(raw)
-		if raw == "" || strings.EqualFold(raw, "general") || strings.EqualFold(raw, "none") {
-			continue
-		}
-		task := s.store.GetTaskByID(raw)
-		if task == nil {
-			task = s.store.GetTaskByCode(raw)
-		}
-		if task == nil {
-			return nil, fmt.Errorf("%w: %s", ErrTaskNotFound, raw)
-		}
-		if seen[task.ID] {
-			continue
-		}
-		seen[task.ID] = true
-		ids = append(ids, task.ID)
-		codes = append(codes, task.Code)
+	resolved, err := s.resolveSourceItems(items)
+	if err != nil {
+		return nil, err
 	}
-
-	changed := false
+	if !sameListItems(0, resolved) {
+		return nil, ErrCrossListItems
+	}
+	devChanged := false
 	if err := s.store.UpdateConversationFn(convID, func(c *model.Conversation) {
 		c.BindingManual = true
-		if c.SetBinding(ids, codes) {
-			changed = true
+		before := c.DevRecordIDs()
+		c.SourceItems = resolved
+		if len(c.SourceItems) == 0 {
+			c.SourceItems = nil
+		}
+		if !slices.Equal(before, c.DevRecordIDs()) {
+			devChanged = true
 			c.BindingRev++
 			c.TaskRowDirty = true
 		}
 	}); err != nil {
 		return nil, err
 	}
-	if changed {
+	if devChanged {
 		s.syncTaskTable(convID)
 	}
 	return s.store.GetConversationByID(convID), nil

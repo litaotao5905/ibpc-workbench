@@ -20,10 +20,10 @@ func TestWorkspaceLinksPerUserAndScope(t *testing.T) {
 		t.Fatal("重复关联应去重")
 	}
 	// 每人独立、每个范围独立
-	if len(store.GetWorkspaceLinks("ou_b", "conv:c1")) != 0 || len(store.GetWorkspaceLinks("ou_a", "task:t1")) != 0 {
+	if len(store.GetWorkspaceLinks("ou_b", "conv:c1")) != 0 || len(store.GetWorkspaceLinks("ou_a", "item:dev:t1")) != 0 {
 		t.Fatal("关联应按人、按范围隔离")
 	}
-	_, _ = store.AddWorkspaceLink("ou_a", "task:t1", model.WorkspaceLink{Source: "wiki", Kind: "space", SpaceID: "123", Name: "知识库"})
+	_, _ = store.AddWorkspaceLink("ou_a", "item:dev:t1", model.WorkspaceLink{Source: "wiki", Kind: "space", SpaceID: "123", Name: "知识库"})
 	// 别人不能删我的
 	_ = store.RemoveWorkspaceLink("ou_b", "conv:c1", a1.ID)
 	if len(store.GetWorkspaceLinks("ou_a", "conv:c1")) != 1 {
@@ -31,7 +31,7 @@ func TestWorkspaceLinksPerUserAndScope(t *testing.T) {
 	}
 	// 持久化
 	again, err := NewStore(dir)
-	if err != nil || len(again.GetWorkspaceLinks("ou_a", "task:t1")) != 1 {
+	if err != nil || len(again.GetWorkspaceLinks("ou_a", "item:dev:t1")) != 1 {
 		t.Fatalf("未持久化: %v", err)
 	}
 	_ = store.RemoveWorkspaceLink("ou_a", "conv:c1", a1.ID)

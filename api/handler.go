@@ -1,7 +1,6 @@
 package api
 
 import (
-	"context"
 	"crypto/rand"
 	"encoding/hex"
 	"encoding/json"
@@ -9,7 +8,6 @@ import (
 	"fmt"
 	"html"
 	"io"
-	"log"
 	"mime"
 	"net/http"
 	"net/url"
@@ -153,15 +151,8 @@ func (h *Handler) RegisterRoutes(mux *http.ServeMux) {
 		{"/api/personal-config", (*Handler).handlePersonalSettings, false},
 		{"/api/project-config", (*Handler).handleProjectSettings, false},
 		{"/api/project-profile", (*Handler).handleProjectProfile, false},
-		{"/api/tasks", (*Handler).handleTasks, false},
-		{"/api/tasks/", (*Handler).handleTaskByID, false},
-		{"/api/tasks-sync", (*Handler).handleSyncBitable, false},
-		{"/api/tasks-reorder", (*Handler).handleReorderTasks, false},
-		{"/api/cell-sync", (*Handler).handleCellSync, false},
 		{"/api/bitable/fields", (*Handler).handleBitableFields, false},
-		{"/api/list-columns", (*Handler).handleListColumns, false},
 		{"/api/bitable/tables", (*Handler).handleBitableTables, false},
-		{"/api/bitable/status-options", (*Handler).handleStatusOptions, false},
 		{"/api/tasks-dispatch", (*Handler).handleDispatchTask, false},
 		{"/api/conversations", (*Handler).handleConversationsList, false},
 		{"/api/conversation-pins", (*Handler).handleConversationPins, false},
@@ -211,17 +202,6 @@ func (h *Handler) RegisterRoutes(mux *http.ServeMux) {
 
 // syncWriteTimeout 「刷新多维表格」接口的写超时（其余接口沿用服务端 30 秒）
 const syncWriteTimeout = 3 * time.Minute
-
-type syncRequestedAtKey struct{}
-
-func withSyncRequestedAt(ctx context.Context, t time.Time) context.Context {
-	return context.WithValue(ctx, syncRequestedAtKey{}, t)
-}
-
-func syncRequestedAt(ctx context.Context) time.Time {
-	t, _ := ctx.Value(syncRequestedAtKey{}).(time.Time)
-	return t
-}
 
 const (
 	maxRequestBody  = 1 << 20 // 1MB
@@ -300,12 +280,6 @@ func (h *Handler) guard(next http.HandlerFunc, public bool) http.HandlerFunc {
 			return
 		}
 		r = r.WithContext(withUser(r.Context(), user))
-		if r.URL.Path == "/api/tasks-sync" {
-			// 刷新多维表格要排队等飞书令牌锁（后台同步可能正占着），再完整拉一遍，常超过服务端 30 秒写超时，
-			// 被断开后反代报 502。只对这个接口放宽写超时，并记下到达时间供排队期间去重。
-			_ = http.NewResponseController(w).SetWriteDeadline(time.Now().Add(syncWriteTimeout))
-			r = r.WithContext(withSyncRequestedAt(r.Context(), time.Now()))
-		}
 		// 只读本地数据不能排在飞书令牌锁后面。后台同步（开发清单、话题消息、新消息检查）会占着这把锁打飞书。
 		// 开发清单、字段、状态选项和登录身份都只读缓存；飞书刷新在后台进行，或由「刷新多维表格」显式触发。
 		listAction := ""
@@ -324,11 +298,7 @@ func (h *Handler) guard(next http.HandlerFunc, public bool) http.HandlerFunc {
 			next(w, r)
 			return
 		}
-		openID := user.OpenID
-		if r.URL.Path == "/api/tasks-sync" {
-			openID = model.SeedAdminOpenID
-		}
-		h.svc.WithActor(openID, func() {
+		h.svc.WithActor(user.OpenID, func() {
 			if h.project != nil && !service.CanAccessProject(h.svc.GetProject(h.project.ID), user) {
 				h.error(w, http.StatusNotFound, "项目不存在或无权访问")
 				return
@@ -348,24 +318,19 @@ func isLocalRead(r *http.Request) bool {
 		return false
 	}
 	switch r.URL.Path {
-	case "/api/auth/me", "/api/config", "/api/projects", "/api/project-users", "/api/personal-config", "/api/project-config", "/api/project-profile", "/api/tasks",
-		"/api/bitable/fields", "/api/bitable/status-options", "/api/user-avatars",
+	case "/api/auth/me", "/api/config", "/api/projects", "/api/project-users", "/api/personal-config", "/api/project-config", "/api/project-profile",
+		"/api/bitable/fields", "/api/user-avatars",
 		// 会话列表、置顶、可配置清单（定义 / 缓存数据 / 条目）、单元格同步状态、
 		// 本人私密开发信息文档：全部只读本地存储。
 		// 注：/api/feishu/auth/status 依赖中间件按登录用户装载令牌（AuthInfo/GetUserAuth），不能放进来。
 		"/api/conversations", "/api/conversation-pins",
 		"/api/lists", "/api/list-items",
-		"/api/cell-sync", "/api/dev-doc", "/api/workspace/links", "/api/workspace/browse":
+		"/api/dev-doc", "/api/workspace/links", "/api/workspace/browse":
 		return true
 	default:
 		// 清单详情/数据（/api/lists/<id>、/api/lists/<id>/data）只读缓存；POST 的 /sync 走不到这里。
 		if strings.HasPrefix(r.URL.Path, "/api/lists/") {
 			return true
-		}
-		if taskPath, ok := strings.CutPrefix(r.URL.Path, "/api/tasks/"); ok {
-			if id, action, found := strings.Cut(taskPath, "/"); id != "" && found && action == "conversations" {
-				return true
-			}
 		}
 		return isCachedMessageRead(r)
 	}
@@ -566,134 +531,6 @@ func (h *Handler) handleConfig(w http.ResponseWriter, r *http.Request) {
 	}
 }
 
-func (h *Handler) handleTasks(w http.ResponseWriter, r *http.Request) {
-	if r.Method != http.MethodGet {
-		h.error(w, http.StatusMethodNotAllowed, "Method not allowed")
-		return
-	}
-
-	onlyMine := r.URL.Query().Get("only_mine") == "true" || r.URL.Query().Get("only_mine") == "1"
-	status := r.URL.Query().Get("status")
-
-	actorName, actorOpenID := "", ""
-	if u := userFrom(r); u != nil {
-		actor := service.ActorFromUser(u)
-		actorName, actorOpenID = h.svc.FilterName(actor), actor.OpenID
-	}
-	// data 是本地缓存，立刻返回；syncing 表示后台正在从飞书刷新开发清单。
-	tasks, syncing := h.svc.ListTasks(onlyMine, status, actorName, actorOpenID)
-	h.json(w, http.StatusOK, map[string]interface{}{
-		"code":    0,
-		"data":    tasks,
-		"total":   len(tasks),
-		"syncing": syncing,
-	})
-}
-
-// handleReorderTasks 调整开发清单同一分组内的显示顺序（全员共用一份，仅管理员可调），并回写多维表格「排序」
-func (h *Handler) handleReorderTasks(w http.ResponseWriter, r *http.Request) {
-	if r.Method != http.MethodPost {
-		h.error(w, http.StatusMethodNotAllowed, "Method not allowed")
-		return
-	}
-	if _, ok := h.requireAdmin(w, r); !ok {
-		return
-	}
-	var req struct {
-		TaskIDs []string `json:"task_ids"`
-	}
-	if err := json.NewDecoder(r.Body).Decode(&req); err != nil {
-		h.error(w, http.StatusBadRequest, "参数解析失败: "+err.Error())
-		return
-	}
-	if err := h.svc.ReorderTasks(req.TaskIDs); err != nil {
-		status := http.StatusInternalServerError
-		if errors.Is(err, service.ErrReorderStale) {
-			status = http.StatusConflict
-		}
-		h.error(w, status, err.Error())
-		return
-	}
-	h.json(w, http.StatusOK, map[string]interface{}{"code": 0, "msg": "顺序已调整"})
-}
-
-func (h *Handler) handleSyncBitable(w http.ResponseWriter, r *http.Request) {
-	if r.Method != http.MethodPost {
-		h.error(w, http.StatusMethodNotAllowed, "Method not allowed")
-		return
-	}
-
-	onlyMine := r.URL.Query().Get("only_mine") == "true"
-	forceRefresh := r.URL.Query().Get("force") != "false"
-	snap := h.cfg.Snapshot()
-	if !snap.Bitable.Enabled || (h.project != nil && (snap.Bitable.AppToken == "" || snap.Bitable.TableID == "")) {
-		msg := "多维表格同步已关闭"
-		if snap.Bitable.Enabled {
-			msg = "当前项目尚未配置开发数据源"
-		}
-		h.json(w, http.StatusOK, map[string]any{"code": 0, "msg": msg, "data": map[string]bool{"skipped": true}})
-		return
-	}
-	count, reused, err := h.svc.SyncFromBitableAfter(false, forceRefresh, syncRequestedAt(r.Context()))
-	if reused {
-		log.Printf("🔄 手动刷新多维表格：排队期间已有全量同步完成，直接返回最新结果（%d 项）", count)
-	}
-	if err != nil {
-		h.error(w, http.StatusInternalServerError, "同步多维表格失败: "+err.Error())
-		return
-	}
-
-	if onlyMine {
-		actor := service.ActorFromUser(userFrom(r))
-		count = len(h.svc.GetTasksFor(true, "", actor.Name, actor.OpenID))
-	}
-	fields := h.svc.GetBitableFields()
-
-	h.json(w, http.StatusOK, map[string]interface{}{
-		"code": 0,
-		"msg":  "多维表格开发项与动态字段同步成功",
-		"data": map[string]interface{}{
-			"synced_count": count,
-			"fields":       fields,
-		},
-	})
-}
-
-// handleListColumns 开发清单列表的显示列：登录用户可读，仅管理员可改（全员共用一份）
-func (h *Handler) handleListColumns(w http.ResponseWriter, r *http.Request) {
-	switch r.Method {
-	case http.MethodGet:
-		cols, set := h.svc.ListColumns()
-		h.json(w, http.StatusOK, map[string]interface{}{
-			"code": 0,
-			"data": map[string]interface{}{"columns": cols, "configured": set, "editable": h.svc.ListColumnsEditable()},
-		})
-	case http.MethodPut:
-		if _, ok := h.requireAdmin(w, r); !ok {
-			return
-		}
-		var req struct {
-			Columns  []string `json:"columns"`
-			Editable []string `json:"editable"`
-		}
-		if err := json.NewDecoder(r.Body).Decode(&req); err != nil {
-			h.error(w, http.StatusBadRequest, "参数解析失败: "+err.Error())
-			return
-		}
-		cols, editable, err := h.svc.SaveListColumnsConfig(req.Columns, req.Editable)
-		if err != nil {
-			h.error(w, http.StatusInternalServerError, "保存失败: "+err.Error())
-			return
-		}
-		h.json(w, http.StatusOK, map[string]interface{}{
-			"code": 0, "msg": "列配置已保存",
-			"data": map[string]interface{}{"columns": cols, "configured": true, "editable": editable},
-		})
-	default:
-		h.error(w, http.StatusMethodNotAllowed, "Method not allowed")
-	}
-}
-
 func (h *Handler) handleBitableFields(w http.ResponseWriter, r *http.Request) {
 	if r.Method != http.MethodGet {
 		h.error(w, http.StatusMethodNotAllowed, "Method not allowed")
@@ -706,181 +543,11 @@ func (h *Handler) handleBitableFields(w http.ResponseWriter, r *http.Request) {
 	})
 }
 
-func (h *Handler) handleTaskByID(w http.ResponseWriter, r *http.Request) {
-	path := strings.TrimSuffix(strings.TrimPrefix(r.URL.Path, "/api/tasks/"), "/")
-	parts := strings.Split(path, "/")
-	taskID := parts[0]
-
-	if taskID == "" {
-		h.error(w, http.StatusBadRequest, "缺少任务 ID")
-		return
-	}
-	if len(parts) > 2 {
-		h.error(w, http.StatusNotFound, "接口不存在")
-		return
-	}
-
-	// 路由: /api/tasks/{id}
-	if len(parts) == 1 {
-		if r.Method != http.MethodGet {
-			h.error(w, http.StatusMethodNotAllowed, "Method not allowed")
-			return
-		}
-		task := h.svc.GetTaskByID(taskID)
-		if task == nil {
-			h.error(w, http.StatusNotFound, "任务未找到")
-			return
-		}
-		h.json(w, http.StatusOK, map[string]interface{}{
-			"code": 0,
-			"data": task,
-		})
-		return
-	}
-
-	switch parts[1] {
-	case "status":
-		// 路由: /api/tasks/{id}/status
-		h.handleTaskStatus(w, r, taskID)
-	case "cell":
-		// 路由: /api/tasks/{id}/cell  PUT {field, value}：修改列表里的可编辑单元格（后台回写多维表格）
-		h.handleTaskCell(w, r, taskID)
-	case "cell-retry":
-		// 路由: /api/tasks/{id}/cell-retry  POST {field?}：重试回写失败的单元格
-		h.handleTaskCellRetry(w, r, taskID)
-	case "conversations":
-		// 路由: /api/tasks/{id}/conversations
-		h.handleTaskConversations(w, r, taskID)
-	default:
-		h.error(w, http.StatusNotFound, "接口不存在")
-	}
-}
-
 // updateTaskStatusReq 状态更新请求：status_option（多维表格「开发状态」真实选项）优先，兼容旧的内部枚举 status
 type updateTaskStatusReq struct {
 	Status        model.TaskStatus `json:"status"`
 	StatusOption  string           `json:"status_option"`
 	SyncToBitable bool             `json:"sync_to_bitable"`
-}
-
-func (h *Handler) handleTaskStatus(w http.ResponseWriter, r *http.Request, taskID string) {
-	if r.Method != http.MethodPut && r.Method != http.MethodPost {
-		h.error(w, http.StatusMethodNotAllowed, "Method not allowed")
-		return
-	}
-	var req updateTaskStatusReq
-	if err := json.NewDecoder(r.Body).Decode(&req); err != nil {
-		h.error(w, http.StatusBadRequest, "参数解析失败: "+err.Error())
-		return
-	}
-	option := strings.TrimSpace(req.StatusOption)
-	if option == "" && !validTaskStatuses[req.Status] {
-		h.error(w, http.StatusBadRequest, "无效的任务状态: "+string(req.Status))
-		return
-	}
-	if h.svc.GetTaskByID(taskID) == nil {
-		h.error(w, http.StatusNotFound, "任务未找到")
-		return
-	}
-
-	if option != "" {
-		h.updateTaskStatusOption(w, taskID, option)
-		return
-	}
-
-	updated, err := h.svc.UpdateTaskStatus(taskID, req.Status, req.SyncToBitable)
-	if err != nil {
-		if errors.Is(err, service.ErrWritebackFailed) {
-			// 旧接口语义：本地已更新成功，仅回写多维表格失败：返回成功并附带警告
-			h.json(w, http.StatusOK, map[string]interface{}{
-				"code":    0,
-				"msg":     "状态已在本地更新，但回写多维表格失败",
-				"warning": truncateRunes(err.Error(), maxErrorMsgRune),
-				"data":    updated,
-			})
-			return
-		}
-		h.serviceError(w, http.StatusInternalServerError, "更新任务状态失败: ", err)
-		return
-	}
-	h.json(w, http.StatusOK, map[string]interface{}{
-		"code": 0,
-		"msg":  "状态更新成功",
-		"data": updated,
-	})
-}
-
-// updateTaskStatusOption 按多维表格真实选项更新状态：先回写多维表格，成功后才更新本地；
-// 回写失败（ErrWritebackFailed）时本地未修改，按失败返回 502。
-func (h *Handler) updateTaskStatusOption(w http.ResponseWriter, taskID, option string) {
-	updated, err := h.svc.UpdateTaskStatusOption(taskID, option)
-	if err != nil {
-		if errors.Is(err, feishu.ErrInvalidSelectOption) {
-			h.error(w, http.StatusBadRequest, err.Error())
-			return
-		}
-		if isUserAuthError(err) {
-			h.json(w, http.StatusUnauthorized, authErrorBody(err))
-			return
-		}
-		if errors.Is(err, service.ErrWritebackFailed) {
-			h.error(w, http.StatusBadGateway, "回写多维表格失败，本地状态未修改: "+err.Error())
-			return
-		}
-		h.error(w, http.StatusInternalServerError, "更新任务状态失败: "+err.Error())
-		return
-	}
-	msg := "状态已更新并回写多维表格"
-	if h.svc.IsOffline() {
-		msg = "状态已更新（离线模拟，未回写飞书）"
-	}
-	h.json(w, http.StatusOK, map[string]interface{}{"code": 0, "msg": msg, "data": updated})
-}
-
-// handleStatusOptions 返回多维表格「开发状态」列的真实选项与列名
-func (h *Handler) handleStatusOptions(w http.ResponseWriter, r *http.Request) {
-	if r.Method != http.MethodGet {
-		h.error(w, http.StatusMethodNotAllowed, "Method not allowed")
-		return
-	}
-	names, ids, field := h.svc.StatusOptions()
-	h.json(w, http.StatusOK, map[string]any{
-		"code": 0, "data": map[string]any{"options": names, "option_ids": ids, "field": field},
-	})
-}
-
-func (h *Handler) handleTaskConversations(w http.ResponseWriter, r *http.Request, taskID string) {
-	switch r.Method {
-	case http.MethodGet:
-		convs := h.svc.GetTaskConversations(taskID)
-		h.json(w, http.StatusOK, map[string]interface{}{
-			"code": 0,
-			"data": convs,
-		})
-	case http.MethodPost:
-		var req struct {
-			Title            string   `json:"title"`
-			Prompt           string   `json:"prompt"`
-			AttachDevProfile bool     `json:"attach_dev_profile"`
-			RepoIDs          []string `json:"repo_ids"`
-		}
-		if err := json.NewDecoder(r.Body).Decode(&req); err != nil {
-			h.error(w, http.StatusBadRequest, "参数解析失败: "+err.Error())
-			return
-		}
-		conv, err := h.svc.CreateConversation(service.ActorFromUser(userFrom(r)), taskID, req.Title, req.Prompt, req.AttachDevProfile, req.RepoIDs...)
-		if err != nil {
-			h.serviceError(w, http.StatusInternalServerError, "创建关联会话失败: ", err)
-			return
-		}
-		h.json(w, http.StatusOK, map[string]interface{}{
-			"code": 0,
-			"msg":  "新会话已成功建立并关联至开发任务",
-			"data": conv,
-		})
-	default:
-		h.error(w, http.StatusMethodNotAllowed, "Method not allowed")
-	}
 }
 
 func (h *Handler) handleDispatchTask(w http.ResponseWriter, r *http.Request) {
@@ -898,9 +565,10 @@ func (h *Handler) handleDispatchTask(w http.ResponseWriter, r *http.Request) {
 	// 控制会话主题在 20 个字以内（允许不关联开发项，类似呆呆鸟发起自由问答）
 	runes := []rune(strings.TrimSpace(req.ConversationTitle))
 	if len(runes) == 0 {
-		noItems := len(req.TaskIDs) == 0 && len(req.SourceItems) == 0 && strings.TrimSpace(req.SourceRecordID) == ""
+		noItems := len(req.TaskIDs) == 0 && len(req.SourceItems) == 0 && strings.TrimSpace(req.SourceRecordID) == "" &&
+			model.DevRecordID(req.TaskID) == ""
 		switch {
-		case (strings.TrimSpace(req.TaskID) == "" || req.TaskID == "general") && noItems:
+		case noItems:
 			req.ConversationTitle = "通用协同会话"
 		case !noItems:
 			// 多条目：由服务按条目生成默认标题
@@ -944,8 +612,12 @@ func (h *Handler) handleConversationsList(w http.ResponseWriter, r *http.Request
 		return
 	}
 
-	if taskID != "" {
-		convs := h.svc.GetTaskConversations(taskID)
+	listID, recordID := strings.TrimSpace(r.URL.Query().Get("list_id")), strings.TrimSpace(r.URL.Query().Get("record_id"))
+	if listID == "" && taskID != "" { // 旧参数：开发项 ID
+		listID, recordID = model.DevListID, model.DevRecordID(taskID)
+	}
+	if listID != "" && recordID != "" {
+		convs := h.svc.GetSourceConversations(listID, recordID)
 		h.json(w, http.StatusOK, map[string]interface{}{
 			"code": 0,
 			"data": h.visibleConversations(r, convs),
@@ -1077,8 +749,8 @@ func (h *Handler) handleConversations(w http.ResponseWriter, r *http.Request) {
 	})
 }
 
-// handleConversationBinding 设置话题绑定的开发项（多对多）。body 为 {"task_ids":[...]}，空数组表示清空全部绑定；
-// 兼容旧的 {"task_id":"..."}（空字符串、general、none 表示去掉绑定）。两者都给时以 task_ids 为准。
+// handleConversationBinding 设置话题关联的清单条目（多对多）。body 为 {"source_items":[{list_id,record_id}]}，空数组表示清空；
+// 兼容旧的 {"task_ids":[...]} / {"task_id":"..."}（开发项 ID 转成开发清单条目）。
 // 与发消息相同：已登录的 admin / member 都可写，不额外要求管理员。
 func (h *Handler) handleConversationBinding(w http.ResponseWriter, r *http.Request, convID string) {
 	if r.Method != http.MethodPost && r.Method != http.MethodPut {
@@ -1086,38 +758,52 @@ func (h *Handler) handleConversationBinding(w http.ResponseWriter, r *http.Reque
 		return
 	}
 	var req struct {
-		TaskID  *string   `json:"task_id"`
-		TaskIDs *[]string `json:"task_ids"`
+		SourceItems *[]model.SourceItem `json:"source_items"`
+		TaskID      *string             `json:"task_id"`
+		TaskIDs     *[]string           `json:"task_ids"`
 	}
 	if err := json.NewDecoder(r.Body).Decode(&req); err != nil {
 		h.error(w, http.StatusBadRequest, "参数解析失败: "+err.Error())
 		return
 	}
-	var ids []string
+	var items []model.SourceItem
+	legacy := func(ids []string) {
+		for _, id := range ids {
+			if rid := model.DevRecordID(id); rid != "" {
+				items = append(items, model.SourceItem{ListID: model.DevListID, RecordID: rid})
+			}
+		}
+	}
 	switch {
+	case req.SourceItems != nil:
+		items = *req.SourceItems
 	case req.TaskIDs != nil:
-		ids = *req.TaskIDs
+		legacy(*req.TaskIDs)
 	case req.TaskID != nil:
-		ids = []string{*req.TaskID}
+		legacy([]string{*req.TaskID})
 	default:
-		h.error(w, http.StatusBadRequest, "请提供 task_ids（空数组表示清空绑定）")
+		h.error(w, http.StatusBadRequest, "请提供 source_items（空数组表示清空关联）")
 		return
 	}
-	conv, err := h.svc.BindConversationTasks(convID, ids)
+	conv, err := h.svc.BindConversationItems(convID, items)
 	if err != nil {
 		switch {
 		case errors.Is(err, storage.ErrConversationNotFound):
 			h.error(w, http.StatusNotFound, "会话不存在")
-		case errors.Is(err, service.ErrTaskNotFound):
-			h.error(w, http.StatusBadRequest, "开发项不存在")
+		case errors.Is(err, service.ErrCrossListItems), errors.Is(err, service.ErrListNotFound):
+			h.error(w, http.StatusBadRequest, err.Error())
 		default:
-			h.serviceError(w, http.StatusInternalServerError, "更新话题绑定失败: ", err)
+			h.serviceError(w, http.StatusInternalServerError, "更新话题关联失败: ", err)
 		}
 		return
 	}
-	msg := "已清空话题绑定"
-	if conv != nil && len(conv.TaskCodes) > 0 {
-		msg = "已绑定到开发项 " + strings.Join(conv.TaskCodes, "、")
+	msg := "已清空话题关联"
+	if conv != nil && len(conv.SourceItems) > 0 {
+		titles := make([]string, 0, len(conv.SourceItems))
+		for _, it := range conv.SourceItems {
+			titles = append(titles, it.Title)
+		}
+		msg = "已关联 " + strings.Join(titles, "、")
 	}
 	h.json(w, http.StatusOK, map[string]interface{}{
 		"code": 0,
@@ -1444,74 +1130,6 @@ func (h *Handler) devDocInfo(r *http.Request) map[string]interface{} {
 		}
 	}
 	return info
-}
-
-// cellErrStatus 单元格编辑错误对应的 HTTP 状态
-func cellErrStatus(err error) int {
-	switch {
-	case errors.Is(err, service.ErrCellForbidden):
-		return http.StatusForbidden
-	case errors.Is(err, service.ErrCellNotEditable):
-		return http.StatusBadRequest
-	}
-	return http.StatusBadRequest
-}
-
-func (h *Handler) handleTaskCell(w http.ResponseWriter, r *http.Request, taskID string) {
-	if r.Method != http.MethodPut {
-		h.error(w, http.StatusMethodNotAllowed, "Method not allowed")
-		return
-	}
-	u := userFrom(r)
-	if u == nil {
-		h.error(w, http.StatusUnauthorized, "请先登录")
-		return
-	}
-	var req struct {
-		Field string `json:"field"`
-		Value string `json:"value"`
-	}
-	if err := json.NewDecoder(r.Body).Decode(&req); err != nil {
-		h.error(w, http.StatusBadRequest, "参数解析失败: "+err.Error())
-		return
-	}
-	updated, err := h.svc.EditTaskCell(service.ActorFromUser(u), h.canManageProject(u), taskID, req.Field, req.Value)
-	if err != nil {
-		h.error(w, cellErrStatus(err), err.Error())
-		return
-	}
-	h.json(w, http.StatusOK, map[string]interface{}{"code": 0, "msg": "已修改，正在同步到多维表格", "data": updated})
-}
-
-func (h *Handler) handleTaskCellRetry(w http.ResponseWriter, r *http.Request, taskID string) {
-	if r.Method != http.MethodPost {
-		h.error(w, http.StatusMethodNotAllowed, "Method not allowed")
-		return
-	}
-	u := userFrom(r)
-	if u == nil {
-		h.error(w, http.StatusUnauthorized, "请先登录")
-		return
-	}
-	var req struct {
-		Field string `json:"field"`
-	}
-	_ = json.NewDecoder(r.Body).Decode(&req)
-	n, err := h.svc.RetryTaskCells(service.ActorFromUser(u), u.Role == model.RoleAdmin, taskID, req.Field)
-	if err != nil {
-		h.error(w, cellErrStatus(err), err.Error())
-		return
-	}
-	h.json(w, http.StatusOK, map[string]interface{}{"code": 0, "msg": "已重新排队同步", "data": map[string]interface{}{"retried": n}})
-}
-
-// handleCellSync 各开发项里单元格的回写状态（页面画行尾同步图标用）
-func (h *Handler) handleCellSync(w http.ResponseWriter, r *http.Request) {
-	if r.Method != http.MethodGet {
-		h.error(w, http.StatusMethodNotAllowed, "Method not allowed")
-		return
-	}
-	h.json(w, http.StatusOK, map[string]interface{}{"code": 0, "data": h.svc.CellSyncStates()})
 }
 
 // handleConversationSend 文字 + 附件合并发送（multipart：content 文本字段、file 可多个）。

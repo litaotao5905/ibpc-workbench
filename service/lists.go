@@ -57,20 +57,22 @@ func (s *WorkbenchService) GetListDef(id string) *model.ListDef { return s.store
 
 func (s *WorkbenchService) ensureDevelopmentList() error {
 	snap := s.cfg.Snapshot()
-	def := model.ListDef{Kind: model.ListKindDevelopment, Name: "开发清单", AppToken: snap.Bitable.AppToken,
-		TableID: snap.Bitable.TableID, ViewID: snap.Bitable.ViewID, TitleField: snap.Bitable.FieldMapping.Title,
-		AssigneeField: snap.Bitable.FieldMapping.Assignee, Order: 1, Editable: true, AllowDispatch: true}
 	if prior := s.store.GetListDef(model.DevListID); prior != nil {
-		if prior.AppToken == def.AppToken && prior.TableID == def.TableID && prior.ViewID == def.ViewID &&
-			prior.TitleField == def.TitleField && prior.AssigneeField == def.AssigneeField {
+		// 数据表以项目配置为准（菜单管理里改开发清单数据表时会同步写回项目配置）
+		if prior.AppToken == snap.Bitable.AppToken && prior.TableID == snap.Bitable.TableID && prior.ViewID == snap.Bitable.ViewID {
 			return nil
 		}
 		_, err := s.store.UpdateListDef(prior.ID, func(item *model.ListDef) {
-			item.AppToken, item.TableID, item.ViewID, item.TitleField = def.AppToken, def.TableID, def.ViewID, def.TitleField
-			item.AssigneeField = def.AssigneeField
+			item.AppToken, item.TableID, item.ViewID = snap.Bitable.AppToken, snap.Bitable.TableID, snap.Bitable.ViewID
 		})
 		return err
 	}
+	// 首次创建：标题、负责人、父子关联字段从旧的字段映射带入一次，之后只在菜单管理里维护
+	fm := snap.Bitable.FieldMapping
+	def := model.ListDef{Kind: model.ListKindDevelopment, Name: "开发清单", AppToken: snap.Bitable.AppToken,
+		TableID: snap.Bitable.TableID, ViewID: snap.Bitable.ViewID, TitleField: strings.TrimSpace(fm.Title),
+		AssigneeField: strings.TrimSpace(fm.Assignee), ParentField: strings.TrimSpace(fm.Parent),
+		Order: 1, Editable: true, AllowDispatch: true}
 	_, err := s.store.CreateListDef(def)
 	return err
 }
@@ -80,37 +82,6 @@ func (s *WorkbenchService) ListData(id string) (*model.ListCache, bool, error) {
 	def := s.store.GetListDef(id)
 	if def == nil {
 		return nil, false, ErrListNotFound
-	}
-	if def.Kind == model.ListKindDevelopment {
-		// 开发清单与其他清单一样走通用清单同步；通用缓存尚无数据（如 mock 模式、首次同步前）时，
-		// 过渡期用任务链路的本地数据兜底。
-		if cache := s.store.GetListCache(id); cache != nil && len(cache.Records) > 0 {
-			st := s.listState()
-			st.mu.Lock()
-			running := st.running[id]
-			st.mu.Unlock()
-			return cache, running, nil
-		}
-		fields := make([]model.ListField, 0)
-		types := make(map[string]int)
-		for _, field := range s.GetBitableFields() {
-			types[field.FieldName] = field.Type
-			fields = append(fields, model.ListField{Name: field.FieldName, Type: field.Type, UIType: field.UIType, Primary: field.IsPrimary,
-				Options: field.Options, ReadOnly: !ListFieldEditable(model.ListField{Type: field.Type, UIType: field.UIType})})
-		}
-		tasks := s.store.GetAllTasks()
-		records := make([]model.ListRecord, 0, len(tasks))
-		for _, task := range tasks {
-			if task.BitableRecordID == "" {
-				continue
-			}
-			rec := model.ListRecord{RecordID: task.BitableRecordID, Fields: make(map[string]string)}
-			for name, value := range task.Fields {
-				rec.Fields[name] = feishu.FormatCellValue(value, types[name])
-			}
-			records = append(records, rec)
-		}
-		return &model.ListCache{Fields: fields, Records: records}, s.bitableSyncInFlight(), nil
 	}
 	st := s.listState()
 	st.mu.Lock()
@@ -233,12 +204,14 @@ func (s *WorkbenchService) UpdateList(actor Actor, id string, in ListDefInput) (
 	if current == nil {
 		return nil, ErrListNotFound
 	}
-	if current.Kind == model.ListKindDevelopment {
-		return s.updateDevelopmentList(actor, current, in)
-	}
-	name, err := normListName(in.Name)
-	if err != nil {
-		return nil, err
+	dev := current.Kind == model.ListKindDevelopment
+	name := current.Name
+	if !dev { // 开发清单名称固定
+		n, err := normListName(in.Name)
+		if err != nil {
+			return nil, err
+		}
+		name = n
 	}
 	var link *feishu.BitableLink
 	if strings.TrimSpace(in.URL) != "" {
@@ -292,46 +265,15 @@ func (s *WorkbenchService) UpdateList(actor Actor, id string, in ListDefInput) (
 	if err != nil {
 		return nil, err
 	}
-	s.TriggerListSync(id, actor.OpenID)
-	return out, nil
-}
-
-// updateDevelopmentList 在「菜单管理」里维护开发清单：数据表、标题字段、负责人字段写回项目的多维表格配置
-// （开发清单仍由任务同步链路驱动），首次发起会话模板等清单属性写在清单定义上。名称固定为「开发清单」。
-// 调用方须持有 actorMu（同 UpdateList）。
-func (s *WorkbenchService) updateDevelopmentList(_ Actor, current *model.ListDef, in ListDefInput) (*model.ListDef, error) {
-	req := s.cfg.ToSafeWeb()
-	url := strings.TrimSpace(in.URL)
-	if url != "" {
-		link, err := s.resolveListLinkLocked(url)
-		if err != nil {
+	if dev && link != nil {
+		// 开发清单的数据表同时是项目的多维表格数据源（「开发任务」表、通讯录等同一 base），写回项目配置
+		req := s.cfg.ToSafeWeb()
+		req.Bitable.AppToken, req.Bitable.TableID, req.Bitable.ViewID = link.AppToken, link.TableID, link.ViewID
+		if err := s.SaveProjectSettings(req); err != nil {
 			return nil, err
 		}
-		req.Bitable.AppToken, req.Bitable.TableID, req.Bitable.ViewID = link.AppToken, link.TableID, link.ViewID
 	}
-	if title := strings.TrimSpace(in.TitleField); title != "" {
-		req.Bitable.FieldMapping.Title = title
-	}
-	if in.AssigneeField != nil {
-		if v := strings.TrimSpace(*in.AssigneeField); v != "" {
-			req.Bitable.FieldMapping.Assignee = v
-		}
-	}
-	if err := s.SaveProjectSettings(req); err != nil {
-		return nil, err
-	}
-	out, err := s.store.UpdateListDef(current.ID, func(d *model.ListDef) {
-		d.PromptTemplate = strings.TrimSpace(in.PromptTemplate)
-		if in.ParentField != nil {
-			d.ParentField = strings.TrimSpace(*in.ParentField)
-		}
-		if url != "" {
-			d.SourceURL = url
-		}
-	})
-	if err != nil {
-		return nil, err
-	}
+	s.TriggerListSync(id, actor.OpenID)
 	return out, nil
 }
 
@@ -507,7 +449,7 @@ func (s *WorkbenchService) resolveSourceItems(in []model.SourceItem) ([]model.So
 	for i := range items {
 		def := s.store.GetListDef(items[i].ListID)
 		if def == nil {
-			return nil, fmt.Errorf("清单不存在: %s", items[i].ListID)
+			return nil, fmt.Errorf("%w: %s", ErrListNotFound, items[i].ListID)
 		}
 		if items[i].Title == "" {
 			cache, _, _ := s.ListData(def.ID)

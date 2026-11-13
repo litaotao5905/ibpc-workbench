@@ -5,10 +5,8 @@ import (
 	"fmt"
 	"net/http"
 	"net/http/httptest"
-	"strings"
 	"sync/atomic"
 	"testing"
-	"time"
 
 	"ibpc-workbench/config"
 	"ibpc-workbench/feishu"
@@ -61,7 +59,7 @@ func TestDispatchTask_RespectsAttachDevProfile(t *testing.T) {
 	}
 	// 自定义标题不含编号，仍应归属开发项
 	found := false
-	for _, c := range svc.GetTaskConversations("task_001") {
+	for _, c := range svc.GetSourceConversations(model.DevListID, "task_001") {
 		if c.ID == conv.ID {
 			found = true
 		}
@@ -69,7 +67,7 @@ func TestDispatchTask_RespectsAttachDevProfile(t *testing.T) {
 	if !found {
 		t.Errorf("自定义标题的会话未归属到开发项")
 	}
-	if got := svc.GetConversation(conv.ID); got == nil || got.TaskID != "task_001" {
+	if got := svc.GetConversation(conv.ID); got == nil || !got.HasSource(model.DevListID, "task_001") {
 		t.Errorf("GetConversation 返回异常: %+v", got)
 	}
 	if svc.GetConversation("conv_not_exist") != nil {
@@ -115,77 +113,6 @@ func TestMock_EveryUserMessageGetsReply(t *testing.T) {
 		}
 		if botMsg == nil {
 			t.Errorf("mock 模式下第 %d 条消息应有模拟回复", i+1)
-		}
-	}
-}
-
-func TestGetStatusOptions_Mock(t *testing.T) {
-	svc, _ := newMockService(t)
-	opts, err := svc.GetStatusOptions()
-	if err != nil {
-		t.Fatalf("获取状态选项失败: %v", err)
-	}
-	if len(opts) != 15 || opts[0] != "未开始" || opts[len(opts)-1] != "暂缓" {
-		t.Errorf("mock 状态选项异常: %v", opts)
-	}
-	// 返回副本，修改不影响下次结果
-	opts[0] = "被修改"
-	again, _ := svc.GetStatusOptions()
-	if again[0] != "未开始" {
-		t.Errorf("GetStatusOptions 应返回副本")
-	}
-}
-
-func TestUpdateTaskStatusOption_Mock(t *testing.T) {
-	svc, store := newMockService(t)
-	conv, _, err := svc.DispatchTask(testAdmin, model.DispatchTaskReq{TaskID: "task_001", ConversationTitle: "状态测试"})
-	if err != nil {
-		t.Fatalf("发起会话失败: %v", err)
-	}
-
-	task, err := svc.UpdateTaskStatusOption("task_001", "进行中 30%")
-	if err != nil {
-		t.Fatalf("合法选项更新失败: %v", err)
-	}
-	if task.Fields["开发状态"] != "进行中 30%" {
-		t.Errorf("本地状态列应为选项原文，实际 %v", task.Fields["开发状态"])
-	}
-	if task.Status != feishu.ParseStatusText("进行中 30%") {
-		t.Errorf("Status 应由 ParseStatusText 推导，实际 %s", task.Status)
-	}
-	if task.Progress != 30 {
-		t.Errorf("进度应为 30，实际 %d", task.Progress)
-	}
-	if got := store.GetTaskByID("task_001"); got == nil || got.Fields["开发状态"] != "进行中 30%" {
-		t.Errorf("本地存储未更新")
-	}
-	msgs := store.GetMessagesByConversationID(conv.ID)
-	if len(msgs) == 0 || msgs[len(msgs)-1].SenderType != "system" || !strings.Contains(msgs[len(msgs)-1].Content, "进行中 30%") {
-		t.Errorf("应向会话追加状态变更系统消息")
-	}
-
-	// 非法选项：报错且不改本地
-	_, err = svc.UpdateTaskStatusOption("task_001", "进行中 35%")
-	if err == nil || !strings.Contains(err.Error(), "无此状态选项：进行中 35%") {
-		t.Fatalf("非法选项应报错「无此状态选项」，实际 %v", err)
-	}
-	if errors.Is(err, ErrWritebackFailed) {
-		t.Errorf("非法选项不应归类为回写失败")
-	}
-	if got := store.GetTaskByID("task_001"); got.Fields["开发状态"] != "进行中 30%" {
-		t.Errorf("非法选项不应修改本地状态")
-	}
-
-	if _, err := svc.UpdateTaskStatusOption("task_not_exist", "未开始"); err == nil {
-		t.Errorf("不存在的任务应报错")
-	}
-}
-
-func TestProgressFromOption(t *testing.T) {
-	cases := map[string]int{"未开始": 0, "进行中 10%": 10, "进行中90%": 90, "已完成": 100, "已延迟": -1, "暂缓": -1}
-	for in, want := range cases {
-		if got := progressFromOption(in); got != want {
-			t.Errorf("progressFromOption(%q)=%d，期望 %d", in, got, want)
 		}
 	}
 }
@@ -290,132 +217,6 @@ func hasConv(convs []*model.Conversation, id string) bool {
 	return false
 }
 
-// 从带编号的开发项新建话题会默认绑定；去掉绑定后不再计入该开发项，话题仍可发消息；可再绑到同一或另一项。
-// 手动去掉后，飞书同步即使在标题里看到编号也不会绑回去。重启后绑定状态仍在。
-func TestBindConversation_DefaultUnbindRebindAndSync(t *testing.T) {
-	svc, store, cfg := newMockServiceWithCfg(t)
-
-	before := svc.GetTaskByID("task_001").ConversationCount
-	conv, _, err := svc.DispatchTask(testAdmin, model.DispatchTaskReq{
-		TaskID:            "task_001",
-		ConversationTitle: "自定义标题",
-	})
-	if err != nil {
-		t.Fatalf("发起会话失败: %v", err)
-	}
-	if conv.TaskID != "task_001" || conv.TaskCode != "iBPC-DEV-2026-001" || !conv.BindingManual {
-		t.Fatalf("带开发项新建应默认绑定: %+v", conv)
-	}
-	if svc.GetTaskByID("task_001").ConversationCount != before+1 {
-		t.Fatalf("绑定后开发项会话数应为 %d，实际 %d", before+1, svc.GetTaskByID("task_001").ConversationCount)
-	}
-
-	// 弹窗里明确不关联：标题即使含编号，同步也不要自动绑上
-	general, _, err := svc.DispatchTask(testAdmin, model.DispatchTaskReq{
-		TaskID:            "general",
-		ConversationTitle: "iBPC-DEV-2026-001",
-	})
-	if err != nil {
-		t.Fatalf("发起通用会话失败: %v", err)
-	}
-	if general.TaskID != "" || general.TaskCode != "" || !general.BindingManual {
-		t.Fatalf("不关联开发项时不应绑定: %+v", general)
-	}
-
-	unbound, err := svc.BindConversation(conv.ID, "")
-	if err != nil {
-		t.Fatalf("去掉绑定失败: %v", err)
-	}
-	if unbound.TaskID != "" || unbound.TaskCode != "" || !unbound.BindingManual {
-		t.Fatalf("去掉绑定后应清空归属: %+v", unbound)
-	}
-	if hasConv(svc.GetTaskConversations("task_001"), conv.ID) {
-		t.Fatalf("去掉绑定后仍出现在开发项下: %v", convIDs(svc.GetTaskConversations("task_001")))
-	}
-	if !hasConv(svc.GetGeneralConversations(), conv.ID) {
-		t.Fatal("去掉绑定后应归入通用会话")
-	}
-	if svc.GetTaskByID("task_001").ConversationCount != before {
-		t.Fatalf("去掉绑定后会话数应回到 %d，实际 %d", before, svc.GetTaskByID("task_001").ConversationCount)
-	}
-	if _, _, err := svc.SendMessage(testAdmin, conv.ID, model.SendMessageReq{Content: "去掉绑定后继续讨论"}); err != nil {
-		t.Fatalf("去掉绑定后发送消息失败: %v", err)
-	}
-
-	svc.fetchGroupTopics = func(chatID string) ([]*feishu.FeishuTopic, error) {
-		return []*feishu.FeishuTopic{
-			{
-				MessageID:  conv.RootMessageID,
-				ThreadID:   conv.ThreadID,
-				Title:      "iBPC-DEV-2026-001 方案",
-				Content:    "开发编号 iBPC-DEV-2026-001",
-				CreateTime: time.Now(),
-			},
-			{
-				MessageID:  general.RootMessageID,
-				ThreadID:   general.ThreadID,
-				Title:      "iBPC-DEV-2026-001",
-				Content:    "开发编号 iBPC-DEV-2026-001",
-				CreateTime: time.Now(),
-			},
-			{
-				MessageID:  "om_new_topic_code",
-				ThreadID:   "omt_new_topic_code",
-				Title:      "iBPC-DEV-2026-002 联调",
-				Content:    "请看 iBPC-DEV-2026-002",
-				CreateTime: time.Now(),
-			},
-		}, nil
-	}
-	if err := svc.syncGroupTopicsOnce(); err != nil {
-		t.Fatalf("同步话题失败: %v", err)
-	}
-	if got := store.GetConversationByID(conv.ID); got.TaskID != "" || got.TaskCode != "" {
-		t.Fatalf("手动去掉绑定后同步不应绑回: %+v", got)
-	}
-	if got := store.GetConversationByID(general.ID); got.TaskID != "" || got.TaskCode != "" {
-		t.Fatalf("明确不关联的话题不应被同步绑上: %+v", got)
-	}
-	imported := store.GetConversationByRootID("om_new_topic_code")
-	if imported == nil || imported.TaskID != "task_002" || imported.TaskCode != "iBPC-DEV-2026-002" || imported.BindingManual {
-		t.Fatalf("群里新话题带编号时应自动绑定且不算手动: %+v", imported)
-	}
-
-	rebound, err := svc.BindConversation(conv.ID, "task_002")
-	if err != nil {
-		t.Fatalf("重新绑定失败: %v", err)
-	}
-	if rebound.TaskID != "task_002" || rebound.TaskCode != "iBPC-DEV-2026-002" {
-		t.Fatalf("应绑到另一开发项: %+v", rebound)
-	}
-	if hasConv(svc.GetTaskConversations("task_001"), conv.ID) || !hasConv(svc.GetTaskConversations("iBPC-DEV-2026-002"), conv.ID) {
-		t.Fatal("重新绑定后筛选结果不正确")
-	}
-	same, err := svc.BindConversation(conv.ID, "task_001")
-	if err != nil || same.TaskID != "task_001" || same.TaskCode != "iBPC-DEV-2026-001" {
-		t.Fatalf("应能绑回原开发项: %+v %v", same, err)
-	}
-
-	if _, err := svc.BindConversation(conv.ID, "task_missing"); !errors.Is(err, ErrTaskNotFound) {
-		t.Fatalf("不存在的开发项应返回 ErrTaskNotFound，实际 %v", err)
-	}
-	if _, err := svc.BindConversation("conv_missing", ""); !errors.Is(err, storage.ErrConversationNotFound) {
-		t.Fatalf("不存在的会话应返回 ErrConversationNotFound，实际 %v", err)
-	}
-
-	reloaded, err := storage.NewStore(cfg.Server.DataDir)
-	if err != nil {
-		t.Fatalf("重载存储失败: %v", err)
-	}
-	persisted := reloaded.GetConversationByID(conv.ID)
-	if persisted == nil || persisted.TaskID != "task_001" || persisted.TaskCode != "iBPC-DEV-2026-001" || !persisted.BindingManual {
-		t.Fatalf("重启后绑定丢失: %+v", persisted)
-	}
-	if !hasConv(reloaded.GetConversationsByTask("task_001", ""), conv.ID) {
-		t.Fatal("重启后按开发项筛选不到该话题")
-	}
-}
-
 func TestDisabledBitableSkipsStartupAndBackgroundRefresh(t *testing.T) {
 	var requests atomic.Int32
 	remote := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
@@ -439,10 +240,10 @@ func TestDisabledBitableSkipsStartupAndBackgroundRefresh(t *testing.T) {
 	}
 	svc := NewWorkbenchService(cfg, store)
 	svc.ForceStartupSync()
-	if tasks, syncing := svc.ListTasks(false, "", "", ""); syncing || len(tasks) == 0 {
-		t.Fatalf("disabled sync should return cached tasks: %d, syncing=%v", len(tasks), syncing)
+	if svc.triggerBitableRefresh() {
+		t.Fatal("disabled sync should not start a background refresh")
 	}
-	if count, err := svc.SyncFromBitable(false, true); err != nil || count != len(store.GetAllTasks()) {
+	if count, err := svc.SyncFromBitable(false, true); err != nil || count != len(store.GetListCache(model.DevListID).Records) || count == 0 {
 		t.Fatalf("disabled explicit sync: count=%d, err=%v", count, err)
 	}
 	svc.SyncAllLists()

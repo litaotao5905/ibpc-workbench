@@ -228,7 +228,6 @@ func (s *WorkbenchService) saveProject(p *model.Project) error {
 }
 
 func (s *WorkbenchService) invalidateProjectSync() {
-	s.store.SetStatusFieldName(s.cfg.Snapshot().Bitable.FieldMapping.Status)
 	s.bitableMu.Lock()
 	s.bitableLastFullOK, s.bitableLastRun = time.Time{}, time.Time{}
 	s.bitableGen++

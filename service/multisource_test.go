@@ -43,15 +43,15 @@ func TestDispatchTask_MultiTasksAndSourceItems(t *testing.T) {
 		t.Fatalf("候选条目不对（开发清单条目也应作为通用条目出现）: %+v dev=%d", items, devItems)
 	}
 
-	// 以通用清单方式选开发清单条目（list_id=dev）发起：并入开发项绑定
+	// 以通用清单方式选开发清单条目（list_id=dev）发起：绑定即 SourceItems
 	byItem, _, err := svc.DispatchTask(testAdmin, model.DispatchTaskReq{
-		SourceItems: []model.SourceItem{{ListID: model.DevListID, RecordID: "rec_demo_001"}},
+		SourceItems: []model.SourceItem{{ListID: model.DevListID, RecordID: "task_001"}},
 	})
 	if err != nil {
 		t.Fatal(err)
 	}
-	if !slices.Equal(byItem.TaskIDs, []string{"task_001"}) { // mock 开发项 ID 非 task_bt_ 前缀，真实数据会镜像进 SourceItems
-		t.Fatalf("按 dev 条目发起绑定不对: ids=%v items=%+v", byItem.TaskIDs, byItem.SourceItems)
+	if !slices.Equal(byItem.DevRecordIDs(), []string{"task_001"}) || byItem.SourceItems[0].Title == "" || byItem.TaskID != "" {
+		t.Fatalf("按 dev 条目发起绑定不对: %+v", byItem.SourceItems)
 	}
 
 	// 开发清单条目与可配置清单条目混选：拒绝（问题45：不能跨清单发起会话）
@@ -62,27 +62,27 @@ func TestDispatchTask_MultiTasksAndSourceItems(t *testing.T) {
 		t.Fatalf("混选开发清单与其他清单应报 ErrCrossListItems，实际: %v", err)
 	}
 
-	// 开发清单多选
+	// 旧接口 task_id/task_ids（开发项 ID）兼容：转成开发清单条目，多选
 	conv, _, err := svc.DispatchTask(testAdmin, model.DispatchTaskReq{
 		TaskID:  "task_001",
-		TaskIDs: []string{"task_001", "task_002"},
+		TaskIDs: []string{"task_001", "task_bt_task_002"},
 	})
 	if err != nil {
 		t.Fatal(err)
 	}
-	if !slices.Equal(conv.TaskIDs, []string{"task_001", "task_002"}) || conv.TaskID != "task_001" || len(conv.SourceItems) != 0 {
-		t.Fatalf("开发项多绑定不对: %+v", conv.TaskIDs)
+	if !slices.Equal(conv.DevRecordIDs(), []string{"task_001", "task_002"}) || len(conv.SourceItems) != 2 {
+		t.Fatalf("开发清单多绑定不对: %+v", conv.SourceItems)
 	}
 	if !strings.HasSuffix(conv.Title, "等2项") || len([]rune(conv.Title)) > 80 {
 		t.Fatalf("默认标题不对: %q", conv.Title)
 	}
-	for _, tid := range []string{"task_001", "task_002"} {
+	for _, rid := range []string{"task_001", "task_002"} {
 		found := false
-		for _, c := range svc.GetTaskConversations(tid) {
+		for _, c := range svc.GetSourceConversations(model.DevListID, rid) {
 			found = found || c.ID == conv.ID
 		}
 		if !found {
-			t.Fatalf("%s 应能看到该会话", tid)
+			t.Fatalf("%s 应能看到该会话", rid)
 		}
 	}
 
@@ -93,7 +93,7 @@ func TestDispatchTask_MultiTasksAndSourceItems(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if len(convS.SourceItems) != 2 || convS.SourceItems[1].Title != "需求二" || convS.HasBinding() {
+	if len(convS.SourceItems) != 2 || convS.SourceItems[1].Title != "需求二" || len(convS.DevRecordIDs()) != 0 {
 		t.Fatalf("来源条目不对: %+v", convS.SourceItems)
 	}
 	if !strings.HasSuffix(convS.Title, "等2项") {
@@ -120,14 +120,11 @@ func TestDispatchTask_MultiTasksAndSourceItems(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if conv2.HasBinding() || len(conv2.SourceItems) != 1 || conv2.SourceItems[0].Title != "需求一" || conv2.SourceListID != "" {
+	if len(conv2.DevRecordIDs()) != 0 || len(conv2.SourceItems) != 1 || conv2.SourceItems[0].Title != "需求一" || conv2.SourceListID != "" {
 		t.Fatalf("旧单来源应并入 SourceItems: %+v", conv2)
 	}
 
 	if _, _, err := svc.DispatchTask(testAdmin, model.DispatchTaskReq{SourceItems: []model.SourceItem{{ListID: "nope", RecordID: "r"}}, ConversationTitle: "x"}); err == nil {
 		t.Fatal("不存在的清单应报错")
-	}
-	if _, _, err := svc.DispatchTask(testAdmin, model.DispatchTaskReq{TaskIDs: []string{"task_404"}, ConversationTitle: "x"}); err == nil {
-		t.Fatal("不存在的开发项应报错")
 	}
 }

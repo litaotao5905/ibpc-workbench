@@ -8,9 +8,7 @@ import (
 	"log"
 	"path/filepath"
 	"reflect"
-	"slices"
 	"sort"
-	"strconv"
 	"strings"
 	"sync"
 	"time"
@@ -30,14 +28,6 @@ var ErrTaskNotFound = errors.New("开发项不存在")
 
 // authKeepInterval 个人授权后台续期检查间隔
 const authKeepInterval = 5 * time.Minute
-
-// devStatusOptions 「开发清单」开发状态列的真实选项（mock/离线时使用的静态列表）
-var devStatusOptions = []string{
-	"未开始",
-	"进行中 10%", "进行中 20%", "进行中 30%", "进行中 40%", "进行中 50%",
-	"进行中 60%", "进行中 70%", "进行中 80%", "进行中 90%",
-	"已完成", "已延迟", "已取消", "不涉及", "暂缓",
-}
 
 const (
 	// topicSyncInterval 群话题列表同步节流间隔（只拿根消息列表发现新话题，不拉话题内容）
@@ -113,17 +103,7 @@ type WorkbenchService struct {
 	// downloadResource 以本人身份下载消息图片/文件（默认 imService.DownloadMessageResource；测试可替换）
 	downloadResource func(msgID, key, typ string) ([]byte, string, error)
 
-	// 拖动排序回写队列（见 sortwriteback.go）；sortWriteFn 非空时替代真实回写（测试用）
-	sortWBInitOnce sync.Once
-	sortWB         *sortWriteback
-	sortWriteFn    func(field string, values map[string]float64) error
-
-	// 列表单元格编辑回写（见 cellsync.go）；cellWriteFn 非空时替代真实回写（测试用）
-	cellMu      sync.Mutex
-	cellWriteMu sync.Mutex
-	cells       map[string]*cellEntry
-	cellWriteFn func(recordID, field string, value interface{}) error
-	fieldsFn    func() []model.BitableField // 非空时替代 GetBitableFields（测试用）
+	fieldsFn func() []model.BitableField // 非空时替代 GetBitableFields（测试用）
 
 	// actorMu 串行化「当前飞书个人令牌」的切换。多用户各自的 user_access_token 存在 store 里，
 	// 请求与后台续期在这把锁内把 client 切到对应用户，避免并发覆盖。
@@ -176,7 +156,6 @@ func newWorkbenchService(cfg *config.AppConfig, store, accounts *storage.Store, 
 	snap := cfg.Snapshot()
 	cleanupMediaCache(snap.Server.DataDir)
 	// 本地 Fields 状态列名与多维表格配置保持一致
-	store.SetStatusFieldName(snap.Bitable.FieldMapping.Status)
 
 	// 演示种子数据只在 mock/离线模式下灌入
 	if snap.Server.Mock && projectID == "" {
@@ -327,17 +306,18 @@ func (s *WorkbenchService) ForceStartupSync() {
 	}
 }
 
-// SyncFromBitable 从飞书多维表格同步开发项与动态字段列定义
+// SyncFromBitable 开发清单所在多维表格的周期同步：通讯录成员与头像、字段定义、开发清单（走通用清单同步），
+// 全量时顺带与「开发任务」表双向同步会话绑定。调用方须持有 actorMu。返回开发清单本地条目数。
 func (s *WorkbenchService) SyncFromBitable(onlyMine bool, forceRefresh bool) (int, error) {
 	snap := s.cfg.Snapshot()
+	devCount := func() int { return len(s.store.GetListCache(model.DevListID).Records) }
 	if s.projectID != "" && !bitableConfigured(&snap) {
-		return len(s.store.GetAllTasks()), nil
+		return devCount(), nil
 	}
 	if !snap.Bitable.Enabled {
-		return len(s.store.GetAllTasks()), nil
+		return devCount(), nil
 	}
 	defer s.noteBitableSynced()
-	s.store.SetStatusFieldName(snap.Bitable.FieldMapping.Status)
 
 	// 0. 同步通讯录成员信息与真实头像
 	if members, err := s.bitableService.FetchProjectMembers(); err == nil && len(members) > 0 {
@@ -348,64 +328,33 @@ func (s *WorkbenchService) SyncFromBitable(onlyMine bool, forceRefresh bool) (in
 		}
 	}
 
-	// 1. 同步飞书多维表格字段列定义
-	fields, err := s.bitableService.FetchTableFields(forceRefresh)
-	mockKeepStored := false
-	if snap.Server.Mock { // 模拟模式的默认字段没有 FieldID：不覆盖已存的真实字段定义（演示/联调数据）
-		if stored := s.store.GetBitableFields(); len(stored) > 0 && stored[0].FieldID != "" && (len(fields) == 0 || fields[0].FieldID == "") {
-			mockKeepStored = true
-		}
-	}
-	if err == nil && len(fields) > 0 && !mockKeepStored {
-		if saveErr := s.store.SaveBitableFields(fields); saveErr != nil {
-			log.Printf("⚠️ 保存多维表格字段定义失败: %v", saveErr)
-		}
-	}
-
 	if snap.Server.Mock || !bitableConfigured(&snap) {
 		if snap.Server.Mock && s.projectID == "" {
 			if seedErr := s.store.SeedDemoDataIfEmpty(); seedErr != nil {
 				log.Printf("⚠️ 灌入演示种子数据失败: %v", seedErr)
 			}
+			if err := s.ensureDevelopmentList(); err != nil {
+				log.Printf("⚠️ 创建开发清单失败: %v", err)
+			}
 		}
-		tasks := s.store.GetTasks("", "")
-		return len(tasks), nil
+		return devCount(), nil
 	}
 
-	// 2. 同步任务数据行
+	// 1. 开发清单：与其他清单同一套拉取与落盘（远端 0 条而本地非空时不覆盖）
 	if err := s.ensureDevelopmentList(); err != nil {
 		return 0, err
 	}
 	def := s.store.GetListDef(model.DevListID)
-	remoteTasks, err := s.bitableService.FetchTasksFrom(def.AppToken, def.TableID, def.ViewID, onlyMine)
+	fields, records, err := s.bitableService.FetchGenericTable(def.AppToken, def.TableID, def.ViewID)
 	if err != nil {
+		_ = s.store.SaveListError(def.ID, err.Error(), time.Now())
 		return 0, fmt.Errorf("拉取多维表格失败: %w", err)
 	}
-
-	// 远端返回 0 条而本地非空：多半是权限或视图过滤问题，拒绝用空结果清空本地
-	if len(remoteTasks) == 0 && len(s.store.GetAllTasks()) > 0 {
+	if len(records) == 0 && devCount() > 0 {
 		return 0, errors.New("远端返回 0 条开发项，已保留本地数据（可能是权限或视图过滤导致）")
 	}
-
-	// 拖动排序还没回写到多维表格的值，以本地为准（避免同步把刚拖好的顺序拉回去）
-	s.applyPendingSortOrders(remoteTasks)
-	// 列表里改过的单元格还没回写成功（排队/回写中/失败待重试）的，以工作台为准
-	s.applyPendingCells(remoteTasks)
-
-	// 新增的行「排序」为空：插到所在功能菜单组末尾并回写多维表格（只在全量同步时做，避免按人过滤时误判分组末尾）
-	if !onlyMine && strings.TrimSpace(snap.Bitable.FieldMapping.Sort) != "" {
-		s.fillMissingSortOrders(remoteTasks, snap.Bitable.FieldMapping.Sort, snap.Bitable.FieldMapping.Module)
-	}
-
-	// 强制刷新或全量同步时，完全替换本地任务，彻底清理切换表格前遗留的历史任务
-	if forceRefresh || !onlyMine {
-		if err := s.store.ReplaceTasks(remoteTasks); err != nil {
-			return 0, fmt.Errorf("保存多维表格任务失败: %w", err)
-		}
-	} else {
-		if err := s.store.BatchUpsertTasks(remoteTasks); err != nil {
-			return 0, fmt.Errorf("保存多维表格任务失败: %w", err)
-		}
+	if err := s.store.SaveListData(def.ID, fields, records, time.Now()); err != nil {
+		return 0, fmt.Errorf("保存开发清单失败: %w", err)
 	}
 
 	if !onlyMine {
@@ -415,55 +364,7 @@ func (s *WorkbenchService) SyncFromBitable(onlyMine bool, forceRefresh bool) (in
 		s.bitableLastFullOK = time.Now()
 		s.bitableMu.Unlock()
 	}
-	return len(remoteTasks), nil
-}
-
-// SyncFromBitableAfter 手动刷新入口。requestedAt 为请求到达时间：排队等锁期间若已有全量同步成功完成
-// （例如页面打开触发的后台刷新），数据已是点击之后拉取的，直接返回本地结果，不再重复拉一遍飞书。
-func (s *WorkbenchService) SyncFromBitableAfter(onlyMine, forceRefresh bool, requestedAt time.Time) (int, bool, error) {
-	if !onlyMine && !requestedAt.IsZero() {
-		s.bitableMu.Lock()
-		fresh := s.bitableLastFullOK.After(requestedAt)
-		s.bitableMu.Unlock()
-		if fresh {
-			return len(s.store.GetTasks("", "")), true, nil
-		}
-	}
-	count, err := s.SyncFromBitable(onlyMine, forceRefresh)
-	return count, false, err
-}
-
-// ListColumns 开发清单列表显示的字段（全员共用）；第二个返回值为是否配置过
-func (s *WorkbenchService) ListColumns() ([]string, bool) { return s.store.GetListColumns() }
-
-// ListColumnsEditable 列表中可编辑（修改后回写多维表格）的字段
-func (s *WorkbenchService) ListColumnsEditable() []string { return s.store.GetListColumnsEditable() }
-
-// SaveListColumnsConfig 保存显示列与其中的可编辑列：可编辑列必须在显示列里，且字段类型只能是文本/数字/日期/单选，
-// 状态、排序、编号字段不允许（状态有专门的下拉，排序走拖动）。返回实际保存的两份列表。
-func (s *WorkbenchService) SaveListColumnsConfig(cols, editable []string) ([]string, []string, error) {
-	cols = dedupeNames(cols)
-	inCols := map[string]bool{}
-	for _, c := range cols {
-		inCols[c] = true
-	}
-	byName := map[string]model.BitableField{}
-	for _, f := range s.bitableFields() {
-		byName[f.FieldName] = f
-	}
-	snap := s.cfg.Snapshot()
-	okEdit := make([]string, 0, len(editable))
-	for _, name := range dedupeNames(editable) {
-		f, found := byName[name]
-		if !inCols[name] || !found || !editableFieldType(f, &snap) {
-			continue
-		}
-		okEdit = append(okEdit, name)
-	}
-	if err := s.store.SaveListColumnsConfig(cols, okEdit); err != nil {
-		return nil, nil, err
-	}
-	return cols, okEdit, nil
+	return len(records), nil
 }
 
 func (s *WorkbenchService) bitableFields() []model.BitableField {
@@ -471,38 +372,6 @@ func (s *WorkbenchService) bitableFields() []model.BitableField {
 		return s.fieldsFn()
 	}
 	return s.GetBitableFields()
-}
-
-func dedupeNames(in []string) []string {
-	seen := map[string]bool{}
-	out := make([]string, 0, len(in))
-	for _, c := range in {
-		c = strings.TrimSpace(c)
-		if c == "" || seen[c] {
-			continue
-		}
-		seen[c] = true
-		out = append(out, c)
-	}
-	return out
-}
-
-// SaveListColumns 保存开发清单列表显示的字段：去空白、去重，保持顺序
-func (s *WorkbenchService) SaveListColumns(cols []string) ([]string, error) {
-	seen := map[string]bool{}
-	out := make([]string, 0, len(cols))
-	for _, c := range cols {
-		c = strings.TrimSpace(c)
-		if c == "" || seen[c] {
-			continue
-		}
-		seen[c] = true
-		out = append(out, c)
-	}
-	if err := s.store.SaveListColumns(out); err != nil {
-		return nil, err
-	}
-	return out, nil
 }
 
 // GetBitableFields 获取多维表格的动态列结构元数据。
@@ -525,40 +394,6 @@ func (s *WorkbenchService) GetBitableFields() []model.BitableField {
 		return fields
 	}
 	return s.store.GetBitableFields()
-}
-
-// GetTasks 获取任务列表。「和我相关」默认用配置里的当前开发者姓名。
-func (s *WorkbenchService) GetTasks(onlyMine bool, status string) []*model.Task {
-	return s.GetTasksFor(onlyMine, status, "", "")
-}
-
-// GetTasksFor 获取任务列表。onlyMine 时优先用登录用户的姓名（其次 open_id），不再把全员过滤绑死在同一条配置上。
-func (s *WorkbenchService) GetTasksFor(onlyMine bool, status, actorName, actorOpenID string) []*model.Task {
-	var filterAssignee string
-	if onlyMine {
-		filterAssignee = strings.TrimSpace(actorName)
-		if filterAssignee == "" {
-			filterAssignee = strings.TrimSpace(actorOpenID)
-		}
-		if filterAssignee == "" {
-			snap := s.cfg.Snapshot()
-			filterAssignee = snap.Bitable.CurrentUser
-			if filterAssignee == "" {
-				filterAssignee = snap.Feishu.MyUserName
-			}
-		}
-	}
-	return s.store.GetTasks(filterAssignee, status)
-}
-
-// ListTasks 打开开发清单：立刻返回本地缓存，并在需要时于后台刷新飞书（不占住本次响应）。
-// syncing 为 true 表示后台正在拉取，调用方可以过一会儿再读一次缓存。
-func (s *WorkbenchService) ListTasks(onlyMine bool, status, actorName, actorOpenID string) ([]*model.Task, bool) {
-	tasks := s.GetTasksFor(onlyMine, status, actorName, actorOpenID)
-	if tasks == nil {
-		tasks = []*model.Task{}
-	}
-	return tasks, s.triggerBitableRefresh()
 }
 
 func (s *WorkbenchService) triggerBitableRefresh() bool {
@@ -645,158 +480,9 @@ func (s *WorkbenchService) noteBitableSynced() {
 	s.bitableMu.Unlock()
 }
 
-// GetTaskByID 获取单个任务详情
-func (s *WorkbenchService) GetTaskByID(taskID string) *model.Task {
-	return s.store.GetTaskByID(taskID)
-}
-
-// UpdateTaskStatus 更新任务状态（并可选写回多维表格）。
-// 本地更新成功但回写失败时，返回 (任务副本, 包装了 ErrWritebackFailed 的错误)。
-func (s *WorkbenchService) UpdateTaskStatus(taskID string, status model.TaskStatus, syncToBitable bool) (*model.Task, error) {
-	snap := s.cfg.Snapshot()
-	task, err := s.store.UpdateTaskStatusWithField(taskID, status, snap.Bitable.FieldMapping.Status)
-	if err != nil {
-		return nil, err
-	}
-
-	// 同步写回多维表格
-	var writebackErr error
-	if syncToBitable && !snap.Server.Mock && task.BitableRecordID != "" && bitableConfigured(&snap) {
-		if err := s.bitableService.UpdateRecordStatus(task.BitableRecordID, status); err != nil {
-			log.Printf("⚠️ 任务 %s 状态回写多维表格失败: %v", task.Code, err)
-			writebackErr = fmt.Errorf("%w: %v", ErrWritebackFailed, err)
-		}
-	}
-
-	// 向当前任务的所有活跃会话追加一条系统状态变更消息
-	convs := s.store.GetConversationsByTaskID(taskID)
-	for _, c := range convs {
-		sysMsg := &model.Message{
-			ID:             fmt.Sprintf("msg_sys_%d", time.Now().UnixNano()),
-			ConversationID: c.ID,
-			TaskCode:       task.Code,
-			SenderType:     "system",
-			SenderName:     "系统通知",
-			MsgType:        "text",
-			Content:        fmt.Sprintf("📌 任务状态已更新为：**%s**", mapStatusText(status)),
-			CreatedAt:      time.Now(),
-		}
-		if err := s.store.AddMessage(sysMsg); err != nil {
-			log.Printf("⚠️ 追加状态变更系统消息失败 (会话 %s): %v", c.ID, err)
-		}
-	}
-
-	if writebackErr != nil {
-		return task, writebackErr
-	}
-	return task, nil
-}
-
 func (s *WorkbenchService) IsOffline() bool {
 	snap := s.cfg.Snapshot()
 	return bitableOffline(&snap)
-}
-
-// GetStatusOptions 「开发状态」列的可选项。
-// 页面读取不打飞书：优先用同步时落盘/进内存的选项；还没有缓存时用内置列表，让状态下拉先能用。
-// 后台同步或手动刷新会把飞书上的真实选项写进字段缓存。
-func (s *WorkbenchService) GetStatusOptions() ([]string, error) {
-	names, _, _ := s.StatusOptions()
-	return names, nil
-}
-
-func (s *WorkbenchService) StatusOptions() (names []string, ids map[string]string, fieldName string) {
-	snap := s.cfg.Snapshot()
-	fieldName = snap.Bitable.FieldMapping.Status
-	if !bitableOffline(&snap) {
-		field := s.cachedStatusField(fieldName)
-		if len(field.Options) > 0 {
-			return slices.Clone(field.Options), field.OptionIDs, fieldName
-		}
-	}
-	return slices.Clone(devStatusOptions), nil, fieldName
-}
-
-func (s *WorkbenchService) cachedStatusField(fieldName string) model.BitableField {
-	fieldName = strings.TrimSpace(fieldName)
-	for _, f := range s.GetBitableFields() {
-		if fieldName != "" && f.FieldName == fieldName {
-			return f
-		}
-	}
-	return model.BitableField{}
-}
-
-// progressFromOption 由状态选项推断进度：「进行中 30%」→30、已完成→100、未开始→0；无法推断返回 -1（不改进度）
-func progressFromOption(option string) int {
-	o := strings.TrimSpace(option)
-	switch o {
-	case "已完成":
-		return 100
-	case "未开始":
-		return 0
-	}
-	if i := strings.IndexAny(o, "%％"); i > 0 {
-		j := i
-		for j > 0 && o[j-1] >= '0' && o[j-1] <= '9' {
-			j--
-		}
-		if n, err := strconv.Atoi(o[j:i]); err == nil && n >= 0 && n <= 100 {
-			return n
-		}
-	}
-	return -1
-}
-
-// UpdateTaskStatusOption 按多维表格「开发状态」真实选项修改任务状态。
-// 注意与旧 UpdateTaskStatus 的语义不同：非离线时先回写多维表格，回写失败直接返回（包装 ErrWritebackFailed）且不改本地，
-// 避免本地与多维表格的选项不一致；回写成功后才更新本地 Fields[状态列]/Status 并向该任务的会话追加系统消息。返回任务副本。
-func (s *WorkbenchService) UpdateTaskStatusOption(taskID, option string) (*model.Task, error) {
-	option = strings.TrimSpace(option)
-	task := s.store.GetTaskByID(taskID)
-	if task == nil {
-		return nil, fmt.Errorf("任务不存在: %s", taskID)
-	}
-
-	snap := s.cfg.Snapshot()
-	statusField := snap.Bitable.FieldMapping.Status
-	if bitableOffline(&snap) {
-		if !slices.Contains(devStatusOptions, option) {
-			return nil, fmt.Errorf("无此状态选项：%s: %w", option, feishu.ErrInvalidSelectOption)
-		}
-	} else {
-		if task.BitableRecordID == "" {
-			return nil, fmt.Errorf("%w: 任务 %s 未关联多维表格记录", ErrWritebackFailed, task.Code)
-		}
-		resolved, err := s.bitableService.UpdateRecordSelect(task.BitableRecordID, statusField, option)
-		if err != nil {
-			return nil, fmt.Errorf("%w: %w", ErrWritebackFailed, err)
-		}
-		option = resolved
-	}
-
-	updated, err := s.store.UpdateTaskStatusOption(taskID, statusField, option, feishu.ParseStatusText(option), progressFromOption(option))
-	if err != nil {
-		return nil, err
-	}
-
-	// 向当前任务的所有会话追加一条系统状态变更消息
-	for _, c := range s.store.GetConversationsByTaskID(taskID) {
-		sysMsg := &model.Message{
-			ID:             fmt.Sprintf("msg_sys_%d", time.Now().UnixNano()),
-			ConversationID: c.ID,
-			TaskCode:       updated.Code,
-			SenderType:     "system",
-			SenderName:     "系统通知",
-			MsgType:        "text",
-			Content:        fmt.Sprintf("📌 任务状态已更新为：**%s**", option),
-			CreatedAt:      time.Now(),
-		}
-		if err := s.store.AddMessage(sysMsg); err != nil {
-			log.Printf("⚠️ 追加状态变更系统消息失败 (会话 %s): %v", c.ID, err)
-		}
-	}
-	return updated, nil
 }
 
 // devDocMockMode 与 feishu.DriveSecureService 判断是否生成模拟文档的条件保持一致
@@ -927,77 +613,37 @@ func (s *WorkbenchService) DispatchTask(actor Actor, req model.DispatchTaskReq) 
 	}
 	snap := s.cfg.Snapshot()
 
-	// 通用清单方式选中的开发清单条目（list_id=dev）并入开发项绑定（过渡期绑定仍以 TaskIDs 落库，并镜像进 SourceItems）
-	var restItems []model.SourceItem
-	for _, it := range req.SourceItems {
-		if it.ListID == model.DevListID && strings.TrimSpace(it.RecordID) != "" {
-			req.TaskIDs = append(req.TaskIDs, s.devTaskIDByRecord(it.RecordID))
-			continue
-		}
-		restItems = append(restItems, it)
-	}
-	req.SourceItems = restItems
-	if req.SourceListID == model.DevListID && strings.TrimSpace(req.SourceRecordID) != "" {
-		req.TaskIDs = append(req.TaskIDs, s.devTaskIDByRecord(req.SourceRecordID))
-		req.SourceListID, req.SourceRecordID = "", ""
-	}
-
-	// 开发清单条目（多选）：TaskID 与 TaskIDs 合并去重，第一个为主开发项
-	var task *model.Task
-	var boundIDs, boundCodes []string
+	// 旧接口兼容：task_id / task_ids（开发项 ID）转成开发清单条目
+	legacy := make([]model.SourceItem, 0, len(req.TaskIDs)+1)
 	for _, id := range append([]string{req.TaskID}, req.TaskIDs...) {
-		id = strings.TrimSpace(id)
-		if id == "" || id == "general" || id == "none" || slices.Contains(boundIDs, id) {
-			continue
+		if rid := model.DevRecordID(id); rid != "" {
+			legacy = append(legacy, model.SourceItem{ListID: model.DevListID, RecordID: rid})
 		}
-		t := s.store.GetTaskByID(id)
-		if t == nil {
-			return nil, nil, fmt.Errorf("开发任务不存在: %s", id)
-		}
-		if task == nil {
-			task = t
-		}
-		boundIDs = append(boundIDs, t.ID)
-		boundCodes = append(boundCodes, t.Code)
 	}
-	// 可配置清单条目（多选，兼容旧的单来源字段）
-	srcItems, err := s.resolveSourceItems(append([]model.SourceItem{{ListID: req.SourceListID, RecordID: req.SourceRecordID}}, req.SourceItems...))
+	// 清单条目（多选，兼容旧的单来源字段）
+	srcItems, err := s.resolveSourceItems(append(append(legacy, model.SourceItem{ListID: req.SourceListID, RecordID: req.SourceRecordID}), req.SourceItems...))
 	if err != nil {
 		return nil, nil, err
 	}
-	if !sameListItems(len(boundIDs), srcItems) {
+	if !sameListItems(0, srcItems) {
 		return nil, nil, ErrCrossListItems
 	}
-	totalItems := len(boundIDs) + len(srcItems)
+	totalItems := len(srcItems)
+	// 首个条目的展示信息（话题首帖、私密文档标题、模拟回复用）；不关联条目时为 nil
+	var task *model.Task
+	if totalItems > 0 {
+		task = s.listItemBrief(srcItems[0])
+	}
 
 	title := strings.TrimSpace(req.ConversationTitle)
 	if title == "" && totalItems > 1 {
-		first := ""
-		if task != nil {
-			first = strings.TrimSpace(task.Title)
-		} else {
-			first = srcItems[0].Title
-		}
-		title = MultiItemTitle(first, totalItems)
+		title = MultiItemTitle(srcItems[0].Title, totalItems)
 	}
-	if title == "" && task == nil && len(srcItems) == 1 && srcItems[0].Title != "" {
+	if title == "" && totalItems == 1 && srcItems[0].Title != "" {
 		title = srcItems[0].Title
 	}
 	if title == "" {
-		if task != nil {
-			existingConvs := s.store.GetConversationsByTask(task.ID, task.Code)
-			baseTitle := fmt.Sprintf("%s 方案协同", task.Code)
-			if strings.TrimSpace(task.Title) != "" {
-				baseTitle = fmt.Sprintf("%s %s", task.Code, task.Title)
-			}
-			if len(existingConvs) >= 1 {
-				title = fmt.Sprintf("%s-%d", baseTitle, len(existingConvs)+1)
-			} else {
-				title = baseTitle
-			}
-		} else {
-			title = "通用协同会话"
-		}
+		title = "通用协同会话"
 	}
 	titleRunes := []rune(title)
 	if len(titleRunes) > 80 {
@@ -1034,10 +680,8 @@ func (s *WorkbenchService) DispatchTask(actor Actor, req model.DispatchTaskReq) 
 
 	now := time.Now()
 	convID := fmt.Sprintf("conv_%s", rootMsgID)
-	taskID := ""
 	taskCode := ""
 	if task != nil {
-		taskID = task.ID
 		taskCode = task.Code
 	}
 
@@ -1047,12 +691,10 @@ func (s *WorkbenchService) DispatchTask(actor Actor, req model.DispatchTaskReq) 
 	creatorAvatar := s.actorAvatar(actor)
 
 	conv := &model.Conversation{
-		ID:       convID,
-		TaskID:   taskID,
-		TaskCode: taskCode,
-		// 新建时用户已在弹窗里选定开发项或「不关联」。同步不要再按标题里的编号改写这次选择。
+		ID: convID,
+		// 新建时用户已在弹窗里选定条目或「不关联」
 		BindingManual: true,
-		TaskRowDirty:  task != nil,
+		TaskRowDirty:  hasDevItem(srcItems),
 		Title:         title,
 		SourceItems:   srcItems,
 		RootMessageID: rootMsgID,
@@ -1073,14 +715,13 @@ func (s *WorkbenchService) DispatchTask(actor Actor, req model.DispatchTaskReq) 
 		conv.DocURL = secureDoc.DocURL
 	}
 
-	conv.SetBinding(boundIDs, boundCodes)
 	conv.NormalizeSources()
 	// AddConversation 落盘失败时会自行回滚内存插入
 	if err := s.store.AddConversation(conv); err != nil {
 		return nil, nil, fmt.Errorf("保存新会话失败: %w", err)
 	}
-	if task != nil {
-		// 新会话已绑定开发项：立即在「开发任务」表建行（失败下次同步重试）
+	if conv.TaskRowDirty {
+		// 新会话关联了开发清单条目：立即在「开发任务」表建行（失败下次同步重试）
 		s.syncTaskTable(conv.ID)
 	}
 
@@ -1097,51 +738,20 @@ func (s *WorkbenchService) DispatchTask(actor Actor, req model.DispatchTaskReq) 
 			}
 			userContent = sb.String()
 		} else {
-			existingConvs := s.store.GetConversationsByTask(task.ID, task.Code)
-			priorCount := len(existingConvs) - 1
-			if priorCount < 0 {
-				priorCount = 0
-			}
-
 			var sb strings.Builder
-			if priorCount == 0 {
-				sb.WriteString("【开发任务协同】\n")
-				sb.WriteString(fmt.Sprintf("开发编号: %s\n", task.Code))
-				sb.WriteString(fmt.Sprintf("任务名称: %s\n", task.Title))
-				if task.Module != "" {
-					sb.WriteString(fmt.Sprintf("所属模块: %s\n", task.Module))
-				}
-				if task.FSDocURL != "" {
-					sb.WriteString(fmt.Sprintf("FS功能文档: %s\n", task.FSDocURL))
-				}
-				sb.WriteString(fmt.Sprintf("需求描述: %s\n\n", task.Description))
-				if secureDoc != nil {
-					sb.WriteString("请结合上述FS功能说明书与需求，查收私密开发机与Git环境文档并推进开发！")
-				} else {
-					sb.WriteString("请结合上述FS功能说明书与需求推进开发！")
-				}
+			sb.WriteString("【清单条目协同】\n")
+			sb.WriteString(fmt.Sprintf("关联条目: %s %s\n", task.Code, task.Title))
+			if totalItems > 1 {
+				sb.WriteString(fmt.Sprintf("（共关联 %d 个条目）\n", totalItems))
+			}
+			if task.Assignee != "" {
+				sb.WriteString(fmt.Sprintf("负责人: %s\n", task.Assignee))
+			}
+			sb.WriteString(fmt.Sprintf("会话主题: %s\n\n", title))
+			if secureDoc != nil {
+				sb.WriteString("请查收私密开发机与Git环境文档，并结合上述条目推进！")
 			} else {
-				sb.WriteString(fmt.Sprintf("【阶段协同与交接推进 - 第 %d 轮】\n", priorCount+1))
-				sb.WriteString(fmt.Sprintf("开发编号: %s\n", task.Code))
-				sb.WriteString(fmt.Sprintf("任务名称: %s\n", task.Title))
-				if task.Module != "" {
-					sb.WriteString(fmt.Sprintf("所属模块: %s\n", task.Module))
-				}
-				// 注意：conv.DocURL 是个人凭据私密文档（会复用同一份），不是阶段交接文档，不能当作交接文档展示
-				var prevTitle string
-				for _, c := range existingConvs {
-					if c.ID != conv.ID {
-						prevTitle = c.Title
-					}
-				}
-				if prevTitle != "" {
-					sb.WriteString(fmt.Sprintf("前期会话: %s\n", prevTitle))
-				}
-				if task.FSDocURL != "" {
-					sb.WriteString(fmt.Sprintf("FS功能文档: %s\n", task.FSDocURL))
-				}
-				sb.WriteString(fmt.Sprintf("需求描述: %s\n\n", task.Description))
-				sb.WriteString("本轮为增量阶段协同，请结合【前期交接文档】与上一轮成果继续推进！")
+				sb.WriteString("请结合上述条目推进！")
 			}
 			userContent = sb.String()
 		}
@@ -1206,12 +816,6 @@ func (s *WorkbenchService) CreateConversation(actor Actor, taskID, title, prompt
 	return conv, err
 }
 
-// BindConversation 把会话绑定到单个开发项，或在 taskID 为空 / general / none 时去掉全部绑定（兼容旧接口）。
-// 多个开发项用 BindConversationTasks。
-func (s *WorkbenchService) BindConversation(convID, taskID string) (*model.Conversation, error) {
-	return s.BindConversationTasks(convID, []string{taskID})
-}
-
 // SyncGroupTopicsFromFeishu 从飞书群拉取话题帖子并与本地会话同步。
 // 10 秒节流 + 单飞：同一时刻只跑一个，节流期内或已有同步在跑时直接返回上次结果。
 func (s *WorkbenchService) SyncGroupTopicsFromFeishu() error {
@@ -1260,40 +864,7 @@ func (s *WorkbenchService) syncGroupTopicsOnce() error {
 		return err
 	}
 
-	allTasks := s.store.GetAllTasks()
-	sort.SliceStable(allTasks, func(i, j int) bool {
-		// 长编号先匹配，避免 DEV-1 抢先命中 DEV-10 的文字
-		return len(strings.TrimSpace(allTasks[i].Code)) > len(strings.TrimSpace(allTasks[j].Code))
-	})
-	// matchTasks 标题/正文里出现的全部开发编号（按在文字中出现的先后）
-	matchTasks := func(text string) (ids, codes []string) {
-		text = strings.ToUpper(text)
-		type hit struct {
-			pos      int
-			id, code string
-		}
-		var hits []hit
-		for _, task := range allTasks {
-			cleanCode := strings.ToUpper(strings.TrimSpace(task.Code))
-			if cleanCode == "" {
-				continue
-			}
-			if pos := strings.Index(text, cleanCode); pos >= 0 {
-				hits = append(hits, hit{pos, task.ID, task.Code})
-				// 被更长编号覆盖掉的文字不再参与匹配
-				text = strings.ReplaceAll(text, cleanCode, strings.Repeat("\x00", len(cleanCode)))
-			}
-		}
-		sort.SliceStable(hits, func(i, j int) bool { return hits[i].pos < hits[j].pos })
-		for _, h := range hits {
-			ids = append(ids, h.id)
-			codes = append(codes, h.code)
-		}
-		return ids, codes
-	}
-
 	now := time.Now()
-	var autoBound []string
 	err = s.store.BatchConversations(func(b *storage.ConversationBatch) {
 		for _, topic := range topics {
 			if topic == nil || topic.MessageID == "" {
@@ -1303,17 +874,6 @@ func (s *WorkbenchService) syncGroupTopicsOnce() error {
 
 			if existing != nil {
 				before := existing.Clone()
-				// 用户没有手动改过绑定时，标题/正文里识别到的开发编号追加进绑定列表（不重复、不删除已有）。
-				// BindingManual（用户选定 / 清空过）时，同步绝不改写。
-				if !existing.BindingManual {
-					if ids, codes := matchTasks(topic.Title + " " + topic.Content); len(ids) > 0 {
-						if existing.SetBinding(append(slices.Clone(existing.TaskIDs), ids...), append(slices.Clone(existing.TaskCodes), codes...)) {
-							existing.BindingRev++
-							existing.TaskRowDirty = true
-							autoBound = append(autoBound, existing.ID)
-						}
-					}
-				}
 				if topic.Title != "" {
 					existing.Title = topic.Title
 				}
@@ -1339,12 +899,8 @@ func (s *WorkbenchService) syncGroupTopicsOnce() error {
 				continue
 			}
 
-			matchedIDs, matchedCodes := matchTasks(topic.Title + " " + topic.Content)
 			conv := &model.Conversation{
 				ID:            fmt.Sprintf("conv_%s", topic.MessageID),
-				TaskIDs:       matchedIDs,
-				TaskCodes:     matchedCodes,
-				TaskRowDirty:  len(matchedIDs) > 0,
 				Title:         topic.Title,
 				RootMessageID: topic.MessageID,
 				ThreadID:      topic.ThreadID,
@@ -1359,44 +915,9 @@ func (s *WorkbenchService) syncGroupTopicsOnce() error {
 				UpdatedAt:     now,
 			}
 			b.Add(conv)
-			if len(matchedIDs) > 0 {
-				autoBound = append(autoBound, conv.ID)
-			}
 		}
 	})
-	if err != nil {
-		return err
-	}
-	if len(autoBound) > 0 {
-		s.syncTaskTable(autoBound...)
-	}
-	return nil
-}
-
-// GetTaskConversations 获取某个开发任务关联的所有会话列表（按显式绑定过滤）
-func (s *WorkbenchService) GetTaskConversations(taskID string) []*model.Conversation {
-	if err := s.SyncGroupTopicsFromFeishu(); err != nil {
-		log.Printf("⚠️ 同步飞书群话题失败: %v", err)
-	}
-	s.TriggerNewMessageCheck()
-
-	task := s.store.GetTaskByID(taskID)
-	if task == nil {
-		task = s.store.GetTaskByCode(taskID)
-	}
-
-	taskCode := ""
-	realTaskID := taskID
-	if task != nil {
-		taskCode = task.Code
-		realTaskID = task.ID
-	}
-
-	convs := s.store.GetConversationsByTask(realTaskID, taskCode)
-	if convs == nil {
-		return []*model.Conversation{}
-	}
-	return convs
+	return err
 }
 
 // GetAllConversations 获取所有会话列表
@@ -1717,18 +1238,15 @@ func (s *WorkbenchService) SendMessage(actor Actor, convID string, req model.Sen
 	snap := s.cfg.Snapshot()
 
 	var task *model.Task
-	if conv.TaskID != "" {
-		task = s.store.GetTaskByID(conv.TaskID)
-	}
-	if task == nil && conv.TaskCode != "" {
-		task = s.store.GetTaskByCode(conv.TaskCode)
+	if len(conv.SourceItems) > 0 {
+		task = s.listItemBrief(conv.SourceItems[0])
 	}
 
 	now := time.Now()
 	userMsg := &model.Message{
 		ID:             fmt.Sprintf("msg_%d", now.UnixNano()),
 		ConversationID: conv.ID,
-		TaskCode:       conv.TaskCode,
+		TaskCode:       convItemCode(conv),
 		SenderType:     "user",
 		SenderName:     actor.displayName(),
 		SenderAvatar:   s.actorAvatar(actor),
@@ -1917,7 +1435,7 @@ func (s *WorkbenchService) SendMixed(actor Actor, convID, text string, files []U
 	userMsg := &model.Message{
 		ID:             fmt.Sprintf("msg_%d", now.UnixNano()),
 		ConversationID: conv.ID,
-		TaskCode:       conv.TaskCode,
+		TaskCode:       convItemCode(conv),
 		SenderType:     "user",
 		SenderName:     actor.displayName(),
 		SenderAvatar:   s.actorAvatar(actor),
@@ -1985,9 +1503,14 @@ func (s *WorkbenchService) validWorkspaceScope(scope string) error {
 		if s.store.GetConversationByID(strings.TrimPrefix(scope, "conv:")) != nil {
 			return nil
 		}
-	case strings.HasPrefix(scope, "task:"):
-		if s.store.GetTaskByID(strings.TrimPrefix(scope, "task:")) != nil {
-			return nil
+	case strings.HasPrefix(scope, "item:"):
+		// item:<清单ID>:<record_id>
+		if listID, rid, ok := strings.Cut(strings.TrimPrefix(scope, "item:"), ":"); ok && rid != "" && s.store.GetListDef(listID) != nil {
+			for _, r := range s.store.GetListCache(listID).Records {
+				if r.RecordID == rid {
+					return nil
+				}
+			}
 		}
 	}
 	return fmt.Errorf("关联范围无效: %s", scope)
@@ -2189,23 +1712,6 @@ func (s *WorkbenchService) GetConversationPins(actor Actor) map[string]int64 {
 	return s.store.GetConvPins(actor.OpenID)
 }
 
-func mapStatusText(status model.TaskStatus) string {
-	switch status {
-	case model.StatusPending:
-		return "待开发"
-	case model.StatusInProgress:
-		return "进行中"
-	case model.StatusReview:
-		return "联调中"
-	case model.StatusDone:
-		return "已完成"
-	case model.StatusBlocked:
-		return "已挂起"
-	default:
-		return string(status)
-	}
-}
-
 // GetUserAuth 获取当前用户的飞书个人身份授权状态
 func (s *WorkbenchService) GetUserAuth() *model.FeishuUserAuth {
 	return s.client.GetUserAuth()
@@ -2316,16 +1822,12 @@ func (s *WorkbenchService) GetProjectMembers() map[string]model.UserProfileInfo 
 	return s.store.GetProjectMembers()
 }
 
-// sameListItems 新建会话关联的条目须来自同一个清单：开发清单条目（devCount）与可配置清单条目不能混选，
-// 可配置清单条目之间也须是同一个清单
+// sameListItems 新建会话关联的条目须来自同一个清单（devCount 为旧参数，恒为 0）
 func sameListItems(devCount int, src []model.SourceItem) bool {
-	if len(src) == 0 {
-		return true
-	}
-	if devCount > 0 {
+	if devCount > 0 && len(src) > 0 {
 		return false
 	}
-	for _, it := range src[1:] {
+	for _, it := range src {
 		if it.ListID != src[0].ListID {
 			return false
 		}
@@ -2333,13 +1835,62 @@ func sameListItems(devCount int, src []model.SourceItem) bool {
 	return true
 }
 
-// devTaskIDByRecord 开发清单条目 record_id 对应的开发项 ID：本地有该行的开发项时用其 ID，否则按 task_bt_<record_id> 约定
-func (s *WorkbenchService) devTaskIDByRecord(recordID string) string {
-	recordID = strings.TrimSpace(recordID)
-	for _, t := range s.store.GetAllTasks() {
-		if t.BitableRecordID == recordID {
-			return t.ID
+// hasDevItem 是否含开发清单条目（需要同步「开发任务」表）
+func hasDevItem(items []model.SourceItem) bool {
+	for _, it := range items {
+		if it.ListID == model.DevListID {
+			return true
 		}
 	}
-	return model.DevTaskIDPrefix + recordID
+	return false
+}
+
+// listItemBrief 清单条目的展示摘要（话题首帖、私密文档、模拟回复用）：编号=「清单名 #位置」，标题=条目标题，
+// 负责人=清单负责人字段的值。条目已不在缓存里时只带快照标题。
+func (s *WorkbenchService) listItemBrief(it model.SourceItem) *model.Task {
+	def := s.store.GetListDef(it.ListID)
+	name := it.ListID
+	if def != nil {
+		name = def.Name
+	}
+	brief := &model.Task{ID: it.RecordID, Code: name, Title: it.Title, BitableRecordID: it.RecordID}
+	if def == nil {
+		return brief
+	}
+	cache := s.store.GetListCache(def.ID)
+	for i, r := range cache.Records {
+		if r.RecordID != it.RecordID {
+			continue
+		}
+		brief.Code = fmt.Sprintf("%s #%d", name, i+1)
+		if brief.Title == "" {
+			brief.Title = strings.TrimSpace(r.Fields[listTitleField(def, cache.Fields)])
+		}
+		if def.AssigneeField != "" {
+			brief.Assignee = strings.TrimSpace(r.Fields[def.AssigneeField])
+		}
+		brief.Fields = make(map[string]interface{}, len(r.Fields))
+		for k, v := range r.Fields {
+			brief.Fields[k] = v
+		}
+		break
+	}
+	return brief
+}
+
+// GetSourceConversations 关联了某个清单条目的会话
+func (s *WorkbenchService) GetSourceConversations(listID, recordID string) []*model.Conversation {
+	if err := s.SyncGroupTopicsFromFeishu(); err != nil {
+		log.Printf("⚠️ 同步飞书群话题失败: %v", err)
+	}
+	s.TriggerNewMessageCheck()
+	return s.store.GetConversationsBySource(listID, recordID)
+}
+
+// convItemCode 消息冗余的「编号」：会话首个关联条目的标题快照（无关联为空）
+func convItemCode(conv *model.Conversation) string {
+	if conv == nil || len(conv.SourceItems) == 0 {
+		return ""
+	}
+	return conv.SourceItems[0].Title
 }

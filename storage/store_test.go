@@ -24,93 +24,6 @@ func newSeededStore(t *testing.T) (*Store, string) {
 	return store, dir
 }
 
-func TestStore_TaskAndConversations(t *testing.T) {
-	store, tempDir := newSeededStore(t)
-
-	// 验证初始种子数据
-	tasks := store.GetTasks("", "")
-	if len(tasks) == 0 {
-		t.Fatalf("期望有初始种子任务，但获取为空")
-	}
-	// 结果按 ID 稳定排序，不依赖 map 遍历顺序
-	for i := 1; i < len(tasks); i++ {
-		if tasks[i-1].ID > tasks[i].ID {
-			t.Fatalf("GetTasks 结果未按 ID 排序")
-		}
-	}
-
-	// 固定使用种子任务 task_003（状态为 pending），不依赖 tasks[0]
-	targetTask := store.GetTaskByID("task_003")
-	if targetTask == nil {
-		t.Fatalf("种子任务 task_003 不存在")
-	}
-	updatedTask, err := store.UpdateTaskStatus(targetTask.ID, model.StatusDone)
-	if err != nil {
-		t.Fatalf("更新任务状态失败: %v", err)
-	}
-	if updatedTask.Status != model.StatusDone {
-		t.Errorf("期望状态为 done，实际为 %s", updatedTask.Status)
-	}
-
-	// 测试一个任务关联多个会话
-	newConv := &model.Conversation{
-		ID:            "conv_test_multi_1",
-		TaskID:        targetTask.ID,
-		TaskCode:      targetTask.Code,
-		Title:         "多会话测试分支-1",
-		RootMessageID: "om_test_root_1",
-		Status:        "active",
-		CreatedAt:     time.Now(),
-	}
-	if err := store.AddConversation(newConv); err != nil {
-		t.Fatalf("添加新会话失败: %v", err)
-	}
-
-	if !containsConv(store.GetConversationsByTaskID(targetTask.ID), newConv.ID) {
-		t.Errorf("未在任务关联会话列表中找到新建的会话")
-	}
-
-	// 消息添加
-	msg := &model.Message{
-		ID:             "msg_test_01",
-		ConversationID: newConv.ID,
-		TaskCode:       targetTask.Code,
-		SenderType:     "user",
-		SenderName:     "李涛涛",
-		Content:        "测试消息发送",
-	}
-	if err := store.AddMessage(msg); err != nil {
-		t.Fatalf("添加消息失败: %v", err)
-	}
-
-	msgs := store.GetMessagesByConversationID(newConv.ID)
-	if len(msgs) != 1 || msgs[0].Content != "测试消息发送" {
-		t.Errorf("读取会话消息异常，期望 1 条消息，实际 %d 条", len(msgs))
-	}
-
-	// 测试持久化重载
-	storeReloaded, err := NewStore(tempDir)
-	if err != nil {
-		t.Fatalf("重载 Store 失败: %v", err)
-	}
-	taskReloaded := storeReloaded.GetTaskByID(targetTask.ID)
-	if taskReloaded == nil || taskReloaded.Status != model.StatusDone {
-		t.Errorf("持久化重载后任务状态不符合预期")
-	}
-	msgsReloaded := storeReloaded.GetMessagesByConversationID(newConv.ID)
-	if len(msgsReloaded) != 1 {
-		t.Errorf("持久化重载后消息数量不符合预期")
-	}
-
-	info, err := os.Stat(filepath.Join(tempDir, "workbench_store.json"))
-	if err != nil {
-		t.Fatalf("数据文件不存在: %v", err)
-	}
-	if info.Mode().Perm() != 0o600 {
-		t.Errorf("数据文件权限应为 0600，实际 %v", info.Mode().Perm())
-	}
-}
-
 func containsConv(convs []*model.Conversation, id string) bool {
 	for _, c := range convs {
 		if c.ID == id {
@@ -120,82 +33,17 @@ func containsConv(convs []*model.Conversation, id string) bool {
 	return false
 }
 
-// 会话有消息且标题/消息都不含开发编号时，仍按显式绑定归属任务；重启后归属保留
-func TestStore_ConversationBindingSurvivesRestart(t *testing.T) {
-	store, dir := newSeededStore(t)
-	task := store.GetTaskByID("task_002")
-	if task == nil {
-		t.Fatalf("种子任务 task_002 不存在")
-	}
-
-	conv := &model.Conversation{
-		ID:            "conv_custom_title",
-		TaskID:        task.ID,
-		TaskCode:      task.Code,
-		Title:         "自定义标题（不含编号）",
-		RootMessageID: "om_test_custom",
-		Status:        "active",
-	}
-	if err := store.AddConversation(conv); err != nil {
-		t.Fatalf("添加会话失败: %v", err)
-	}
-	if err := store.AddMessage(&model.Message{
-		ID:             "msg_no_code",
-		ConversationID: conv.ID,
-		SenderType:     "user",
-		Content:        "这条消息不包含任何开发编号",
-	}); err != nil {
-		t.Fatalf("添加消息失败: %v", err)
-	}
-
-	if !containsConv(store.GetConversationsByTask(task.ID, task.Code), conv.ID) {
-		t.Fatalf("消息不含编号的会话未归属到任务")
-	}
-	if got := store.GetTaskByID(task.ID).ConversationCount; got < 1 {
-		t.Errorf("任务会话数统计异常: %d", got)
-	}
-
-	reloaded, err := NewStore(dir)
-	if err != nil {
-		t.Fatalf("重载 Store 失败: %v", err)
-	}
-	if !containsConv(reloaded.GetConversationsByTask(task.ID, ""), conv.ID) {
-		t.Fatalf("重启后会话归属丢失")
-	}
-	c := reloaded.GetConversationByID(conv.ID)
-	if c == nil || c.TaskID != task.ID || c.TaskCode != task.Code {
-		t.Errorf("重启后会话 task_id/task_code 被清空: %+v", c)
-	}
-}
-
 // 读接口返回副本，修改返回值不影响内部数据
 func TestStore_ReadsReturnCopies(t *testing.T) {
 	store, _ := newSeededStore(t)
-
-	task := store.GetTaskByID("task_001")
-	if task == nil {
-		t.Fatalf("种子任务 task_001 不存在")
-	}
-	task.Title = "被外部篡改"
-	task.Fields["状态"] = "被外部篡改"
-	if again := store.GetTaskByID("task_001"); again.Title == "被外部篡改" || again.Fields["状态"] == "被外部篡改" {
-		t.Errorf("修改 GetTaskByID 返回值影响了内部数据")
-	}
-
-	for _, tk := range store.GetTasks("", "") {
-		tk.Status = model.StatusBlocked
-	}
-	if store.GetTaskByID("task_001").Status == model.StatusBlocked {
-		t.Errorf("修改 GetTasks 返回值影响了内部数据")
-	}
 
 	conv := store.GetConversationByID("conv_001_1")
 	if conv == nil {
 		t.Fatalf("种子会话 conv_001_1 不存在")
 	}
 	conv.Title = "被外部篡改"
-	conv.TaskID = ""
-	if again := store.GetConversationByID("conv_001_1"); again.Title == "被外部篡改" || again.TaskID == "" {
+	conv.SourceItems = nil
+	if again := store.GetConversationByID("conv_001_1"); again.Title == "被外部篡改" || !again.HasBinding() {
 		t.Errorf("修改 GetConversationByID 返回值影响了内部数据")
 	}
 
@@ -275,17 +123,6 @@ func TestStore_MergeConversationMessagesKeepsLocal(t *testing.T) {
 	}
 }
 
-func TestStore_UpdateTaskStatusUsesConfiguredColumn(t *testing.T) {
-	store, _ := newSeededStore(t)
-	task, err := store.UpdateTaskStatusWithField("task_001", model.StatusReview, "开发状态")
-	if err != nil {
-		t.Fatalf("更新状态失败: %v", err)
-	}
-	if task.Fields["开发状态"] != "联调中" {
-		t.Errorf("未写入配置的状态列: %v", task.Fields["开发状态"])
-	}
-}
-
 func TestStore_CorruptFileIsBackedUp(t *testing.T) {
 	dir := t.TempDir()
 	path := filepath.Join(dir, "workbench_store.json")
@@ -307,38 +144,6 @@ func TestStore_CorruptFileIsBackedUp(t *testing.T) {
 	}
 	if !backedUp {
 		t.Errorf("损坏文件未备份为 .bak.<时间戳>")
-	}
-}
-
-func TestStore_NoSeedWithoutMock(t *testing.T) {
-	store, err := NewStore(t.TempDir())
-	if err != nil {
-		t.Fatalf("初始化 Store 失败: %v", err)
-	}
-	if n := len(store.GetAllTasks()); n != 0 {
-		t.Errorf("非 mock 模式不应自动灌入种子数据，实际 %d 条", n)
-	}
-}
-
-func TestStore_UpdateTaskStatusOption(t *testing.T) {
-	store, _ := newSeededStore(t)
-	task, err := store.UpdateTaskStatusOption("task_003", "开发状态", "进行中 40%", model.StatusInProgress, 40)
-	if err != nil {
-		t.Fatalf("按选项更新状态失败: %v", err)
-	}
-	if task.Fields["开发状态"] != "进行中 40%" || task.Status != model.StatusInProgress || task.Progress != 40 {
-		t.Errorf("更新结果异常: status=%s progress=%d field=%v", task.Status, task.Progress, task.Fields["开发状态"])
-	}
-	// progress<0 时不改进度
-	task, err = store.UpdateTaskStatusOption("task_003", "开发状态", "已延迟", model.StatusBlocked, -1)
-	if err != nil {
-		t.Fatalf("按选项更新状态失败: %v", err)
-	}
-	if task.Progress != 40 || task.Fields["开发状态"] != "已延迟" {
-		t.Errorf("progress<0 不应修改进度: %+v", task)
-	}
-	if _, err := store.UpdateTaskStatusOption("task_not_exist", "开发状态", "未开始", model.StatusPending, 0); err == nil {
-		t.Errorf("不存在的任务应返回错误")
 	}
 }
 
@@ -448,27 +253,47 @@ func TestMessageAndConversationWritesRollBack(t *testing.T) {
 	}
 }
 
-func TestTaskReplacementRollsBackBindingMigration(t *testing.T) {
-	s, err := NewStore(t.TempDir())
+// 种子数据（mock）：开发清单以通用清单缓存形式灌入，种子会话按清单条目绑定；重启后绑定保留，数据文件 0600
+func TestStore_SeedDevListAndBindingSurvivesRestart(t *testing.T) {
+	store, dir := newSeededStore(t)
+	cache := store.GetListCache(model.DevListID)
+	if len(cache.Records) != 4 || cache.Records[0].RecordID != "task_001" {
+		t.Fatalf("种子开发清单 = %+v", cache.Records)
+	}
+	if got := store.GetConversationsBySource(model.DevListID, "task_001"); len(got) != 2 {
+		t.Fatalf("task_001 会话 = %d", len(got))
+	}
+	conv := &model.Conversation{ID: "conv_x", Title: "自定义标题", RootMessageID: "om_x", Status: "active",
+		SourceItems: []model.SourceItem{{ListID: model.DevListID, RecordID: "task_002"}, {ListID: "l1", RecordID: "r1"}}}
+	if err := store.AddConversation(conv); err != nil {
+		t.Fatal(err)
+	}
+	reloaded, err := NewStore(dir)
 	if err != nil {
 		t.Fatal(err)
 	}
-	if err := s.ReplaceTasks([]*model.Task{{ID: "old", Title: "same title", BitableRecordID: "rec_old"}}); err != nil {
-		t.Fatal(err)
+	if !containsConv(reloaded.GetConversationsBySource(model.DevListID, "task_002"), "conv_x") ||
+		!containsConv(reloaded.GetConversationsBySource("l1", "r1"), "conv_x") {
+		t.Fatal("重启后会话关联丢失")
 	}
-	if err := s.AddConversation(&model.Conversation{ID: "conv", TaskIDs: []string{"old"}}); err != nil {
-		t.Fatal(err)
+	if len(reloaded.GetListCache(model.DevListID).Records) != 4 {
+		t.Fatal("重启后开发清单缓存丢失")
 	}
-	if _, err := s.AddWorkspaceLink("ou_test", "task:old", model.WorkspaceLink{Source: "drive", Token: "example"}); err != nil {
-		t.Fatal(err)
+	info, err := os.Stat(filepath.Join(dir, "workbench_store.json"))
+	if err != nil || info.Mode().Perm() != 0o600 {
+		t.Fatalf("数据文件权限应为 0600: %v", err)
 	}
-	s.filePath = filepath.Join(t.TempDir(), "missing", "store.json")
-	if err := s.ReplaceTasks([]*model.Task{{ID: "new", Title: "same title", BitableRecordID: "rec_new"}}); err == nil {
-		t.Fatal("expected write failure")
+	if _, err := os.Stat(filepath.Join(dir, "workbench_store.json.bak-q48")); err == nil {
+		t.Fatal("全新种子数据不需要迁移备份")
 	}
-	conv := s.GetConversationByID("conv")
-	if s.GetTaskByID("old") == nil || s.GetTaskByID("new") != nil || len(conv.TaskIDs) != 1 || conv.TaskIDs[0] != "old" ||
-		len(s.GetWorkspaceLinks("ou_test", "task:old")) != 1 || len(s.GetWorkspaceLinks("ou_test", "task:new")) != 0 || s.data.TaskNumbers["rec_new"] != 0 {
-		t.Fatalf("failed task replacement changed state: %+v", conv)
+}
+
+func TestStore_NoSeedWithoutMock(t *testing.T) {
+	store, err := NewStore(t.TempDir())
+	if err != nil {
+		t.Fatalf("初始化 Store 失败: %v", err)
+	}
+	if n := len(store.GetListCache(model.DevListID).Records); n != 0 {
+		t.Errorf("非 mock 模式不应自动灌入种子数据，实际 %d 条", n)
 	}
 }

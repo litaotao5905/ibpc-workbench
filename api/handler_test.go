@@ -114,47 +114,26 @@ func TestTasksAPI_Flow(t *testing.T) {
 	_, mux, cleanup := setupTestServer(t)
 	defer cleanup()
 
-	// 1. 获取任务列表
-	req := httptest.NewRequest(http.MethodGet, "/api/tasks?only_mine=false", nil)
+	// 1. 开发清单（通用清单缓存）
+	req := httptest.NewRequest(http.MethodGet, "/api/lists/dev/data", nil)
 	w := httptest.NewRecorder()
 	mux.ServeHTTP(w, req)
-
 	if w.Code != http.StatusOK {
-		t.Fatalf("获取任务列表失败，状态码: %d", w.Code)
+		t.Fatalf("获取开发清单失败，状态码: %d %s", w.Code, w.Body.String())
 	}
-
-	var taskListResp struct {
-		Code int           `json:"code"`
-		Data []*model.Task `json:"data"`
+	var listResp struct {
+		Data struct {
+			Records []model.ListRecord `json:"records"`
+		} `json:"data"`
 	}
-	if err := json.NewDecoder(w.Body).Decode(&taskListResp); err != nil {
-		t.Fatalf("解析任务列表失败: %v", err)
+	if err := json.NewDecoder(w.Body).Decode(&listResp); err != nil || len(listResp.Data.Records) == 0 {
+		t.Fatalf("开发清单为空: %v", err)
 	}
-
-	if len(taskListResp.Data) == 0 {
-		t.Fatalf("任务列表为空")
-	}
-
-	targetTask := taskListResp.Data[0]
-
-	// 2. 更新任务状态
-	statusPayload := map[string]interface{}{
-		"status":          "done",
-		"sync_to_bitable": false,
-	}
-	b, _ := json.Marshal(statusPayload)
-	reqStatus := httptest.NewRequest(http.MethodPut, "/api/tasks/"+targetTask.ID+"/status", bytes.NewReader(b))
-	reqStatus.Header.Set("Content-Type", "application/json")
-	wStatus := httptest.NewRecorder()
-	mux.ServeHTTP(wStatus, reqStatus)
-
-	if wStatus.Code != http.StatusOK {
-		t.Fatalf("更新任务状态失败，状态码: %d", wStatus.Code)
-	}
+	target := listResp.Data.Records[0]
 
 	// 3. 发起新话题 / 创建关联会话
 	dispatchPayload := model.DispatchTaskReq{
-		TaskID:            targetTask.ID,
+		SourceItems:       []model.SourceItem{{ListID: model.DevListID, RecordID: target.RecordID}},
 		ConversationTitle: "单测发起协同讨论",
 		InitialPrompt:     "测试指令提问",
 	}
@@ -176,8 +155,8 @@ func TestTasksAPI_Flow(t *testing.T) {
 	}
 	_ = json.NewDecoder(wDisp.Body).Decode(&dispResp)
 	createdConv := dispResp.Data.Conversation
-	if createdConv == nil {
-		t.Fatalf("发起话题后返回的会话为空")
+	if createdConv == nil || !createdConv.HasSource(model.DevListID, target.RecordID) {
+		t.Fatalf("发起话题后返回的会话为空或未关联条目: %+v", createdConv)
 	}
 
 	// 4. 在该会话内发送消息
@@ -241,8 +220,8 @@ func TestTasksAPI_GeneralConversation(t *testing.T) {
 	if createdConv == nil {
 		t.Fatalf("发起自由会话后返回的会话为空")
 	}
-	if createdConv.TaskID != "" || createdConv.TaskCode != "" {
-		t.Errorf("期望通用会话 TaskID 和 TaskCode 为空，实际 TaskID=%s, TaskCode=%s", createdConv.TaskID, createdConv.TaskCode)
+	if createdConv.HasBinding() {
+		t.Errorf("期望通用会话不关联条目，实际 %+v", createdConv.SourceItems)
 	}
 
 	// 测试获取所有会话列表
@@ -381,35 +360,6 @@ func TestUnknownSubPaths_NotFound(t *testing.T) {
 	}
 }
 
-func TestUpdateTaskStatus_Validation(t *testing.T) {
-	_, mux, cleanup := setupTestServer(t)
-	defer cleanup()
-
-	tasks := listTasks(t, mux)
-	if len(tasks) == 0 {
-		t.Fatalf("任务列表为空")
-	}
-
-	put := func(id, status string) int {
-		b, _ := json.Marshal(map[string]interface{}{"status": status})
-		req := httptest.NewRequest(http.MethodPut, "/api/tasks/"+id+"/status", bytes.NewReader(b))
-		req.Header.Set("Content-Type", "application/json")
-		w := httptest.NewRecorder()
-		mux.ServeHTTP(w, req)
-		return w.Code
-	}
-
-	if code := put(tasks[0].ID, "not_a_status"); code != http.StatusBadRequest {
-		t.Errorf("非法状态期望 400，实际 %d", code)
-	}
-	if code := put("task_not_exist_xyz", "done"); code != http.StatusNotFound {
-		t.Errorf("任务不存在期望 404，实际 %d", code)
-	}
-	if code := put(tasks[0].ID, string(model.StatusInProgress)); code != http.StatusOK {
-		t.Errorf("合法状态期望 200，实际 %d", code)
-	}
-}
-
 func listTasks(t *testing.T, mux *http.ServeMux) []*model.Task {
 	t.Helper()
 	req := httptest.NewRequest(http.MethodGet, "/api/tasks?only_mine=false", nil)
@@ -422,77 +372,6 @@ func listTasks(t *testing.T, mux *http.ServeMux) []*model.Task {
 		t.Fatalf("解析任务列表失败: %v", err)
 	}
 	return resp.Data
-}
-
-func TestStatusOptions(t *testing.T) {
-	_, mux, cleanup := setupTestServer(t)
-	defer cleanup()
-
-	req := httptest.NewRequest(http.MethodGet, "/api/bitable/status-options", nil)
-	w := httptest.NewRecorder()
-	mux.ServeHTTP(w, req)
-	if w.Code != http.StatusOK {
-		t.Fatalf("status-options 期望 200，实际 %d: %s", w.Code, w.Body.String())
-	}
-	var res struct {
-		Code int `json:"code"`
-		Data struct {
-			Options []string `json:"options"`
-			Field   string   `json:"field"`
-		} `json:"data"`
-	}
-	if err := json.Unmarshal(w.Body.Bytes(), &res); err != nil {
-		t.Fatalf("解析响应失败: %v", err)
-	}
-	if res.Code != 0 {
-		t.Errorf("期望 code=0，实际 %d", res.Code)
-	}
-	if res.Data.Field != "开发状态" {
-		t.Errorf("期望 field=开发状态，实际 %q", res.Data.Field)
-	}
-	if res.Data.Options == nil {
-		t.Errorf("options 应为数组（可为空），实际 null: %s", w.Body.String())
-	}
-
-	// 只接受 GET
-	reqPost := httptest.NewRequest(http.MethodPost, "/api/bitable/status-options", strings.NewReader("{}"))
-	reqPost.Header.Set("Content-Type", "application/json")
-	wPost := httptest.NewRecorder()
-	mux.ServeHTTP(wPost, reqPost)
-	if wPost.Code != http.StatusMethodNotAllowed {
-		t.Errorf("POST status-options 期望 405，实际 %d", wPost.Code)
-	}
-}
-
-func TestUpdateTaskStatusOption_InvalidOption(t *testing.T) {
-	_, mux, cleanup := setupTestServer(t)
-	defer cleanup()
-
-	tasks := listTasks(t, mux)
-	if len(tasks) == 0 {
-		t.Fatalf("任务列表为空")
-	}
-	put := func(id string, body map[string]interface{}) int {
-		b, _ := json.Marshal(body)
-		req := httptest.NewRequest(http.MethodPut, "/api/tasks/"+id+"/status", bytes.NewReader(b))
-		req.Header.Set("Content-Type", "application/json")
-		w := httptest.NewRecorder()
-		mux.ServeHTTP(w, req)
-		return w.Code
-	}
-
-	// 非法选项：选项列表可取到时 400，否则由服务层报错，均不得返回 200
-	if code := put(tasks[0].ID, map[string]interface{}{"status_option": "不存在的状态_xyz"}); code == http.StatusOK {
-		t.Errorf("非法 status_option 不应返回 200")
-	}
-	// 任务不存在
-	if code := put("task_not_exist_xyz", map[string]interface{}{"status_option": "已完成"}); code != http.StatusNotFound {
-		t.Errorf("任务不存在期望 404，实际 %d", code)
-	}
-	// status_option 与 status 都为空
-	if code := put(tasks[0].ID, map[string]interface{}{"status_option": "  "}); code != http.StatusBadRequest {
-		t.Errorf("空状态期望 400，实际 %d", code)
-	}
 }
 
 func TestUserAuthErrorMapping(t *testing.T) {
@@ -621,8 +500,8 @@ func TestConversationBindingAPI(t *testing.T) {
 		t.Fatalf("解析发起结果失败: %v %s", err, wDisp.Body.String())
 	}
 	conv := disp.Data.Conversation
-	if conv.TaskID != "task_001" || conv.TaskCode == "" {
-		t.Fatalf("带编号新建应默认绑定: %+v", conv)
+	if !conv.HasSource(model.DevListID, "task_001") || conv.SourceItems[0].Title == "" {
+		t.Fatalf("带开发项新建应默认关联: %+v", conv)
 	}
 	if !convListHas(t, mux, "/api/conversations?task_id=task_001", conv.ID) {
 		t.Fatal("默认绑定后，按开发项筛选应包含该话题")
@@ -639,7 +518,7 @@ func TestConversationBindingAPI(t *testing.T) {
 	if err := json.Unmarshal(wUnbind.Body.Bytes(), &unbound); err != nil || unbound.Data == nil {
 		t.Fatalf("解析解绑结果失败: %v", err)
 	}
-	if unbound.Data.TaskID != "" || unbound.Data.TaskCode != "" || !unbound.Data.BindingManual {
+	if unbound.Data.HasBinding() || !unbound.Data.BindingManual {
 		t.Fatalf("解绑响应未清空绑定: %+v", unbound.Data)
 	}
 	if convListHas(t, mux, "/api/conversations?task_id=task_001", conv.ID) {
@@ -666,10 +545,13 @@ func TestConversationBindingAPI(t *testing.T) {
 		t.Fatal("重新绑定后不应再算在原开发项下")
 	}
 
-	missingTask := "task_missing"
-	wBad := postJSON(mux, "/api/conversations/"+conv.ID+"/binding", map[string]*string{"task_id": &missingTask})
+	wBad := postJSON(mux, "/api/conversations/"+conv.ID+"/binding", map[string][]model.SourceItem{"source_items": {{ListID: "nope", RecordID: "r"}}})
 	if wBad.Code != http.StatusBadRequest {
-		t.Fatalf("不存在的开发项期望 400，实际 %d %s", wBad.Code, wBad.Body.String())
+		t.Fatalf("不存在的清单期望 400，实际 %d %s", wBad.Code, wBad.Body.String())
+	}
+	wCross := postJSON(mux, "/api/conversations/"+conv.ID+"/binding", map[string][]model.SourceItem{"source_items": {{ListID: model.DevListID, RecordID: "task_001"}, {ListID: "other", RecordID: "r"}}})
+	if wCross.Code != http.StatusBadRequest {
+		t.Fatalf("跨清单期望 400，实际 %d %s", wCross.Code, wCross.Body.String())
 	}
 	wMissingConv := postJSON(mux, "/api/conversations/conv_missing/binding", map[string]*string{"task_id": &empty})
 	if wMissingConv.Code != http.StatusNotFound {
@@ -723,9 +605,9 @@ func TestDevListReads_NotBlockedByFeishuLock(t *testing.T) {
 	}
 
 	for _, path := range []string{
-		"/api/tasks?only_mine=false",
+		"/api/lists/dev/data",
+		"/api/list-items",
 		"/api/bitable/fields",
-		"/api/bitable/status-options",
 		"/api/auth/me",
 		"/api/user-avatars",
 	} {
@@ -746,28 +628,7 @@ func TestDevListReads_NotBlockedByFeishuLock(t *testing.T) {
 		}
 	}
 
-	postDone := make(chan int, 1)
-	go func() {
-		req := httptest.NewRequest(http.MethodPost, "/api/tasks-sync?force=true", strings.NewReader("{}"))
-		req.Header.Set("Content-Type", "application/json")
-		w := httptest.NewRecorder()
-		mux.ServeHTTP(w, req)
-		postDone <- w.Code
-	}()
-	select {
-	case code := <-postDone:
-		t.Fatalf("强制刷新不应绕过飞书令牌锁，却已返回 %d", code)
-	case <-time.After(200 * time.Millisecond):
-	}
 	unlock()
-	select {
-	case code := <-postDone:
-		if code != http.StatusOK {
-			t.Fatalf("释放锁后刷新失败 %d", code)
-		}
-	case <-time.After(2 * time.Second):
-		t.Fatal("释放锁后刷新没有返回")
-	}
 }
 
 // 后台飞书同步占着令牌锁时，读本地消息必须马上返回。发消息仍要排队等这把锁。
@@ -858,7 +719,7 @@ func TestConversationBindingAPI_MultiTaskIDs(t *testing.T) {
 	if err := json.Unmarshal(w.Body.Bytes(), &resp); err != nil || resp.Data == nil {
 		t.Fatalf("解析失败: %v", err)
 	}
-	if len(resp.Data.TaskIDs) != 3 || resp.Data.TaskID != "task_002" || len(resp.Data.TaskCodes) != 3 {
+	if got := resp.Data.DevRecordIDs(); len(got) != 3 || got[0] != "task_002" || resp.Data.SourceItems[0].Title == "" {
 		t.Fatalf("响应绑定 = %+v", resp.Data)
 	}
 	for _, id := range []string{"task_002", "task_003", "task_004"} {
@@ -866,8 +727,8 @@ func TestConversationBindingAPI_MultiTaskIDs(t *testing.T) {
 			t.Fatalf("%s 下应能看到该话题", id)
 		}
 	}
-	if w := postJSON(mux, "/api/conversations/conv_001_1/binding", map[string][]string{"task_ids": {"task_002", "task_missing"}}); w.Code != http.StatusBadRequest {
-		t.Fatalf("含不存在的开发项期望 400，实际 %d", w.Code)
+	if !convListHas(t, mux, "/api/conversations?list_id=dev&record_id=task_003", "conv_001_1") {
+		t.Fatal("按 list_id+record_id 筛选应能看到该话题")
 	}
 	w = postJSON(mux, "/api/conversations/conv_001_1/binding", map[string][]string{"task_ids": {}})
 	if w.Code != http.StatusOK {

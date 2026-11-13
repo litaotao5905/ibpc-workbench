@@ -254,37 +254,3 @@ func TestServiceErrorMapping(t *testing.T) {
 		t.Errorf("提示不对: %s", w.Body.String())
 	}
 }
-
-// 「和我相关」：按本人填的姓名过滤，没填则用飞书姓名；各人互不影响
-func TestTasks_OnlyMineUsesOwnName(t *testing.T) {
-	h, mux, _, _ := newAuthStack(t, true)
-	admin := mockAdminCookie(t, mux)
-	m1 := memberCookie(t, h, testMemberOne, "陶雨")
-	count := func(c *http.Cookie) (int, []any) {
-		w := do(mux, http.MethodGet, "/api/tasks?only_mine=true", "", c)
-		list, _ := getPath(t, w, "data").([]any)
-		return len(list), list
-	}
-	if n, _ := count(admin); n == 0 {
-		t.Fatal("管理员（李涛涛）应有自己的开发项")
-	}
-	if n, _ := count(m1); n != 0 {
-		t.Fatalf("成员陶雨没有自己的开发项，却看到 %d 条", n)
-	}
-	// 陶雨把过滤姓名改成多维表格里的写法
-	if w := do(mux, http.MethodPost, "/api/config", `{"developer":{"developer_name":"张工"}}`, m1); w.Code != http.StatusOK {
-		t.Fatalf("保存失败 %d %s", w.Code, w.Body.String())
-	}
-	n, list := count(m1)
-	if n == 0 {
-		t.Fatal("改成「张工」后应看到张工的开发项")
-	}
-	for _, it := range list {
-		if a := str(it.(map[string]any)["assignee"]); !strings.Contains(a, "张工") {
-			t.Errorf("过滤结果里出现了别人的开发项: %q", a)
-		}
-	}
-	if n, _ := count(admin); n == 0 {
-		t.Error("陶雨改名不应影响管理员的过滤结果")
-	}
-}
