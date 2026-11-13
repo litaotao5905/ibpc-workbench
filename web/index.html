@@ -6,8 +6,8 @@
   <meta name="format-detection" content="telephone=no">
   <meta name="theme-color" content="#3370FF">
   <title>iBPC 开发工作台 - 百胜集团人才发展与蓝筹数字化系统</title>
-  <link rel="stylesheet" href="/style.css?v=20261113q49a">
-  <link rel="stylesheet" href="/mobile.css?v=20261113q49a">
+  <link rel="stylesheet" href="/style.css?v=20261113q49b">
+  <link rel="stylesheet" href="/mobile.css?v=20261113q49b">
   <link rel="icon" type="image/png" sizes="32x32" href="/favicon-yumchina.png?v=20261102yum">
   <link rel="icon" type="image/png" sizes="64x64" href="/icons/icon-64.png?v=20261102yum">
   <link rel="icon" type="image/png" sizes="192x192" href="/icons/icon-192.png?v=20261102yum">
@@ -46,6 +46,15 @@
           <span class="nav-label">我的会话</span>
         </button>
         <div id="navLists" class="nav-lists"></div>
+        <button class="nav-item" data-view="config-center" data-tooltip="配置中心" aria-label="配置中心">
+          <span class="nav-icon" aria-hidden="true">
+            <svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round">
+              <path d="M4 21v-7M4 10V3M12 21v-9M12 8V3M20 21v-5M20 12V3"></path>
+              <path d="M1 14h6M9 8h6M17 16h6"></path>
+            </svg>
+          </span>
+          <span class="nav-label">配置中心</span>
+        </button>
         <button class="nav-item project-mgr-only" data-view="project-settings" data-tooltip="项目管理" aria-label="项目管理">
           <span class="nav-icon" aria-hidden="true">
             <svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round">
@@ -447,6 +456,39 @@
       </dialog>
 
       <!-- 视图 3: 个人配置 -->
+      <!-- 视图：配置中心（问题49）——左侧配置清单与状态，右侧与 AI 对话；修改先生成提议，确认后生效 -->
+      <section id="viewConfigCenter" class="view-page">
+        <div class="cc-layout">
+          <aside class="cc-side" aria-label="配置清单">
+            <div class="cc-side-head">
+              <span class="cc-side-title">配置清单</span>
+              <span class="cc-side-ops">
+                <button type="button" class="btn btn-secondary btn-sm" id="ccLogsBtn">变更记录</button>
+                <button type="button" class="btn btn-secondary btn-sm" id="ccRefresh" title="重新检查配置状态">刷新</button>
+              </span>
+            </div>
+            <div class="cc-summary" id="ccSummary"></div>
+            <div class="cc-catalog" id="ccCatalog"><div class="text-weak cc-pad">加载中…</div></div>
+          </aside>
+          <main class="cc-main">
+            <div class="cc-head">
+              <h2>配置中心</h2>
+              <p>用一句话查看或修改工作台配置。修改都会先生成提议，你确认后才生效；密码、Token 等只在确认卡片里填写，不进对话。</p>
+            </div>
+            <div class="cc-msgs" id="ccMsgs" aria-live="polite"></div>
+            <div class="cc-suggest" id="ccSuggest"></div>
+            <form class="cc-input" id="ccForm">
+              <textarea id="ccText" rows="2" placeholder="例如：我还有什么没配置？／把我的开发机改成 10.0.0.8，账号 dev"></textarea>
+              <button type="submit" class="btn btn-primary" id="ccSend">发送</button>
+            </form>
+          </main>
+        </div>
+        <dialog id="ccLogsDialog" class="cc-logs-dialog">
+          <div class="cc-logs-head"><h3>变更记录</h3><button type="button" class="btn btn-secondary btn-sm" id="ccLogsClose">关闭</button></div>
+          <div id="ccLogsBody" class="cc-logs-body"></div>
+        </dialog>
+      </section>
+
       <section id="viewSettings" class="view-page">
         <header class="page-header">
           <div class="header-title-group">
@@ -1014,8 +1056,8 @@
   </div>
 
   <script src="/file-preview.js"></script>
-  <script src="/app.js?v=20261113q49a"></script>
-  <script src="/mobile.js?v=20261113q49a"></script>
+  <script src="/app.js?v=20261113q49b"></script>
+  <script src="/mobile.js?v=20261113q49b"></script>
   <dialog id="pcAdminPromptDialog" class="pc-admin-dialog">
     <form method="dialog" id="pcAdminPromptForm">
       <h3 id="pcAdminPromptTitle">默认提示词</h3>

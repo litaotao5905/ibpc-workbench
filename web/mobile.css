@@ -94,6 +94,12 @@
     border-radius: 10px;
   }
   .nav-item:hover { transform: none; }
+  /* 底部标签栏只放菜单本身：分组标题不显示，菜单名不换行 */
+  .sidebar-menu .nav-group-title { display: none; }
+  .nav-item { min-width: 0; padding-left: 0; padding-right: 0; }
+  .nav-label { max-width: 100%; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+  /* 配置中心：敏感字段输入框标签与输入框上下排列 */
+  .cc-secret { grid-template-columns: minmax(0, 1fr); gap: 4px; }
   .nav-label {
     display: block;
     font-size: 11px;

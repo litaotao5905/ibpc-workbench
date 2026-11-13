@@ -835,7 +835,7 @@ const TASK_CACHE_KEY = 'ibpc.devlist.v1';
 // 上次停留的界面（视图、筛选、选中的开发项和会话）。localStorage 按 open_id 分开；
 // sessionStorage 只给同标签页的刷新用，好在拿到登录身份之前先把视图摆对。
 const UI_STATE_KEY = 'ibpc.uistate.v1';
-const UI_VIEWS = new Set(['tasks', 'conversations', 'settings', 'project-settings', 'system-settings']);
+const UI_VIEWS = new Set(['tasks', 'conversations', 'settings', 'project-settings', 'system-settings', 'config-center']);
 // 可配置清单视图名为 list:<清单 ID>
 function isUIView(v) { return UI_VIEWS.has(v) || (typeof v === 'string' && /^list:[\w-]{1,80}$/.test(v)); }
 const UI_CONV_FILTERS = new Set(['all', 'current', 'general']);
@@ -1290,12 +1290,15 @@ function switchView(viewName, opts = {}) {
 
   el.viewTasks.classList.toggle('active', viewName === 'tasks');
   el.viewConversations.classList.toggle('active', viewName === 'conversations');
+  document.getElementById('viewConfigCenter')?.classList.toggle('active', viewName === 'config-center');
   el.viewSettings.classList.toggle('active', viewName === 'settings' || viewName.endsWith('-settings'));
   if (el.viewSettings.classList.contains('active')) applySettingsScope(viewName);
 
   if (!opts.chromeOnly) {
     if (viewName === 'tasks') {
       renderTasksTable();
+    } else if (viewName === 'config-center') {
+      ccOpen();
     } else if (viewName === 'conversations') {
       loadAllConversations();
       renderTaskDetailSidebar();
@@ -8578,3 +8581,258 @@ function pcBind() {
   document.getElementById('dispPrompt')?.addEventListener('input', () => renderDispPromptSource());
 }
 pcBind();
+
+// ================= 配置中心（问题49）：左侧配置清单与状态，右侧与 AI 对话；修改先生成提议，确认后才生效 =================
+const CC = { items: [], aiReady: true, msgs: [], busy: false, bound: false };
+const CC_STATE_TEXT = { ok: '已配置', todo: '未配置', warn: '需处理', info: '默认' };
+const CC_ACTION_TEXT = { update: '修改', create: '新增', delete: '删除' };
+const CC_SUGGESTIONS = ['我还有哪些配置没完成？', '我能在这里配置什么？', '看看当前项目的菜单配置'];
+
+function ccProjectId() { return state.currentProject?.id || 'default'; }
+
+async function ccLoadCatalog() {
+  const box = document.getElementById('ccCatalog');
+  try {
+    const { json } = await apiFetch('/api/config-center/catalog?project_id=' + encodeURIComponent(ccProjectId()), { timeout: 60000 });
+    if (json.code !== 0) throw new Error(json.msg || '加载失败');
+    CC.items = json.data.items || [];
+    CC.aiReady = json.data.ai_ready !== false;
+    ccRenderCatalog();
+  } catch (err) {
+    if (box) box.innerHTML = `<div class="cc-pad text-weak">加载配置清单失败：${escapeHTML(err.message)}</div>`;
+  }
+}
+
+function ccRenderCatalog() {
+  const box = document.getElementById('ccCatalog');
+  if (!box) return;
+  const groups = ['系统', '项目', '个人'];
+  const pending = CC.items.filter(it => it.state === 'todo' || it.state === 'warn');
+  document.getElementById('ccSummary').innerHTML = pending.length
+    ? `<span class="cc-sum-warn">${pending.length} 项待完成</span>：${pending.map(it => escapeHTML(it.name)).join('、')}`
+    : '<span class="cc-sum-ok">可见配置均已完成</span>';
+  box.innerHTML = groups.map(g => {
+    const list = CC.items.filter(it => it.group === g);
+    if (!list.length) return '';
+    return `<div class="cc-group"><div class="cc-group-title">${g}配置</div>${list.map(it => `
+      <div class="cc-item cc-state-${escapeHTML(it.state)}" data-cc-id="${escapeHTML(it.id)}">
+        <div class="cc-item-top">
+          <span class="cc-item-name">${escapeHTML(it.name)}</span>
+          <span class="cc-badge cc-badge-${escapeHTML(it.state)}">${CC_STATE_TEXT[it.state] || escapeHTML(it.state)}</span>
+        </div>
+        <div class="cc-item-text" title="${escapeHTML(it.desc)}">${escapeHTML(it.state_text || '')}</div>
+        <div class="cc-item-ops">
+          <button type="button" class="cc-link" data-cc-ask="${escapeHTML(it.id)}">问 AI</button>
+          ${it.settings ? `<button type="button" class="cc-link" data-cc-go="${escapeHTML(it.settings)}">去页面修改</button>` : ''}
+          ${it.writable ? '' : '<span class="cc-ro">只读 / 仅页面操作</span>'}
+          ${it.risk === 'high' ? '<span class="cc-risk">高风险</span>' : ''}
+        </div>
+      </div>`).join('')}</div>`;
+  }).join('') || '<div class="cc-pad text-weak">没有可见的配置项</div>';
+}
+
+function ccGoSettings(target) {
+  const [scope, tab] = String(target || '').split(':');
+  if (scope === 'project') {
+    switchView('project-settings');
+    setTimeout(() => document.querySelector(`.proj-tab-btn[data-ptab="${tab}"]`)?.click(), 50);
+  } else {
+    switchView(scope === 'system' ? 'system-settings' : 'settings');
+    setTimeout(() => document.querySelector(`#settingsTabs .settings-tab-btn[data-tab="${tab}"]`)?.click(), 50);
+  }
+}
+
+function ccFmtVal(v) {
+  if (v === undefined || v === null || v === '') return '<span class="text-weak">（空）</span>';
+  const s = typeof v === 'object' ? JSON.stringify(v) : String(v);
+  return escapeHTML(s.length > 300 ? s.slice(0, 300) + '…' : s);
+}
+
+function ccProposalHTML(p) {
+  const rows = (p.diff || []).map(d => `<tr><td class="cc-diff-k">${escapeHTML(d.path)}</td><td>${ccFmtVal(d.before)}</td><td>${ccFmtVal(d.after)}</td></tr>`).join('');
+  const slots = (p.secret_slots || []).map(sl => `<label class="cc-secret"><span>${escapeHTML(sl)}</span><input type="password" autocomplete="new-password" data-cc-secret="${escapeHTML(sl)}" placeholder="留空则不修改"></label>`).join('');
+  return `<div class="cc-card" data-cc-prop="${escapeHTML(p.id)}">
+    <div class="cc-card-head"><span class="cc-card-act">${CC_ACTION_TEXT[p.action] || escapeHTML(p.action)}</span><span class="cc-card-item">${escapeHTML(p.item_name)}${p.target_key ? ' · ' + escapeHTML(p.target_key) : ''}</span>${p.risk === 'high' ? '<span class="cc-risk">高风险</span>' : ''}</div>
+    <div class="cc-card-sum">${escapeHTML(p.summary || '')}</div>
+    ${rows ? `<table class="cc-diff"><thead><tr><th>字段</th><th>当前</th><th>修改后</th></tr></thead><tbody>${rows}</tbody></table>` : ''}
+    ${slots ? `<div class="cc-secrets"><div class="cc-secrets-tip">以下敏感信息请直接在这里填写（不会发给 AI）：</div>${slots}</div>` : ''}
+    ${p.risk === 'high' ? '<label class="cc-confirm2"><input type="checkbox" data-cc-confirm2> 我已核对，这是高风险配置，确认修改</label>' : ''}
+    <div class="cc-card-ops"><button type="button" class="btn btn-secondary btn-sm" data-cc-discard>取消</button><button type="button" class="btn btn-primary btn-sm" data-cc-apply${p.risk === 'high' ? ' disabled' : ''}>确认生效</button></div>
+    <div class="cc-card-result" hidden></div>
+  </div>`;
+}
+
+function ccRenderMsgs() {
+  const box = document.getElementById('ccMsgs');
+  if (!box) return;
+  if (!CC.msgs.length) {
+    box.innerHTML = `<div class="cc-empty">${CC.aiReady ? '可以直接问我：哪些还没配置、某项现在是什么，或者告诉我要改成什么。' : 'AI 模型尚未配置：请系统管理员先到「系统配置 → AI 能力」配置；左侧清单仍可查看状态并跳转到页面修改。'}</div>`;
+  } else {
+    box.innerHTML = CC.msgs.map((m, i) => {
+      if (m.role === 'user') return `<div class="cc-msg cc-msg-user"><div class="cc-bubble">${escapeHTML(m.content)}</div></div>`;
+      const cards = (m.proposals || []).map(ccProposalHTML).join('');
+      const err = m.error ? `<div class="cc-err">${escapeHTML(m.error)}</div>` : '';
+      return `<div class="cc-msg cc-msg-ai" data-cc-idx="${i}"><div class="cc-bubble md-body">${m.content ? renderMarkdown(m.content) : ''}${err}</div>${cards}</div>`;
+    }).join('');
+    // 已处理的卡片保持结果状态
+    CC.msgs.forEach(m => (m.proposals || []).forEach(p => { if (p._done) ccMarkCard(p.id, p._done, p._ok); }));
+  }
+  if (CC.busy) box.insertAdjacentHTML('beforeend', '<div class="cc-msg cc-msg-ai"><div class="cc-bubble cc-typing">正在思考…</div></div>');
+  box.scrollTop = box.scrollHeight;
+  document.getElementById('ccSuggest').innerHTML = CC.msgs.length ? '' : CC_SUGGESTIONS.map(s => `<button type="button" class="cc-chip" data-cc-suggest="${escapeHTML(s)}">${escapeHTML(s)}</button>`).join('');
+}
+
+function ccFindProposal(id) {
+  for (const m of CC.msgs) for (const p of (m.proposals || [])) if (p.id === id) return p;
+  return null;
+}
+
+function ccMarkCard(id, text, ok) {
+  const card = document.querySelector(`[data-cc-prop="${CSS.escape(id)}"]`);
+  if (!card) return;
+  card.classList.add(ok ? 'cc-card-ok' : 'cc-card-off');
+  card.querySelectorAll('button, input').forEach(n => { n.disabled = true; });
+  const r = card.querySelector('.cc-card-result');
+  r.hidden = false;
+  r.textContent = text;
+}
+
+async function ccSend(text) {
+  text = String(text || '').trim();
+  if (!text || CC.busy) return;
+  CC.msgs.push({ role: 'user', content: text });
+  CC.busy = true;
+  ccRenderMsgs();
+  const history = CC.msgs.filter(m => (m.role === 'user' || m.role === 'assistant') && m.content).slice(-20).map(m => ({ role: m.role, content: m.content }));
+  try {
+    const { json } = await apiFetch('/api/config-center/chat', { method: 'POST', timeout: 200000, body: JSON.stringify({ messages: history, project_id: ccProjectId() }) });
+    if (json.code !== 0) {
+      CC.msgs.push({ role: 'assistant', content: '', error: json.msg || '请求失败', proposals: json.data?.proposals || [] });
+    } else {
+      CC.msgs.push({ role: 'assistant', content: json.data.reply || '', proposals: json.data.proposals || [] });
+    }
+  } catch (err) {
+    CC.msgs.push({ role: 'assistant', content: '', error: err.message });
+  } finally {
+    CC.busy = false;
+    ccRenderMsgs();
+  }
+}
+
+async function ccApply(card) {
+  const id = card.dataset.ccProp;
+  const p = ccFindProposal(id);
+  const secrets = {};
+  card.querySelectorAll('[data-cc-secret]').forEach(inp => { if (inp.value.trim()) secrets[inp.dataset.ccSecret] = inp.value.trim(); });
+  const confirm2 = card.querySelector('[data-cc-confirm2]');
+  const btn = card.querySelector('[data-cc-apply]');
+  btn.disabled = true;
+  try {
+    const { json } = await apiFetch(`/api/config-center/proposals/${encodeURIComponent(id)}/apply`, { method: 'POST', timeout: 60000, body: JSON.stringify({ secrets, confirm: !!(confirm2 ? confirm2.checked : true) }) });
+    if (json.code === 0) {
+      if (p) { p._done = '已生效'; p._ok = true; }
+      ccMarkCard(id, '已生效', true);
+      card.querySelectorAll('[data-cc-secret]').forEach(inp => { inp.value = ''; });
+      showToast('配置已生效', 'success');
+      void ccLoadCatalog();
+      if (p && (p.item_id === 'proj.lists' || p.item_id === 'proj.info')) { try { await loadLists(); } catch (_) {} }
+    } else {
+      btn.disabled = false;
+      showToast(json.msg || '确认失败', 'error');
+    }
+  } catch (err) {
+    btn.disabled = false;
+    showToast('确认失败：' + err.message, 'error');
+  }
+}
+
+async function ccDiscard(card) {
+  const id = card.dataset.ccProp;
+  const p = ccFindProposal(id);
+  try { await apiFetch(`/api/config-center/proposals/${encodeURIComponent(id)}/discard`, { method: 'POST' }); } catch (_) {}
+  if (p) { p._done = '已取消'; p._ok = false; }
+  ccMarkCard(id, '已取消', false);
+}
+
+async function ccOpenLogs() {
+  const dlg = document.getElementById('ccLogsDialog');
+  const body = document.getElementById('ccLogsBody');
+  body.innerHTML = '<div class="text-weak cc-pad">加载中…</div>';
+  dlg.showModal();
+  try {
+    const { json } = await apiFetch('/api/config-center/logs');
+    const list = json.data?.changes || [];
+    body.innerHTML = list.length ? `<table class="member-table cc-logs-table"><thead><tr><th>时间</th><th>操作人</th><th>配置项</th><th>内容</th><th></th></tr></thead><tbody>${list.map(c => `
+      <tr><td>${escapeHTML(new Date(c.created_at).toLocaleString('zh-CN', { hour12: false }))}</td><td>${escapeHTML(c.actor_name || c.actor_id)}</td>
+      <td>${escapeHTML(c.item_name)}${c.target_key ? '<br><span class="text-weak">' + escapeHTML(c.target_key) + '</span>' : ''}</td>
+      <td>${escapeHTML(c.summary)}${c.revert_of ? ' <span class="cc-tag">撤销</span>' : ''}<div class="text-weak cc-log-diff">${(c.diff || []).slice(0, 4).map(d => escapeHTML(d.path)).join('、')}</div></td>
+      <td>${c.reverted_by ? '<span class="text-weak">已撤销</span>' : (c.action === 'delete' ? '' : `<button type="button" class="btn btn-secondary btn-sm" data-cc-revert="${escapeHTML(c.id)}">撤销</button>`)}</td></tr>`).join('')}</tbody></table>`
+      : '<div class="text-weak cc-pad">还没有通过配置中心做过修改</div>';
+  } catch (err) {
+    body.innerHTML = `<div class="cc-err cc-pad">加载失败：${escapeHTML(err.message)}</div>`;
+  }
+}
+
+async function ccRevert(id) {
+  try {
+    const { json } = await apiFetch(`/api/config-center/logs/${encodeURIComponent(id)}/revert`, { method: 'POST' });
+    if (json.code !== 0) { showToast(json.msg || '无法撤销', 'error'); return; }
+    document.getElementById('ccLogsDialog').close();
+    CC.msgs.push({ role: 'assistant', content: '已生成撤销提议，请核对后确认：', proposals: [json.data.proposal], local: true });
+    ccRenderMsgs();
+  } catch (err) {
+    showToast('撤销失败：' + err.message, 'error');
+  }
+}
+
+function ccBind() {
+  if (CC.bound) return;
+  CC.bound = true;
+  document.getElementById('ccForm')?.addEventListener('submit', e => {
+    e.preventDefault();
+    const ta = document.getElementById('ccText');
+    const v = ta.value;
+    ta.value = '';
+    void ccSend(v);
+  });
+  document.getElementById('ccText')?.addEventListener('keydown', e => {
+    if (e.key === 'Enter' && !e.shiftKey && !e.isComposing) { e.preventDefault(); document.getElementById('ccForm').requestSubmit(); }
+  });
+  document.getElementById('ccRefresh')?.addEventListener('click', () => void ccLoadCatalog());
+  document.getElementById('ccLogsBtn')?.addEventListener('click', () => void ccOpenLogs());
+  document.getElementById('ccLogsClose')?.addEventListener('click', () => document.getElementById('ccLogsDialog').close());
+  document.getElementById('ccLogsBody')?.addEventListener('click', e => {
+    const b = e.target.closest('[data-cc-revert]');
+    if (b) void ccRevert(b.dataset.ccRevert);
+  });
+  document.getElementById('ccCatalog')?.addEventListener('click', e => {
+    const ask = e.target.closest('[data-cc-ask]');
+    if (ask) {
+      const it = CC.items.find(x => x.id === ask.dataset.ccAsk);
+      if (it) void ccSend(`「${it.name}」现在是怎么配置的？`);
+      return;
+    }
+    const go = e.target.closest('[data-cc-go]');
+    if (go) ccGoSettings(go.dataset.ccGo);
+  });
+  document.getElementById('ccSuggest')?.addEventListener('click', e => {
+    const b = e.target.closest('[data-cc-suggest]');
+    if (b) void ccSend(b.dataset.ccSuggest);
+  });
+  document.getElementById('ccMsgs')?.addEventListener('click', e => {
+    const card = e.target.closest('[data-cc-prop]');
+    if (!card) return;
+    if (e.target.closest('[data-cc-apply]')) void ccApply(card);
+    else if (e.target.closest('[data-cc-discard]')) void ccDiscard(card);
+  });
+  document.getElementById('ccMsgs')?.addEventListener('change', e => {
+    const c = e.target.closest('[data-cc-confirm2]');
+    if (c) c.closest('[data-cc-prop]').querySelector('[data-cc-apply]').disabled = !c.checked;
+  });
+}
+
+function ccOpen() {
+  ccBind();
+  ccRenderMsgs();
+  void ccLoadCatalog();
+}
