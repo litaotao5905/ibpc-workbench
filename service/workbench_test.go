@@ -3,7 +3,10 @@ package service
 import (
 	"errors"
 	"fmt"
+	"net/http"
+	"net/http/httptest"
 	"strings"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -25,7 +28,7 @@ func newMockServiceWithCfg(t *testing.T) (*WorkbenchService, *storage.Store, *co
 	cfg := &config.AppConfig{
 		Server:  config.ServerConfig{Addr: "127.0.0.1:0", DataDir: dir, Mock: true},
 		Feishu:  config.FeishuConfig{AppID: "cli_mock", GroupChatID: "oc_mock", MyUserName: "李涛涛", BotName: "呆呆鸟"},
-		Bitable: config.BitableConfig{FieldMapping: config.FieldMapping{Status: "开发状态", Sort: "排序"}},
+		Bitable: config.BitableConfig{Enabled: true, FieldMapping: config.FieldMapping{Status: "开发状态", Sort: "排序"}},
 	}
 	store, err := storage.NewStore(dir)
 	if err != nil {
@@ -410,5 +413,40 @@ func TestBindConversation_DefaultUnbindRebindAndSync(t *testing.T) {
 	}
 	if !hasConv(reloaded.GetConversationsByTask("task_001", ""), conv.ID) {
 		t.Fatal("重启后按开发项筛选不到该话题")
+	}
+}
+
+func TestDisabledBitableSkipsStartupAndBackgroundRefresh(t *testing.T) {
+	var requests atomic.Int32
+	remote := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		requests.Add(1)
+		t.Errorf("Bitable disabled, unexpected request: %s", r.URL.Path)
+		w.WriteHeader(http.StatusBadRequest)
+	}))
+	defer remote.Close()
+	dir := t.TempDir()
+	store, err := storage.NewStore(dir)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := store.SeedDemoDataIfEmpty(); err != nil {
+		t.Fatal(err)
+	}
+	cfg := &config.AppConfig{
+		Server:  config.ServerConfig{DataDir: dir},
+		Feishu:  config.FeishuConfig{AppID: "cli_test", AppSecret: "secret", BaseURL: remote.URL},
+		Bitable: config.BitableConfig{Enabled: false, AppToken: "bascnTESTTOKEN", TableID: "tbl_test"},
+	}
+	svc := NewWorkbenchService(cfg, store)
+	svc.ForceStartupSync()
+	if tasks, syncing := svc.ListTasks(false, "", "", ""); syncing || len(tasks) == 0 {
+		t.Fatalf("disabled sync should return cached tasks: %d, syncing=%v", len(tasks), syncing)
+	}
+	if count, err := svc.SyncFromBitable(false, true); err != nil || count != len(store.GetAllTasks()) {
+		t.Fatalf("disabled explicit sync: count=%d, err=%v", count, err)
+	}
+	svc.SyncAllLists()
+	if requests.Load() != 0 || svc.bitableSyncInFlight() {
+		t.Fatalf("disabled Bitable contacted Feishu or marked a refresh in flight: %d", requests.Load())
 	}
 }

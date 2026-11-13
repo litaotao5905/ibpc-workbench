@@ -303,7 +303,11 @@ func (s *WorkbenchService) writeCell(recordID, field string, value interface{}) 
 	if s.cellWriteFn != nil {
 		return s.cellWriteFn(recordID, field, value)
 	}
-	return s.bitableService.UpdateRecordValue(recordID, field, value)
+	var err error
+	s.WithActor(model.SeedAdminOpenID, func() {
+		err = s.bitableService.UpdateRecordValue(recordID, field, value)
+	})
+	return err
 }
 
 // CellSyncStates 各开发项里单元格的回写状态（taskID → 列表）；只含在本次运行中改过的

@@ -2,7 +2,10 @@ package feishu
 
 import (
 	"encoding/json"
+	"errors"
 	"fmt"
+	"maps"
+	"math"
 	"net/url"
 	"regexp"
 	"sort"
@@ -81,6 +84,19 @@ func (f bitableFieldItem) optionNames() []string {
 		}
 	}
 	return names
+}
+
+func (f bitableFieldItem) optionIDs() map[string]string {
+	if f.Property == nil || len(f.Property.Options) == 0 {
+		return nil
+	}
+	ids := make(map[string]string, len(f.Property.Options))
+	for _, o := range f.Property.Options {
+		if o.Name != "" && o.ID != "" {
+			ids[o.Name] = o.ID
+		}
+	}
+	return ids
 }
 
 type bitableRecordItem struct {
@@ -314,6 +330,7 @@ func (b *BitableService) FetchTableFields(forceRefresh bool) ([]model.BitableFie
 				UIType:    item.UIType,
 				IsPrimary: item.IsPrimary,
 				Options:   item.optionNames(),
+				OptionIDs: item.optionIDs(),
 			})
 		}
 	}
@@ -339,6 +356,7 @@ func cloneBitableFields(in []model.BitableField) []model.BitableField {
 	out := make([]model.BitableField, len(in))
 	for i, f := range in {
 		out[i] = f
+		out[i].OptionIDs = maps.Clone(f.OptionIDs)
 		if len(f.Options) > 0 {
 			out[i].Options = append([]string(nil), f.Options...)
 		}
@@ -549,32 +567,31 @@ func statusFieldCandidates(m config.FieldMapping) []string {
 	return cands
 }
 
-// statusOptionKeywords 内部状态 → 多维表格选项名匹配关键词（按优先级）
-var statusOptionKeywords = map[model.TaskStatus][]string{
-	model.StatusPending:    {"待开发", "未开始", "待开始", "待处理", "待"},
-	model.StatusInProgress: {"开发中", "进行中", "处理中", "进行", "开发"},
-	model.StatusReview:     {"联调", "提测", "测试", "评审", "审核"},
-	model.StatusDone:       {"已完成", "已上线", "已验收", "已交付", "完成", "上线"},
-	model.StatusBlocked:    {"挂起", "暂停", "暂缓", "阻塞", "搁置", "已延迟", "延期"},
-}
-
-// matchStatusOption 在状态列已有选项中找出与内部状态对应的选项名；找不到返回空串。
-// 候选选项必须能被 parseStatusFromChinese 解析回同一状态，避免「开发」误匹配「待开发」。
+// A legacy enum may write a canonical option or the only matching configured option.
 func matchStatusOption(status model.TaskStatus, options []string) string {
 	want := mapStatusToChinese(status)
 	for _, opt := range options {
-		if strings.TrimSpace(opt) == want {
+		if opt == want {
 			return opt
 		}
 	}
-	for _, kw := range statusOptionKeywords[status] {
-		for _, opt := range options {
-			if strings.Contains(opt, kw) && parseStatusFromChinese(opt) == status {
-				return opt
+	match := ""
+	for _, opt := range options {
+		label := strings.TrimSpace(strings.ToLower(opt))
+		if label == "" || strings.Contains(label, "不涉及") {
+			continue
+		}
+		if status == model.StatusInProgress && !containsAny(label, "开发中", "进行", "处理中", "progress", "doing") && !isPercentOnly(label) {
+			continue
+		}
+		if parseStatusFromChinese(opt) == status {
+			if match != "" {
+				return ""
 			}
+			match = opt
 		}
 	}
-	return ""
+	return match
 }
 
 // UpdateRecordStatus 将工作台中的状态更新同步回写到飞书多维表格（单选列只写入已存在的选项，不新增选项）
@@ -625,30 +642,7 @@ func (b *BitableService) UpdateRecordStatus(recordID string, status model.TaskSt
 		}
 	}
 
-	path := fmt.Sprintf("/open-apis/bitable/v1/apps/%s/tables/%s/records/%s", url.PathEscape(appToken), url.PathEscape(realTableID), url.PathEscape(recordID))
-	body := map[string]interface{}{
-		"fields": map[string]interface{}{
-			statusField.FieldName: value,
-		},
-	}
-
-	respBytes, err := b.client.DoRequest("PUT", path, body)
-	if err != nil {
-		return fmt.Errorf("回写多维表格失败: %w", err)
-	}
-
-	var resp struct {
-		Code int    `json:"code"`
-		Msg  string `json:"msg"`
-	}
-	if err := json.Unmarshal(respBytes, &resp); err != nil {
-		return fmt.Errorf("解析多维表格回写响应失败: %w", err)
-	}
-	if resp.Code != 0 {
-		return fmt.Errorf("多维表格回写错误 [code=%d]: %s", resp.Code, resp.Msg)
-	}
-
-	return nil
+	return b.putRecordFields(appToken, realTableID, recordID, map[string]any{statusField.FieldName: value})
 }
 
 // findFieldDef 在配置的开发清单数据表中查找指定字段定义，返回字段、appToken 与真实 table_id
@@ -696,35 +690,45 @@ func (b *BitableService) GetFieldOptions(fieldName string) ([]string, error) {
 	return opts, nil
 }
 
-// UpdateRecordSelect 将单选/多选字段写为指定选项（选项必须已存在，不新增选项）；单选写字符串、多选写 []string
-func (b *BitableService) UpdateRecordSelect(recordID, fieldName, option string) error {
+var ErrInvalidSelectOption = errors.New("多维表格选项无效")
+
+// UpdateRecordSelect accepts a configured option ID or its exact name and returns the canonical name.
+func (b *BitableService) UpdateRecordSelect(recordID, fieldName, option string) (string, error) {
 	if strings.TrimSpace(recordID) == "" {
-		return fmt.Errorf("无法回写多维表格：缺少 record_id")
+		return "", fmt.Errorf("无法回写多维表格：缺少 record_id")
 	}
 	field, appToken, realTableID, err := b.findFieldDef(fieldName)
 	if err != nil {
-		return err
+		return "", err
 	}
 	if field.Type != fieldSelectSingle && field.Type != fieldSelectMulti {
-		return fmt.Errorf("多维表格字段【%s】不是单选/多选字段", field.FieldName)
+		return "", fmt.Errorf("多维表格字段【%s】不是单选/多选字段", field.FieldName)
 	}
-	option = strings.TrimSpace(option)
-	found := false
-	for _, o := range field.optionNames() {
-		if o == option {
-			found = true
-			break
+	name := ""
+	if field.Property != nil && option != "" {
+		for _, candidate := range field.Property.Options {
+			if candidate.ID == option {
+				name = candidate.Name
+				break
+			}
+			if candidate.Name == option {
+				name = candidate.Name
+			}
 		}
 	}
-	if !found {
-		return fmt.Errorf("多维表格【%s】无此选项：%s", field.FieldName, option)
+	if name == "" {
+		return "", fmt.Errorf("多维表格【%s】无此选项：%s: %w", field.FieldName, option, ErrInvalidSelectOption)
 	}
 
-	var value interface{} = option
+	// Feishu's record API expects the option's name even when the caller selected its ID.
+	var value any = name
 	if field.Type == fieldSelectMulti {
-		value = []string{option}
+		value = []string{name}
 	}
-	return b.putRecordFields(appToken, realTableID, recordID, map[string]interface{}{field.FieldName: value})
+	if err := b.putRecordFields(appToken, realTableID, recordID, map[string]any{field.FieldName: value}); err != nil {
+		return "", err
+	}
+	return name, nil
 }
 
 // RefreshNormalized 本地改了原生字段后，按原生字段重新推导任务的标题、说明、优先级、日期、模块（与同步时同一套规则），
@@ -1043,21 +1047,32 @@ func (b *BitableService) mapRecordToTask(item bitableRecordItem, m config.FieldM
 
 // extractNumber 取数字字段值（数字或数字文本），取不到返回 0
 func extractNumber(v interface{}) float64 {
-	switch x := v.(type) {
-	case float64:
-		return x
-	case int:
-		return float64(x)
-	case json.Number:
-		f, _ := x.Float64()
-		return f
-	}
-	if s := strings.TrimSpace(extractString(v)); s != "" {
-		if f, err := strconv.ParseFloat(s, 64); err == nil {
-			return f
+	number, _ := firstCellValue(v, func(value any) (float64, bool) {
+		f, err := strconv.ParseFloat(extractString(value), 64)
+		return f, err == nil && !math.IsNaN(f) && !math.IsInf(f, 0)
+	})
+	return number
+}
+
+// firstCellValue walks lookup and formula results in their original order.
+func firstCellValue[T any](value any, convert func(any) (T, bool)) (T, bool) {
+	switch v := value.(type) {
+	case []any:
+		for _, item := range v {
+			if out, ok := firstCellValue(item, convert); ok {
+				return out, true
+			}
 		}
+	case map[string]any:
+		if inner, exists := v["value"]; exists {
+			return firstCellValue(inner, convert)
+		}
+		return convert(v)
+	default:
+		return convert(v)
 	}
-	return 0
+	var zero T
+	return zero, false
 }
 
 // UpdateRecordsNumber 批量把数字字段写回多维表格（一次请求，最多 500 条）；values 为 record_id → 数值
@@ -1328,29 +1343,42 @@ func extractString(v interface{}) string {
 		return strings.TrimSpace(val)
 	case float64:
 		return strconv.FormatFloat(val, 'f', -1, 64)
+	case int:
+		return strconv.Itoa(val)
 	case int64:
 		return strconv.FormatInt(val, 10)
-	case []interface{}:
-		var sb strings.Builder
-		for _, item := range val {
-			if s, ok := item.(string); ok {
-				sb.WriteString(s + " ")
-			} else if m, ok := item.(map[string]interface{}); ok {
-				if text, ok := m["text"].(string); ok {
-					sb.WriteString(text + " ")
-				}
+	case json.Number:
+		if i, err := val.Int64(); err == nil {
+			return strconv.FormatInt(i, 10)
+		}
+		if n, err := val.Float64(); err == nil {
+			return strconv.FormatFloat(n, 'f', -1, 64)
+		}
+		return ""
+	case []any:
+		if isTextSegments(val) {
+			return strings.Join(cellParts(val), "")
+		}
+		text, _ := firstCellValue(val, bitableCellText)
+		return text
+	case map[string]any:
+		text, _ := firstCellValue(val, bitableCellText)
+		return text
+	}
+	return ""
+}
+
+func bitableCellText(v any) (string, bool) {
+	if cell, ok := v.(map[string]any); ok {
+		for _, key := range []string{"text", "name"} {
+			if text, ok := cell[key].(string); ok && strings.TrimSpace(text) != "" {
+				return strings.TrimSpace(text), true
 			}
 		}
-		return strings.TrimSpace(sb.String())
-	case map[string]interface{}:
-		if name, ok := val["name"].(string); ok {
-			return name
-		}
-		if text, ok := val["text"].(string); ok {
-			return text
-		}
+		return "", false
 	}
-	return fmt.Sprintf("%v", v)
+	text := extractString(v)
+	return text, text != ""
 }
 
 // stringList 将 []interface{} / []string 中的非空字符串取出
@@ -1477,21 +1505,25 @@ func extractProgress(fields map[string]interface{}, status model.TaskStatus, sta
 }
 
 func extractDate(v interface{}) string {
-	if v == nil {
-		return ""
+	if text, ok := v.(string); ok {
+		return strings.TrimSpace(text) // compatibility for direct text date columns
 	}
-	switch val := v.(type) {
-	case float64:
-		sec := int64(val / 1000)
-		t := time.Unix(sec, 0).In(cstZone)
-		return t.Format("2006-01-02")
-	case int64:
-		t := time.Unix(val/1000, 0).In(cstZone)
-		return t.Format("2006-01-02")
-	case string:
-		return strings.TrimSpace(val)
-	}
-	return fmt.Sprintf("%v", v)
+	date, _ := firstCellValue(v, func(value any) (string, bool) {
+		text, ok := bitableCellText(value)
+		if !ok {
+			return "", false
+		}
+		if ms, err := strconv.ParseInt(text, 10, 64); err == nil {
+			return time.UnixMilli(ms).In(cstZone).Format("2006-01-02"), true
+		}
+		for _, layout := range []string{"2006-01-02", "2006/01/02", "2006-01-02 15:04", time.RFC3339} {
+			if t, err := time.ParseInLocation(layout, text, cstZone); err == nil {
+				return t.In(cstZone).Format("2006-01-02"), true
+			}
+		}
+		return "", false
+	})
+	return date
 }
 
 var priorityRe = regexp.MustCompile(`(?i)\bP\s*([0-3])\b`)

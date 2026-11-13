@@ -208,6 +208,9 @@ func (c *Client) RefreshUserToken(refreshToken string) (*model.FeishuUserAuth, e
 // doRefresh 调用 v2 token 接口刷新令牌；调用方须持有 refreshMu。
 // 以 base 为模板构造新对象，仅当当前授权仍为 base 时整体替换 c.userAuth，成功后以副本调用持久化回调。
 func (c *Client) doRefresh(base *model.FeishuUserAuth, refreshToken string) (*model.FeishuUserAuth, error) {
+	if userGrantExpired(base, time.Now()) {
+		return nil, ErrUserAuthExpired
+	}
 	snapshot := c.cfg.Snapshot()
 	appID := snapshot.Feishu.AppID
 	appSecret := snapshot.Feishu.AppSecret
@@ -251,9 +254,7 @@ func (c *Client) doRefresh(base *model.FeishuUserAuth, refreshToken string) (*mo
 	replaced := c.userAuth == base
 	if replaced {
 		c.userAuth = newAuth
-		c.lastRefreshFailAt = time.Time{}
-		c.lastRefreshErr = nil
-		c.userAuthBroken = false
+		delete(c.refreshFailures, userAuthKey(base))
 	}
 	hook := c.persistHook
 	c.userAuthMu.Unlock()

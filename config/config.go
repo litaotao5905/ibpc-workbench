@@ -147,7 +147,8 @@ func LoadConfig(path string) (*AppConfig, error) {
 		}
 	}
 
-	var cfg AppConfig
+	// Older configurations omit enabled and have always synchronized by default.
+	cfg := AppConfig{Bitable: BitableConfig{Enabled: true}}
 	if err := yaml.Unmarshal(data, &cfg); err != nil {
 		return nil, fmt.Errorf("解析 YAML 配置文件失败: %w", err)
 	}
@@ -704,9 +705,7 @@ func (c *AppConfig) UpdateFromWeb(req SafeConfigForWeb) error {
 	}
 
 	// 多维表格：逐字段合并
-	if req.Bitable.Enabled {
-		c.Bitable.Enabled = true
-	}
+	c.Bitable.Enabled = req.Bitable.Enabled
 	setIfNonEmpty(&c.Bitable.AppToken, req.Bitable.AppToken)
 	setIfNonEmpty(&c.Bitable.TableID, req.Bitable.TableID)
 	setIfNonEmpty(&c.Bitable.ViewID, req.Bitable.ViewID)

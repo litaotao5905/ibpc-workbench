@@ -332,17 +332,12 @@ func (s *WorkbenchService) saveListSync(def model.ListDef, fields []model.ListFi
 	}
 }
 
-// listIdentity 选择拉取身份：发起人有个人授权用发起人，否则任一已授权用户；都没有返回空串（应用身份）
+// listIdentity uses the authorized requester for manual refresh and the system administrator for background refresh.
 func (s *WorkbenchService) listIdentity(openID string) string {
 	if openID != "" && s.store.GetUserAuthByOpenID(openID) != nil {
 		return openID
 	}
-	for _, a := range s.store.ListUserAuths() {
-		if a != nil && a.OpenID != "" {
-			return a.OpenID
-		}
-	}
-	return ""
+	return model.SeedAdminOpenID
 }
 
 // syncListRemote keeps the cache write in the same actor lock as the fetch, so an older
@@ -365,6 +360,9 @@ func (s *WorkbenchService) syncListRemote(def model.ListDef, openID string) {
 
 // SyncAllLists 逐个触发全部清单同步（每个清单独立 goroutine，同一清单不并发）
 func (s *WorkbenchService) SyncAllLists() {
+	if !s.cfg.Snapshot().Bitable.Enabled {
+		return
+	}
 	for _, d := range s.store.ListListDefs() {
 		s.TriggerListSync(d.ID, "")
 	}

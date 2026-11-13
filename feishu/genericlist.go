@@ -242,6 +242,20 @@ func FormatCellValue(v interface{}, fieldType int) string {
 		return ""
 	}
 	switch fieldType {
+	case 19, 20: // 查找引用 / 公式
+		if wrapper, ok := v.(map[string]any); ok {
+			if fieldType, ok := wrapper["type"].(float64); ok && (fieldType == 5 || fieldType == 1001 || fieldType == 1002) {
+				return extractDate(wrapper["value"])
+			}
+		}
+		text, _ := firstCellValue(v, func(item any) (string, bool) {
+			parts := cellParts(item)
+			if len(parts) == 0 {
+				return "", false
+			}
+			return parts[0], true
+		})
+		return text
 	case 5, 1001, 1002: // 日期 / 创建时间 / 修改时间
 		if f, ok := v.(float64); ok {
 			t := time.UnixMilli(int64(f)).In(cstZone)

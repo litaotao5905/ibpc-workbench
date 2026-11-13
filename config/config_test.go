@@ -319,3 +319,25 @@ extension:
 		}
 	}
 }
+
+func TestBitableEnabledDefaultsAndExplicitFalse(t *testing.T) {
+	for _, tc := range []struct {
+		yaml string
+		want bool
+	}{
+		{"bitable: {}\n", true},
+		{"bitable:\n  enabled: false\n", false},
+	} {
+		path := filepath.Join(t.TempDir(), "config.yaml")
+		if err := os.WriteFile(path, []byte(tc.yaml), 0o600); err != nil {
+			t.Fatal(err)
+		}
+		cfg, err := LoadConfig(path)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if got := cfg.Snapshot().Bitable.Enabled; got != tc.want {
+			t.Fatalf("enabled = %v, want %v for %q", got, tc.want, tc.yaml)
+		}
+	}
+}

@@ -43,6 +43,7 @@ func newTestServer(t *testing.T, auth *model.FeishuUserAuth) (*Handler, *http.Se
 			MyUserName:  "李涛涛",
 		},
 		Bitable: config.BitableConfig{
+			Enabled:      true,
 			FieldMapping: config.FieldMapping{Status: "开发状态"},
 		},
 	}

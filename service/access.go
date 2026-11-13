@@ -89,7 +89,8 @@ func samePersonalAuth(a, b *model.FeishuUserAuth) bool {
 	if a == nil || b == nil {
 		return a == nil && b == nil
 	}
-	return a.OpenID == b.OpenID && a.AccessToken == b.AccessToken && a.RefreshToken == b.RefreshToken && a.ExpiresAt.Equal(b.ExpiresAt)
+	return a.OpenID == b.OpenID && a.AccessToken == b.AccessToken && a.RefreshToken == b.RefreshToken && a.ExpiresAt.Equal(b.ExpiresAt) &&
+		a.AuthorizedAt.Equal(b.AuthorizedAt) && a.RefreshExpireAt.Equal(b.RefreshExpireAt) && a.AuthType == b.AuthType
 }
 
 func (s *WorkbenchService) persistPersonalAuth(auth *model.FeishuUserAuth) error {
@@ -196,9 +197,7 @@ func (s *WorkbenchService) KeepPersonalAuthsFresh() error {
 	s.actorMu.Lock()
 	defer s.actorMu.Unlock()
 	list := s.store.ListUserAuths()
-	if len(list) == 0 {
-		return s.client.KeepUserAuthFresh()
-	}
+	defer s.activateLocked("")
 	var first error
 	for _, a := range list {
 		s.client.SetUserAuth(a)

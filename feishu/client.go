@@ -46,20 +46,47 @@ type Client struct {
 	tokenExpiry time.Time
 
 	// userAuthMu 保护 userAuth 及其下方的刷新状态字段；userAuth 只做整体替换，不原地修改
-	userAuthMu        sync.RWMutex
-	userAuth          *model.FeishuUserAuth
-	lastRefreshFailAt time.Time
-	lastRefreshErr    error
-	userAuthBroken    bool // 最近一次刷新失败（或令牌被飞书拒绝且无法刷新）
-	persistHook       func(*model.FeishuUserAuth)
+	userAuthMu      sync.RWMutex
+	userAuth        *model.FeishuUserAuth
+	refreshFailures map[string]userRefreshFailure
+	persistHook     func(*model.FeishuUserAuth)
 
 	// refreshMu 串行化 user_access_token 刷新
 	refreshMu sync.Mutex
 }
 
+type userRefreshFailure struct {
+	at           time.Time
+	err          error
+	accessToken  string
+	refreshToken string
+	authorizedAt time.Time
+}
+
+func userAuthKey(a *model.FeishuUserAuth) string {
+	if a == nil {
+		return ""
+	}
+	if a.OpenID != "" {
+		return a.OpenID
+	}
+	return "legacy"
+}
+
+// Caller holds userAuthMu.
+func (c *Client) refreshFailure(a *model.FeishuUserAuth) userRefreshFailure {
+	failure := c.refreshFailures[userAuthKey(a)]
+	if a != nil && failure.accessToken == a.AccessToken && failure.refreshToken == a.RefreshToken &&
+		failure.authorizedAt.Equal(a.AuthorizedAt) {
+		return failure
+	}
+	return userRefreshFailure{}
+}
+
 func NewClient(cfg *config.AppConfig) *Client {
 	return &Client{
-		cfg: cfg,
+		cfg:             cfg,
+		refreshFailures: make(map[string]userRefreshFailure),
 		httpClient: &http.Client{
 			Timeout: 20 * time.Second,
 		},
@@ -215,9 +242,9 @@ func (c *Client) SetUserAuth(auth *model.FeishuUserAuth) {
 	c.userAuthMu.Lock()
 	defer c.userAuthMu.Unlock()
 	c.userAuth = cloneUserAuth(auth)
-	c.lastRefreshFailAt = time.Time{}
-	c.lastRefreshErr = nil
-	c.userAuthBroken = false
+	if auth != nil && c.refreshFailure(auth).at.IsZero() {
+		delete(c.refreshFailures, userAuthKey(auth))
+	}
 }
 
 // GetUserAuth 获取当前个人用户身份授权的副本（未授权时返回 nil）
@@ -236,9 +263,7 @@ func (c *Client) SetAuthPersistHook(fn func(*model.FeishuUserAuth)) {
 
 // UserAuthNeedsReauth 存在用户授权，但 access_token 已失效且无法刷新时返回 true
 func (c *Client) UserAuthNeedsReauth() bool {
-	c.userAuthMu.RLock()
-	defer c.userAuthMu.RUnlock()
-	return needsReauthLocked(c.userAuth, c.userAuthBroken, time.Now())
+	return c.AuthInfo().NeedReauth
 }
 
 // needsReauthLocked 判定是否需要重新授权（调用方须持有 userAuthMu 读锁或写锁）
@@ -246,7 +271,7 @@ func needsReauthLocked(a *model.FeishuUserAuth, broken bool, now time.Time) bool
 	if !hasUserAuth(a) {
 		return false
 	}
-	if broken {
+	if broken || userGrantExpired(a, now) {
 		return true
 	}
 	if userTokenFresh(a, now) {
@@ -259,6 +284,11 @@ func needsReauthLocked(a *model.FeishuUserAuth, broken bool, now time.Time) bool
 		return true
 	}
 	return false
+}
+
+func userGrantExpired(a *model.FeishuUserAuth, now time.Time) bool {
+	return a != nil && (a.AuthType == "oauth" || a.RefreshToken != "") &&
+		!a.AuthorizedAt.IsZero() && !now.Before(a.AuthorizedAt.Add(userAuthMaxLifetime))
 }
 
 // AuthInfo 个人授权有效期概览（供「个人配置」页展示与续期提醒）
@@ -287,16 +317,15 @@ func (c *Client) AuthInfo() AuthInfo {
 		RefreshExpiresAt: a.RefreshExpireAt,
 	}
 	switch {
+	case !a.AuthorizedAt.IsZero() && (a.AuthType == "oauth" || a.RefreshToken != ""):
+		info.ReauthDeadline = a.AuthorizedAt.Add(userAuthMaxLifetime)
 	case a.RefreshToken == "":
 		info.ReauthDeadline = a.ExpiresAt
-	case !a.AuthorizedAt.IsZero():
-		info.ReauthDeadline = a.AuthorizedAt.Add(userAuthMaxLifetime)
 	default:
 		// 历史数据缺少首次授权时间：只能以 refresh_token 过期时间近似
 		info.ReauthDeadline = a.RefreshExpireAt
 	}
-	info.NeedReauth = needsReauthLocked(a, c.userAuthBroken, now) ||
-		(a.RefreshToken != "" && !info.ReauthDeadline.IsZero() && now.After(info.ReauthDeadline))
+	info.NeedReauth = needsReauthLocked(a, !c.refreshFailure(a).at.IsZero(), now)
 	return info
 }
 
@@ -311,6 +340,9 @@ func (c *Client) KeepUserAuthFresh() error {
 	}
 
 	now := time.Now()
+	if userGrantExpired(a, now) {
+		return ErrUserAuthExpired
+	}
 	accessSoon := a.AccessToken == "" || (!a.ExpiresAt.IsZero() && now.After(a.ExpiresAt.Add(-keepAliveAccessWindow)))
 	refreshSoon := a.RefreshToken != "" && !a.RefreshExpireAt.IsZero() && now.After(a.RefreshExpireAt.Add(-keepAliveRefreshWindow))
 	if !accessSoon && !refreshSoon {
@@ -345,13 +377,14 @@ func (c *Client) currentIdentity() string {
 func (c *Client) recordRefreshFailure(base *model.FeishuUserAuth, err error) {
 	c.userAuthMu.Lock()
 	defer c.userAuthMu.Unlock()
-	if c.userAuth != base {
+	if base == nil || c.userAuth != base {
 		// 授权已被替换（例如用户刚重新授权），不污染新授权的状态
 		return
 	}
-	c.lastRefreshFailAt = time.Now()
-	c.lastRefreshErr = err
-	c.userAuthBroken = true
+	c.refreshFailures[userAuthKey(base)] = userRefreshFailure{
+		at: time.Now(), err: err, accessToken: base.AccessToken,
+		refreshToken: base.RefreshToken, authorizedAt: base.AuthorizedAt,
+	}
 }
 
 // refreshUserAuth 串行化刷新用户令牌。staleAccess 为调用方认为已失效的 access_token：
@@ -362,8 +395,7 @@ func (c *Client) refreshUserAuth(staleAccess string) (*model.FeishuUserAuth, err
 
 	c.userAuthMu.RLock()
 	cur := c.userAuth
-	failAt := c.lastRefreshFailAt
-	lastErr := c.lastRefreshErr
+	failure := c.refreshFailure(cur)
 	c.userAuthMu.RUnlock()
 
 	if !hasUserAuth(cur) {
@@ -371,15 +403,18 @@ func (c *Client) refreshUserAuth(staleAccess string) (*model.FeishuUserAuth, err
 	}
 
 	now := time.Now()
+	if userGrantExpired(cur, now) {
+		return nil, ErrUserAuthExpired
+	}
 	// double-check：已被其他协程刷新
 	if cur.AccessToken != staleAccess && userTokenFresh(cur, now) {
 		return cloneUserAuth(cur), nil
 	}
 
 	// 冷却期内不重复请求
-	if !failAt.IsZero() && now.Sub(failAt) < refreshFailCooldown {
-		if lastErr != nil {
-			return nil, fmt.Errorf("%w（刷新失败冷却中）: %w", ErrUserAuthExpired, lastErr)
+	if !failure.at.IsZero() && now.Sub(failure.at) < refreshFailCooldown {
+		if failure.err != nil {
+			return nil, fmt.Errorf("%w（刷新失败冷却中）: %w", ErrUserAuthExpired, failure.err)
 		}
 		return nil, fmt.Errorf("%w（刷新失败冷却中）", ErrUserAuthExpired)
 	}
@@ -408,16 +443,21 @@ func (c *Client) userToken() (token string, ok bool, err error) {
 	c.userAuthMu.RLock()
 	a := c.userAuth
 	var access string
-	fresh := false
+	var fresh, expired bool
 	if hasUserAuth(a) {
 		ok = true
 		access = a.AccessToken
-		fresh = userTokenFresh(a, time.Now())
+		now := time.Now()
+		expired = userGrantExpired(a, now)
+		fresh = userTokenFresh(a, now) && c.refreshFailure(a).at.IsZero()
 	}
 	c.userAuthMu.RUnlock()
 
 	if !ok {
 		return "", false, nil
+	}
+	if expired {
+		return "", true, ErrUserAuthExpired
 	}
 	if fresh {
 		return access, true, nil
@@ -499,7 +539,21 @@ func (c *Client) DoTenantRequest(method, path string, body any) ([]byte, error) 
 	if err != nil {
 		return nil, err
 	}
-	return c.DoRequestWithToken(method, path, body, token)
+	data, err := c.DoRequestWithToken(method, path, body, token)
+	if !(isTokenInvalidErr(err) || (err == nil && bodyTokenInvalid(data))) {
+		return data, err
+	}
+	c.tokenMu.Lock()
+	if c.tenantToken == token {
+		c.tenantToken = ""
+		c.tokenExpiry = time.Time{}
+	}
+	c.tokenMu.Unlock()
+	replacement, refreshErr := c.GetTenantAccessToken()
+	if refreshErr != nil {
+		return nil, refreshErr
+	}
+	return c.DoRequestWithToken(method, path, body, replacement)
 }
 
 // DoRequestWithToken 指定 Token 发送飞书 API 请求。

@@ -191,7 +191,7 @@ func (h *Handler) handleAuthLogin(w http.ResponseWriter, r *http.Request) {
 		writeOAuthResultPage(w, http.StatusBadRequest, false, "无法登录", html.EscapeString(msg), "")
 		return
 	}
-	authURL := h.svc.GenerateOAuthURL(redirectURI, h.issueOAuthState(oauthPurposeLogin))
+	authURL := h.svc.GenerateOAuthURL(redirectURI, h.issueOAuthState(oauthStateRecord{purpose: oauthPurposeLogin}))
 	if wantsJSON(r) {
 		h.json(w, http.StatusOK, map[string]interface{}{
 			"code": 0,
@@ -296,18 +296,18 @@ func (h *Handler) finishOAuthCallback(w http.ResponseWriter, r *http.Request) {
 		writeOAuthResultPage(w, http.StatusBadRequest, false, "飞书授权失败", html.EscapeString(errDesc), "")
 		return
 	}
-	purpose, ok := h.consumeOAuthState(q.Get("state"))
+	state, ok := h.consumeOAuthState(q.Get("state"))
 	if !ok {
 		writeOAuthResultPage(w, http.StatusBadRequest, false, "授权请求已失效",
 			"state 校验未通过（可能已超时或服务已重启），请回到工作台重新发起授权。", "")
 		return
 	}
 	redirectURI := h.oauthRedirectURI()
-	switch purpose {
+	switch state.purpose {
 	case oauthPurposeLogin:
 		h.finishLoginCallback(w, r, code, redirectURI)
 	case oauthPurposeBind:
-		h.finishBindCallback(w, r, code, redirectURI)
+		h.finishBindCallback(w, r, code, redirectURI, state)
 	default:
 		writeOAuthResultPage(w, http.StatusBadRequest, false, "授权请求无效", "无法识别的授权用途。", "")
 	}
@@ -340,9 +340,9 @@ func (h *Handler) finishLoginCallback(w http.ResponseWriter, r *http.Request, co
 	_ = user
 }
 
-func (h *Handler) finishBindCallback(w http.ResponseWriter, r *http.Request, code, redirectURI string) {
+func (h *Handler) finishBindCallback(w http.ResponseWriter, r *http.Request, code, redirectURI string, state oauthStateRecord) {
 	user, ok := h.authenticate(r)
-	if !ok {
+	if !ok || user.OpenID != state.openID {
 		writeOAuthResultPage(w, http.StatusUnauthorized, false, "请先登录", "绑定个人身份前需要先登录工作台。", "")
 		return
 	}
@@ -359,7 +359,7 @@ func (h *Handler) finishBindCallback(w http.ResponseWriter, r *http.Request, cod
 		authName = "开发者"
 	}
 	writeOAuthResultPage(w, http.StatusOK, true, "授权成功",
-		fmt.Sprintf("已关联飞书用户 <b>%s</b>，正在返回工作台…", html.EscapeString(authName)), authName)
+		fmt.Sprintf("已关联飞书用户 <b>%s</b>，正在返回工作台…", html.EscapeString(authName)), authName, state.origin)
 }
 
 type memberWriteReq struct {

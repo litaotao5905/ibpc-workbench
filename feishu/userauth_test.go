@@ -560,7 +560,7 @@ func TestGetFieldOptionsAndUpdateRecordSelect(t *testing.T) {
 		t.Fatalf("non-select field should error")
 	}
 
-	if err := b.UpdateRecordSelect("rec1", "开发状态", "进行中 50%"); err != nil {
+	if name, err := b.UpdateRecordSelect("rec1", "开发状态", "o2"); err != nil || name != "进行中 50%" {
 		t.Fatalf("UpdateRecordSelect: %v", err)
 	}
 	mu.Lock()
@@ -570,7 +570,7 @@ func TestGetFieldOptionsAndUpdateRecordSelect(t *testing.T) {
 		t.Fatalf("single select written = %v", fields["开发状态"])
 	}
 
-	err = b.UpdateRecordSelect("rec1", "开发状态", "开发中")
+	_, err = b.UpdateRecordSelect("rec1", "开发状态", "开发中")
 	if err == nil || !strings.Contains(err.Error(), "多维表格【开发状态】无此选项：开发中") {
 		t.Fatalf("expected invalid option error, got %v", err)
 	}
@@ -578,7 +578,7 @@ func TestGetFieldOptionsAndUpdateRecordSelect(t *testing.T) {
 		t.Fatalf("invalid option must not PUT, put calls = %d", n)
 	}
 
-	if err := b.UpdateRecordSelect("rec1", "标签", "后端"); err != nil {
+	if _, err := b.UpdateRecordSelect("rec1", "标签", "后端"); err != nil {
 		t.Fatalf("UpdateRecordSelect(multi): %v", err)
 	}
 	mu.Lock()

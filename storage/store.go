@@ -185,7 +185,7 @@ func (s *Store) load() error {
 
 // save 原子写盘（同目录临时文件 → Sync → Rename，权限 0600）。调用方须持有写锁。
 func (s *Store) save() error {
-	data, err := json.MarshalIndent(s.data, "", "  ")
+	data, err := json.Marshal(s.data)
 	if err != nil {
 		log.Printf("❌ 序列化本地数据失败: %v", err)
 		return fmt.Errorf("序列化本地数据失败: %w", err)
@@ -532,7 +532,7 @@ func (s *Store) SaveBitableFields(fields []model.BitableField) error {
 	s.mu.Lock()
 	defer s.mu.Unlock()
 
-	s.data.BitableFields = slices.Clone(fields)
+	s.data.BitableFields = cloneBitableFields(fields)
 	return s.save()
 }
 
@@ -551,7 +551,16 @@ func (s *Store) GetBitableFields() []model.BitableField {
 			{FieldName: "所属模块", UIType: "Text"},
 		}
 	}
-	return slices.Clone(s.data.BitableFields)
+	return cloneBitableFields(s.data.BitableFields)
+}
+
+func cloneBitableFields(fields []model.BitableField) []model.BitableField {
+	out := slices.Clone(fields)
+	for i := range out {
+		out[i].Options = slices.Clone(out[i].Options)
+		out[i].OptionIDs = maps.Clone(out[i].OptionIDs)
+	}
+	return out
 }
 
 // GetTasks 获取任务列表（副本），支持筛选负责人和状态；结果按 ID 排序保证稳定
@@ -1035,8 +1044,17 @@ func (s *Store) UpdateConversation(conv *model.Conversation) error {
 	stored := cloneConversation(conv)
 	stored.NormalizeBinding()
 	stored.UpdatedAt = time.Now()
+	previous, existed := s.data.Conversations[stored.ID]
 	s.data.Conversations[stored.ID] = stored
-	return s.save()
+	if err := s.save(); err != nil {
+		if existed {
+			s.data.Conversations[stored.ID] = previous
+		} else {
+			delete(s.data.Conversations, stored.ID)
+		}
+		return err
+	}
+	return nil
 }
 
 // UpdateConversationFn 在写锁内修改会话并落盘（fn 拿到的是待写入的副本，只能在 fn 内使用，不可外泄引用；落盘失败时回滚）
@@ -1109,19 +1127,40 @@ func (b *ConversationBatch) MarkChanged() {
 func (s *Store) BatchConversations(fn func(b *ConversationBatch)) error {
 	s.mu.Lock()
 	defer s.mu.Unlock()
+	previous := s.data.Conversations
+	working := make(map[string]*model.Conversation, len(previous))
+	for id, conv := range previous {
+		working[id] = cloneConversation(conv)
+	}
+	s.data.Conversations = working
+	committed := false
+	defer func() {
+		if !committed {
+			s.data.Conversations = previous
+		}
+	}()
 	b := &ConversationBatch{s: s}
 	fn(b)
 	if !b.changed {
 		return nil
 	}
-	return s.save()
+	if err := s.save(); err != nil {
+		return err
+	}
+	committed = true
+	return nil
 }
 
 // SaveConversationMessages 整体替换会话消息（保存副本）。拉取飞书消息请使用 MergeConversationMessages。
 func (s *Store) SaveConversationMessages(convID string, msgs []*model.Message) error {
 	s.mu.Lock()
 	defer s.mu.Unlock()
+	previous, existed := s.data.Messages[convID]
+	conv := s.data.Conversations[convID]
 	stored := cloneMessages(msgs)
+	for _, msg := range stored {
+		msg.CreatedAt = msg.CreatedAt.Truncate(time.Millisecond)
+	}
 	s.data.Messages[convID] = stored
 	if c, ok := s.data.Conversations[convID]; ok {
 		updated := cloneConversation(c)
@@ -1131,7 +1170,22 @@ func (s *Store) SaveConversationMessages(convID string, msgs []*model.Message) e
 		}
 		s.data.Conversations[convID] = updated
 	}
-	return s.save()
+	if err := s.save(); err != nil {
+		s.restoreMessagesLocked(convID, previous, existed, conv)
+		return err
+	}
+	return nil
+}
+
+func (s *Store) restoreMessagesLocked(convID string, previous []*model.Message, existed bool, conv *model.Conversation) {
+	if existed {
+		s.data.Messages[convID] = previous
+	} else {
+		delete(s.data.Messages, convID)
+	}
+	if conv != nil {
+		s.data.Conversations[convID] = conv
+	}
 }
 
 // MergeConversationMessages 把从飞书拉取的消息与本地消息合并：
@@ -1141,7 +1195,7 @@ func (s *Store) MergeConversationMessages(convID string, remote []*model.Message
 	s.mu.Lock()
 	defer s.mu.Unlock()
 
-	local := s.data.Messages[convID]
+	local, existed := s.data.Messages[convID]
 	merged := make([]*model.Message, 0, len(local)+len(remote))
 	remoteIdx := make(map[string]int, len(remote))
 	for _, m := range remote {
@@ -1150,6 +1204,7 @@ func (s *Store) MergeConversationMessages(convID string, remote []*model.Message
 		}
 		cp := cloneMessage(m)
 		cp.ConversationID = convID
+		cp.CreatedAt = cp.CreatedAt.Truncate(time.Millisecond)
 		if cp.FeishuMsgID == "" {
 			cp.FeishuMsgID = cp.ID // 飞书解析出的消息 ID 即 message_id
 		}
@@ -1172,7 +1227,9 @@ func (s *Store) MergeConversationMessages(convID string, remote []*model.Message
 				continue // 远端已有同一条消息
 			}
 		}
-		merged = append(merged, cloneMessage(m))
+		cp := cloneMessage(m)
+		cp.CreatedAt = cp.CreatedAt.Truncate(time.Millisecond)
+		merged = append(merged, cp)
 	}
 	sort.SliceStable(merged, func(i, j int) bool {
 		return merged[i].CreatedAt.Before(merged[j].CreatedAt)
@@ -1202,10 +1259,7 @@ func (s *Store) MergeConversationMessages(convID string, remote []*model.Message
 		s.data.Conversations[convID] = updated
 	}
 	if err := s.save(); err != nil {
-		s.data.Messages[convID] = old
-		if oldConv != nil {
-			s.data.Conversations[convID] = oldConv
-		}
+		s.restoreMessagesLocked(convID, old, existed, oldConv)
 		return cloneMessages(old), err
 	}
 	return cloneMessages(merged), nil
@@ -1273,8 +1327,8 @@ func (s *Store) ApplyRemoteLatest(items []RemoteLatest) ([]string, error) {
 					knownLocal = true
 				}
 			}
-			if m.CreatedAt.After(localLatest) {
-				localLatest = m.CreatedAt
+			if at := m.CreatedAt.Truncate(time.Millisecond); at.After(localLatest) {
+				localLatest = at
 			}
 		}
 		isNew := fetchedBefore && !knownLocal && (it.At.IsZero() || it.At.After(localLatest))
@@ -1348,7 +1402,7 @@ func (s *Store) GetMessagesByConversationID(convID string) []*model.Message {
 	return cloneMessages(s.data.Messages[convID])
 }
 
-// AddMessage 追加消息（保存副本）并更新会话统计；落盘失败返回错误（内存中的消息保留，下次落盘时一并写入）
+// AddMessage 追加消息并更新会话统计；落盘失败时同时回滚消息和会话。
 func (s *Store) AddMessage(msg *model.Message) error {
 	if msg == nil {
 		return errors.New("消息为空")
@@ -1356,23 +1410,30 @@ func (s *Store) AddMessage(msg *model.Message) error {
 	s.mu.Lock()
 	defer s.mu.Unlock()
 
-	if msg.CreatedAt.IsZero() {
-		msg.CreatedAt = time.Now()
+	stored := cloneMessage(msg)
+	if stored.CreatedAt.IsZero() {
+		stored.CreatedAt = time.Now()
 	}
+	stored.CreatedAt = stored.CreatedAt.Truncate(time.Millisecond)
+	convID := stored.ConversationID
+	previous, existed := s.data.Messages[convID]
+	s.data.Messages[convID] = append(previous, stored)
 
-	s.data.Messages[msg.ConversationID] = append(s.data.Messages[msg.ConversationID], cloneMessage(msg))
-
-	if conv, ok := s.data.Conversations[msg.ConversationID]; ok {
+	conv := s.data.Conversations[convID]
+	if conv != nil {
 		updated := cloneConversation(conv)
-		if msg.CreatedAt.After(updated.LastMessageAt) {
-			updated.LastMessageAt = msg.CreatedAt
+		if stored.CreatedAt.After(updated.LastMessageAt) {
+			updated.LastMessageAt = stored.CreatedAt
 		}
 		updated.UpdatedAt = time.Now()
-		updated.MessageCount = len(s.data.Messages[msg.ConversationID])
-		s.data.Conversations[msg.ConversationID] = updated
+		updated.MessageCount = len(s.data.Messages[convID])
+		s.data.Conversations[convID] = updated
 	}
-
-	return s.save()
+	if err := s.save(); err != nil {
+		s.restoreMessagesLocked(convID, previous, existed, conv)
+		return err
+	}
+	return nil
 }
 
 // GetUserAuth 获取持久化的飞书个人身份授权（副本）

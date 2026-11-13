@@ -39,6 +39,8 @@ type Handler struct {
 // oauthStateRecord 区分工作台登录与个人令牌绑定，二者共用 /api/feishu/oauth/callback。
 type oauthStateRecord struct {
 	purpose   string
+	origin    string
+	openID    string
 	expiresAt time.Time
 }
 
@@ -54,13 +56,10 @@ func (h *Handler) oauthRedirectURI() string {
 	return config.DefaultOAuthRedirectURI
 }
 
-func (h *Handler) issueOAuthState(purpose string) string {
-	if purpose == "" {
-		purpose = oauthPurposeBind
-	}
+func (h *Handler) issueOAuthState(record oauthStateRecord) string {
 	buf := make([]byte, 16)
 	_, _ = rand.Read(buf)
-	st := purpose + "_" + hex.EncodeToString(buf)
+	st := record.purpose + "_" + hex.EncodeToString(buf)
 	now := time.Now()
 	h.oauthStates.Range(func(k, v interface{}) bool {
 		rec, ok := v.(oauthStateRecord)
@@ -69,27 +68,19 @@ func (h *Handler) issueOAuthState(purpose string) string {
 		}
 		return true
 	})
-	h.oauthStates.Store(st, oauthStateRecord{purpose: purpose, expiresAt: now.Add(oauthStateTTL)})
+	record.expiresAt = now.Add(oauthStateTTL)
+	h.oauthStates.Store(st, record)
 	return st
 }
 
-func (h *Handler) consumeOAuthState(st string) (string, bool) {
-	if st == "" {
-		return "", false
-	}
+func (h *Handler) consumeOAuthState(st string) (oauthStateRecord, bool) {
 	v, ok := h.oauthStates.LoadAndDelete(st)
-	if !ok {
-		return "", false
-	}
-	rec, ok := v.(oauthStateRecord)
-	if !ok || !time.Now().Before(rec.expiresAt) {
-		return "", false
-	}
-	return rec.purpose, true
+	rec, valid := v.(oauthStateRecord)
+	return rec, ok && valid && time.Now().Before(rec.expiresAt)
 }
 
 // writeOAuthResultPage 输出授权结果页（所有动态内容均已转义）
-func writeOAuthResultPage(w http.ResponseWriter, status int, ok bool, title, detail, userName string) {
+func writeOAuthResultPage(w http.ResponseWriter, status int, ok bool, title, detail, userName string, origins ...string) {
 	actionBtn := ""
 	if !ok {
 		actionBtn = `<a class="btn-action" href="/login">返回登录</a>`
@@ -100,15 +91,16 @@ func writeOAuthResultPage(w http.ResponseWriter, status int, ok bool, title, det
 	}
 	nameJSON, _ := json.Marshal(userName)
 	script := ""
-	if ok {
+	if ok && len(origins) > 0 && origins[0] != "" {
+		originJSON, _ := json.Marshal(origins[0])
 		script = fmt.Sprintf(`<script>
   if (window.opener) {
-    try { window.opener.postMessage({ type: 'FEISHU_AUTH_SUCCESS', name: %s }, '*'); } catch (e) {}
+    try { window.opener.postMessage({ type: 'FEISHU_AUTH_SUCCESS', name: %s }, %s); } catch (e) {}
     setTimeout(function () { window.close(); }, 1500);
   } else {
-    setTimeout(function () { window.location.href = '/?auth_success=1'; }, 1500);
+    setTimeout(function () { window.location.href = '/'; }, 1500);
   }
-</script>`, string(nameJSON))
+</script>`, string(nameJSON), string(originJSON))
 	}
 	w.Header().Set("Content-Type", "text/html; charset=utf-8")
 	w.WriteHeader(status)
@@ -353,6 +345,11 @@ func isLocalRead(r *http.Request) bool {
 		if strings.HasPrefix(r.URL.Path, "/api/lists/") {
 			return true
 		}
+		if taskPath, ok := strings.CutPrefix(r.URL.Path, "/api/tasks/"); ok {
+			if id, action, found := strings.Cut(taskPath, "/"); id != "" && found && action == "conversations" {
+				return true
+			}
+		}
 		return isCachedMessageRead(r)
 	}
 }
@@ -505,6 +502,7 @@ func (h *Handler) handleConfig(w http.ResponseWriter, r *http.Request) {
 			return
 		}
 		var req config.SafeConfigForWeb
+		req.Bitable.Enabled = h.cfg.Snapshot().Bitable.Enabled
 		if err := json.NewDecoder(r.Body).Decode(&req); err != nil {
 			h.error(w, http.StatusBadRequest, "解析配置参数失败: "+err.Error())
 			return
@@ -600,6 +598,10 @@ func (h *Handler) handleSyncBitable(w http.ResponseWriter, r *http.Request) {
 
 	onlyMine := r.URL.Query().Get("only_mine") == "true"
 	forceRefresh := r.URL.Query().Get("force") != "false"
+	if !h.cfg.Snapshot().Bitable.Enabled {
+		h.json(w, http.StatusOK, map[string]any{"code": 0, "msg": "多维表格同步已关闭", "data": map[string]bool{"skipped": true}})
+		return
+	}
 	count, reused, err := h.svc.SyncFromBitableAfter(false, forceRefresh, syncRequestedAt(r.Context()))
 	if reused {
 		log.Printf("🔄 手动刷新多维表格：排队期间已有全量同步完成，直接返回最新结果（%d 项）", count)
@@ -779,23 +781,12 @@ func (h *Handler) handleTaskStatus(w http.ResponseWriter, r *http.Request, taskI
 // updateTaskStatusOption 按多维表格真实选项更新状态：先回写多维表格，成功后才更新本地；
 // 回写失败（ErrWritebackFailed）时本地未修改，按失败返回 502。
 func (h *Handler) updateTaskStatusOption(w http.ResponseWriter, taskID, option string) {
-	// 选项列表可取到时先校验，避免把不存在的选项写进单选列
-	if opts, err := h.svc.GetStatusOptions(); err == nil && len(opts) > 0 {
-		found := false
-		for _, o := range opts {
-			if o == option {
-				found = true
-				break
-			}
-		}
-		if !found {
-			h.error(w, http.StatusBadRequest, "无效的开发状态选项: "+option)
-			return
-		}
-	}
-
 	updated, err := h.svc.UpdateTaskStatusOption(taskID, option)
 	if err != nil {
+		if errors.Is(err, feishu.ErrInvalidSelectOption) {
+			h.error(w, http.StatusBadRequest, err.Error())
+			return
+		}
 		if isUserAuthError(err) {
 			h.json(w, http.StatusUnauthorized, authErrorBody(err))
 			return
@@ -832,8 +823,9 @@ func (h *Handler) handleStatusOptions(w http.ResponseWriter, r *http.Request) {
 	h.json(w, http.StatusOK, map[string]interface{}{
 		"code": 0,
 		"data": map[string]interface{}{
-			"options": opts,
-			"field":   snap.Bitable.FieldMapping.Status,
+			"options":    opts,
+			"option_ids": h.svc.GetStatusOptionIDs(),
+			"field":      snap.Bitable.FieldMapping.Status,
 		},
 	})
 }
@@ -1220,13 +1212,14 @@ func (h *Handler) handleAuthStatus(w http.ResponseWriter, r *http.Request) {
 	}
 
 	auth := h.svc.GetUserAuth()
-	isAuth := auth != nil && auth.AccessToken != ""
+	info := h.svc.AuthInfo()
+	isAuth := info.HasAuth && !info.NeedReauth
 	h.json(w, http.StatusOK, map[string]interface{}{
 		"code": 0,
 		"data": map[string]interface{}{
 			"is_authorized":      isAuth,
-			"need_reauth":        h.svc.NeedsReauth(),
-			"auth_info":          h.svc.AuthInfo(),
+			"need_reauth":        info.NeedReauth,
+			"auth_info":          info,
 			"user_auth":          toPublicUserAuth(auth),
 			"app_id":             h.cfg.Snapshot().Feishu.AppID,
 			"oauth_redirect_uri": h.oauthRedirectURI(),
@@ -1242,7 +1235,25 @@ func (h *Handler) handleOAuthURL(w http.ResponseWriter, r *http.Request) {
 	}
 
 	redirectURI := h.oauthRedirectURI()
-	urlStr := h.svc.GenerateOAuthURL(redirectURI, h.issueOAuthState(oauthPurposeBind))
+	origin := r.URL.Query().Get("origin")
+	if origin == "" {
+		callback, err := url.Parse(redirectURI)
+		if err != nil {
+			h.error(w, http.StatusBadRequest, "OAuth 回调地址无效")
+			return
+		}
+		origin = callback.Scheme + "://" + callback.Host
+	} else {
+		parsed, err := url.Parse(origin)
+		if err != nil || (parsed.Scheme != "http" && parsed.Scheme != "https") || parsed.User != nil ||
+			origin != parsed.Scheme+"://"+parsed.Host || !originAllowed(origin, r.Host) {
+			h.error(w, http.StatusBadRequest, "OAuth 窗口来源无效")
+			return
+		}
+	}
+	actor := service.ActorFromUser(userFrom(r))
+	state := h.issueOAuthState(oauthStateRecord{purpose: oauthPurposeBind, origin: origin, openID: actor.OpenID})
+	urlStr := h.svc.GenerateOAuthURL(redirectURI, state)
 	h.json(w, http.StatusOK, map[string]interface{}{
 		"code": 0,
 		"data": map[string]interface{}{

@@ -8,6 +8,7 @@ import (
 	"log"
 	"net/http"
 	"net/url"
+	"sort"
 	"strconv"
 	"strings"
 	"sync"
@@ -383,7 +384,7 @@ func (s *IMService) FetchGroupTopics(chatID string) ([]*FeishuTopic, error) {
 		}
 
 		ms, _ := strconv.ParseInt(it.CreateTime, 10, 64)
-		t := time.Unix(ms/1000, 0)
+		t := time.UnixMilli(ms)
 
 		senderName := ""
 		senderAvatar := ""
@@ -560,7 +561,7 @@ func (s *IMService) fetchRawMessage(messageID string) (*rawFeishuMessage, error)
 	return &item, nil
 }
 
-// FetchThreadMessages 拉取指定话题下的消息列表（根消息 + 全部回复），失败时返回错误。
+// FetchThreadMessages 拉取指定话题下的消息列表（根消息 + 最近的回复），失败时返回错误。
 // 仅用于本地还没有飞书消息游标的冷缓存；已有缓存时用 FetchThreadIncremental。
 func (s *IMService) FetchThreadMessages(threadID, rootMessageID string) ([]*model.Message, error) {
 	return s.fetchThreadHistory(context.Background(), threadID, rootMessageID, maxMessagePages)
@@ -604,6 +605,7 @@ func (s *IMService) fetchThreadHistory(ctx context.Context, threadID, rootMessag
 		q.Set("container_id_type", "thread")
 		q.Set("container_id", threadID)
 		q.Set("page_size", "50")
+		q.Set("sort_type", "ByCreateTimeDesc")
 		pageToken := ""
 		for page := 0; maxPages == 0 || page < maxPages; page++ {
 			if err := ctx.Err(); err != nil {
@@ -614,7 +616,7 @@ func (s *IMService) fetchThreadHistory(ctx context.Context, threadID, rootMessag
 				return nil, fmt.Errorf("拉取话题回复失败: %w", threadHistoryError(err))
 			}
 			for _, item := range items {
-				if item.Deleted || seenMsgIDs[item.MessageID] {
+				if item.Deleted || item.MessageID == "" || seenMsgIDs[item.MessageID] {
 					continue
 				}
 				msg := s.parseFeishuMessage(item)
@@ -632,10 +634,11 @@ func (s *IMService) fetchThreadHistory(ctx context.Context, threadID, rootMessag
 	}
 
 	s.expandMergeForwards(messages)
+	sort.SliceStable(messages, func(i, j int) bool { return messages[i].CreatedAt.Before(messages[j].CreatedAt) })
 	return messages, nil
 }
 
-// FetchThreadIncremental 增量拉取话题消息：取 since（含该秒）之后的新消息。
+// FetchThreadIncremental 增量拉取话题消息：取 since（含该毫秒）之后的新消息。
 // 飞书 thread 容器不支持 start_time（实测会被忽略，总是从话题最早的消息返回），升序只拉一页时
 // 超过 50 条的话题永远拿不到新消息。所以按创建时间倒序从最新一页往回翻，翻到早于 since 的消息即停
 // （最多 threadIncrementalMaxPages 页），再按升序返回。
@@ -658,8 +661,8 @@ func (s *IMService) FetchThreadIncremental(threadID, rootMessageID string, since
 		q.Set("container_id", threadID)
 		q.Set("sort_type", "ByCreateTimeDesc")
 		q.Set("page_size", strconv.Itoa(threadIncrementalPageSize))
-		sinceMs := since.Unix() * 1000 // 含该秒，边界上的消息编辑能被合并更新
-		var newest []rawFeishuMessage  // 倒序收集
+		sinceMs := since.UnixMilli()  // 包含游标这一毫秒，便于合并边界消息的编辑
+		var newest []rawFeishuMessage // 倒序收集
 		pageToken := ""
 		for page := 0; page < threadIncrementalMaxPages; page++ {
 			items, hasMore, next, err := s.fetchMessagePage(q, pageToken)
@@ -681,7 +684,7 @@ func (s *IMService) FetchThreadIncremental(threadID, rootMessageID string, since
 		}
 		for i := len(newest) - 1; i >= 0; i-- {
 			item := newest[i]
-			if item.MessageID == "" || seen[item.MessageID] {
+			if item.Deleted || item.MessageID == "" || seen[item.MessageID] {
 				continue
 			}
 			msg := s.parseFeishuMessage(item)
@@ -706,6 +709,7 @@ func (s *IMService) FetchThreadIncremental(threadID, rootMessageID string, since
 	}
 
 	s.expandMergeForwards(messages)
+	sort.SliceStable(messages, func(i, j int) bool { return messages[i].CreatedAt.Before(messages[j].CreatedAt) })
 	return messages, nil
 }
 
@@ -896,7 +900,7 @@ func (s *IMService) parseFeishuMessage(raw rawFeishuMessage) *model.Message {
 	}
 
 	if ms, err := strconv.ParseInt(raw.CreateTime, 10, 64); err == nil {
-		msg.CreatedAt = time.Unix(ms/1000, 0)
+		msg.CreatedAt = time.UnixMilli(ms)
 	} else {
 		msg.CreatedAt = time.Now()
 	}

@@ -89,7 +89,11 @@ func (s *WorkbenchService) writeSortBatch(field string, batch map[string]float64
 	if s.sortWriteFn != nil {
 		return s.sortWriteFn(field, batch)
 	}
-	return s.bitableService.UpdateRecordsNumber(field, batch)
+	var err error
+	s.WithActor(model.SeedAdminOpenID, func() {
+		err = s.bitableService.UpdateRecordsNumber(field, batch)
+	})
+	return err
 }
 
 // applyPendingSortOrders 用回写队列里还没落到多维表格的排序值覆盖刚拉回来的任务（全量同步时调用）。

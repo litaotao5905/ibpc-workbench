@@ -20,12 +20,13 @@ const (
 
 // BitableField 飞书多维表格动态列字段元数据
 type BitableField struct {
-	FieldID   string   `json:"field_id"`
-	FieldName string   `json:"field_name"`
-	Type      int      `json:"type"`
-	UIType    string   `json:"ui_type,omitempty"`
-	IsPrimary bool     `json:"is_primary"`
-	Options   []string `json:"options,omitempty"` // 单选/多选的选项名（同步时写入，页面读取不再打飞书）
+	FieldID   string            `json:"field_id"`
+	FieldName string            `json:"field_name"`
+	Type      int               `json:"type"`
+	UIType    string            `json:"ui_type,omitempty"`
+	IsPrimary bool              `json:"is_primary"`
+	Options   []string          `json:"options,omitempty"` // 单选/多选的选项名（同步时写入，页面读取不再打飞书）
+	OptionIDs map[string]string `json:"option_ids,omitempty"`
 }
 
 // ServerProfile 个人专属开发机配置
@@ -282,15 +283,15 @@ type Message struct {
 
 // DispatchTaskReq 发起开发任务到飞书群话题的请求体
 type DispatchTaskReq struct {
-	TaskID            string   `json:"task_id"`                    // 任务ID
-	ConversationTitle string   `json:"conversation_title"`         // 会话主题
-	InitialPrompt     string   `json:"initial_prompt"`             // 对呆呆鸟的首次发言/指令
-	AttachDevProfile  bool     `json:"attach_dev_profile"`         // 是否附带个人开发机与Git凭据私密文档（仅本人可见）
-	RepoIDs           []string `json:"repo_ids,omitempty"`         // 本次涉及的仓库（个人配置中的仓库 ID），只在附带私密文档时写入话题
-	SourceListID      string   `json:"source_list_id,omitempty"`   // 旧：单个可配置清单来源（兼容，并入 SourceItems）
-	SourceRecordID    string   `json:"source_record_id,omitempty"` // 旧：单个可配置清单来源记录
-	TaskIDs           []string     `json:"task_ids,omitempty"`     // 多个开发清单条目（与 TaskID 合并去重，第一个为主开发项）
-	SourceItems       []SourceItem `json:"source_items,omitempty"` // 多个可配置清单条目
+	TaskID            string       `json:"task_id"`                    // 任务ID
+	ConversationTitle string       `json:"conversation_title"`         // 会话主题
+	InitialPrompt     string       `json:"initial_prompt"`             // 对呆呆鸟的首次发言/指令
+	AttachDevProfile  bool         `json:"attach_dev_profile"`         // 是否附带个人开发机与Git凭据私密文档（仅本人可见）
+	RepoIDs           []string     `json:"repo_ids,omitempty"`         // 本次涉及的仓库（个人配置中的仓库 ID），只在附带私密文档时写入话题
+	SourceListID      string       `json:"source_list_id,omitempty"`   // 旧：单个可配置清单来源（兼容，并入 SourceItems）
+	SourceRecordID    string       `json:"source_record_id,omitempty"` // 旧：单个可配置清单来源记录
+	TaskIDs           []string     `json:"task_ids,omitempty"`         // 多个开发清单条目（与 TaskID 合并去重，第一个为主开发项）
+	SourceItems       []SourceItem `json:"source_items,omitempty"`     // 多个可配置清单条目
 }
 
 // DevListID 开发清单在「会话↔条目」关系里的固定清单 ID（其条目即开发项，走 TaskIDs 存储）
@@ -510,29 +511,29 @@ func (c *Conversation) Clone() *Conversation {
 
 // WorkspaceLink 某人在某个会话/开发项下关联的一个飞书文件夹/文件/知识库节点（每人独立）
 type WorkspaceLink struct {
-	ID      string    `json:"id"`
-	Source  string    `json:"source"`             // drive | wiki
-	Kind    string    `json:"kind"`               // folder | file | space | node
-	Token   string    `json:"token"`              // 云盘 token；知识库为 node_token（space 时为空）
-	SpaceID string    `json:"space_id,omitempty"` // 知识库空间 ID
-	ObjType string    `json:"obj_type,omitempty"` // 知识库节点对应的文档类型
-	Name    string    `json:"name"`
-	URL     string    `json:"url,omitempty"`
+	ID       string    `json:"id"`
+	Source   string    `json:"source"`             // drive | wiki
+	Kind     string    `json:"kind"`               // folder | file | space | node
+	Token    string    `json:"token"`              // 云盘 token；知识库为 node_token（space 时为空）
+	SpaceID  string    `json:"space_id,omitempty"` // 知识库空间 ID
+	ObjType  string    `json:"obj_type,omitempty"` // 知识库节点对应的文档类型
+	Name     string    `json:"name"`
+	URL      string    `json:"url,omitempty"`
 	IsGlobal bool      `json:"is_global,omitempty"`
-	AddedAt time.Time `json:"added_at"`
+	AddedAt  time.Time `json:"added_at"`
 }
 
 // Project 项目（类租户架构）：支持多项目隔离，每个项目独立配置飞书群、多维表格与工作区默认文件
 type Project struct {
-	ID          string            `json:"id"`
-	Name        string            `json:"name"`
-	Description string            `json:"description,omitempty"`
-	Icon        string            `json:"icon,omitempty"`
-	GroupChatID string            `json:"group_chat_id,omitempty"`
-	GroupName   string            `json:"group_name,omitempty"`
-	AppToken    string            `json:"app_token,omitempty"`
-	TableID     string            `json:"table_id,omitempty"`
-	GlobalLinks []WorkspaceLink   `json:"global_links,omitempty"` // 项目级默认全局工作区文件/文件夹
-	CreatedAt   time.Time         `json:"created_at"`
-	UpdatedAt   time.Time         `json:"updated_at"`
+	ID          string          `json:"id"`
+	Name        string          `json:"name"`
+	Description string          `json:"description,omitempty"`
+	Icon        string          `json:"icon,omitempty"`
+	GroupChatID string          `json:"group_chat_id,omitempty"`
+	GroupName   string          `json:"group_name,omitempty"`
+	AppToken    string          `json:"app_token,omitempty"`
+	TableID     string          `json:"table_id,omitempty"`
+	GlobalLinks []WorkspaceLink `json:"global_links,omitempty"` // 项目级默认全局工作区文件/文件夹
+	CreatedAt   time.Time       `json:"created_at"`
+	UpdatedAt   time.Time       `json:"updated_at"`
 }

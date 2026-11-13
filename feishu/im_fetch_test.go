@@ -147,7 +147,7 @@ func TestFetchThreadIncremental_NewestFirstStopsAtSince(t *testing.T) {
 				t.Errorf("第二页应带 page_token=p2, got %q", q.Get("page_token"))
 			}
 			writeJSON(w, 200, map[string]any{"code": 0, "data": map[string]any{"has_more": true, "page_token": "p3",
-				"items": []any{msg("om_3", 1700000001, "边界"), msg("om_2", 1700000000, "旧"), msg("om_1", 1699999999, "更旧")}}})
+				"items": []any{map[string]any{"message_id": "om_3", "msg_type": "text", "create_time": "1700000001500", "body": map[string]any{"content": `{"text":"边界"}`}}, msg("om_2", 1700000000, "旧"), msg("om_1", 1699999999, "更旧")}}})
 		default:
 			t.Errorf("越过 since 后不应再翻页")
 			writeJSON(w, 200, map[string]any{"code": 0, "data": map[string]any{"has_more": false}})
@@ -212,7 +212,7 @@ func TestFetchThreadIncremental_FetchesMissingRoot(t *testing.T) {
 	if atomic.LoadInt32(&rootCalls) != 1 {
 		t.Fatalf("缺少根消息时应补拉一次，rootCalls=%d", rootCalls)
 	}
-	if len(msgs) != 2 || msgs[0].ID != "om_2" || msgs[1].ID != "om_root" {
+	if len(msgs) != 2 || msgs[0].ID != "om_root" || msgs[1].ID != "om_2" {
 		t.Fatalf("应同时包含回复和根消息: %+v", msgs)
 	}
 }

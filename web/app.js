@@ -45,6 +45,7 @@ const state = {
   userAvatars: {}, // 飞书通讯录人员头像字典 { [name/id]: avatar_url }
   userAuth: null, // 当前飞书个人授权用户（不含令牌）
   feishuAuth: null, // /api/feishu/auth/status 的完整 data
+  statusOptionIDs: {},
   statusOptions: [], // 多维表格「开发状态」列真实选项（/api/bitable/status-options）
   statusField: '', // 状态列名（来自 /api/bitable/status-options 的 field）
   devDoc: null, // 本人私密云文档状态 { exists, url, created_at }
@@ -1066,25 +1067,8 @@ async function init() {
   state.msgPollTimer = setInterval(pollActiveConversation, MSG_POLL_TICK);
   state.convListPollTimer = setInterval(pollConversationList, CONV_LIST_POLL_INTERVAL);
 
-  // 监听 OAuth 授权完成消息
-  window.addEventListener('message', async (e) => {
-    if (e.data?.type === 'FEISHU_AUTH_SUCCESS') {
-      await loadFeishuAuthStatus();
-      await refreshBitableData();
-      showToast(`飞书个人身份授权成功！已绑定用户【${e.data.name || '开发者'}】，已自动以个人权限重新同步多维表格开发清单。`, 'success');
-    }
-  });
+  window.addEventListener('message', onFeishuOAuthMessage);
 
-  // 处理全页面重定向授权回调
-  if (window.location.search.includes('auth_success=1')) {
-    history.replaceState(null, '', window.location.pathname);
-    await loadFeishuAuthStatus();
-    await refreshBitableData();
-    showToast('飞书个人身份授权成功！已自动为您切换为个人身份并重新同步多维表格开发清单。', 'success');
-  }
-
-  // 动态更新重定向 URL 示例展示
-  // 回调地址以服务端配置为准（loadFeishuAuthStatus 中回填）
 }
 
 // 事件绑定
@@ -1487,6 +1471,10 @@ async function refreshBitableData() {
   try {
     const { json } = await apiFetch('/api/tasks-sync?force=true', { method: 'POST', timeout: 180000 });
     if (json.code === 0) {
+      if (json.data?.skipped) {
+        showToast(json.msg, 'info');
+        return;
+      }
       if (json.data?.fields) {
         state.bitableFields = json.data.fields;
       }
@@ -2569,6 +2557,7 @@ async function loadStatusOptions() {
     const { json } = await apiFetch('/api/bitable/status-options');
     if (json.code === 0 && json.data) {
       state.statusOptions = Array.isArray(json.data.options) ? json.data.options.filter(o => typeof o === 'string' && o.trim()) : [];
+      state.statusOptionIDs = json.data.option_ids || {};
       state.statusField = json.data.field || '';
       return;
     }
@@ -2659,10 +2648,11 @@ async function changeTaskStatusOption(taskId, option, selectEl) {
   statusUpdating.add(taskId);
   if (selectEl) selectEl.disabled = true;
   try {
+    const optionID = Object.hasOwn(state.statusOptionIDs, option) ? state.statusOptionIDs[option] : option;
     const { status, json } = await apiFetch(`/api/tasks/${encodeURIComponent(taskId)}/status`, {
       method: 'PUT',
       timeout: 30000,
-      body: JSON.stringify({ status_option: option, sync_to_bitable: true })
+      body: JSON.stringify({ status_option: optionID, sync_to_bitable: true })
     });
     if (json.code === 0) {
       applyUpdatedTask(taskId, json.data, option);
@@ -2759,6 +2749,15 @@ function formatFieldValue(v) {
         return String(item);
       }).filter(s => s && s.trim() !== '');
       return items.length > 0 ? items.join(', ') : '-';
+    }
+    if (Object.hasOwn(v, 'value')) {
+      const values = Array.isArray(v.value) ? v.value : [v.value];
+      for (const item of values) {
+        if (typeof item === 'number' && v.type !== 5 && v.type !== 1001 && v.type !== 1002) return String(item);
+        const formatted = formatFieldValue(item);
+        if (formatted !== '-') return formatted;
+      }
+      return '-';
     }
     if (v.text) return v.text;
     if (v.name) return v.name;
@@ -6025,10 +6024,12 @@ async function loadFeishuAuthStatus() {
     const { json } = await apiFetch('/api/feishu/auth/status');
     if (json.code === 0 && json.data) {
       renderFeishuAuthStatus(json.data);
+      return json.data;
     }
   } catch (err) {
     console.error('获取飞书个人授权状态失败:', err);
   }
+  return null;
 }
 
 // 日期 + 时间（zh-CN 24 小时制）
@@ -6278,6 +6279,20 @@ async function rotateDevDoc(btn) {
   }
 }
 
+let feishuOAuthWindow = null;
+let feishuOAuthOrigin = '';
+
+async function onFeishuOAuthMessage(event) {
+  if (!feishuOAuthWindow || event.source !== feishuOAuthWindow ||
+      event.origin !== feishuOAuthOrigin || event.data?.type !== 'FEISHU_AUTH_SUCCESS') return;
+  feishuOAuthWindow = null;
+  feishuOAuthOrigin = '';
+  const status = await loadFeishuAuthStatus();
+  if (status?.is_authorized && !status.need_reauth) {
+    showToast('飞书个人身份授权成功', 'success');
+  }
+}
+
 // 唤起飞书 OAuth2 授权窗口
 async function startFeishuOAuth(btn) {
   const button = btn instanceof HTMLElement ? btn : el.btnStartOAuth;
@@ -6287,9 +6302,10 @@ async function startFeishuOAuth(btn) {
 
   try {
     // 回调地址由服务端按配置固定（须与飞书开放平台登记的重定向 URL 逐字一致），前端不再按 origin 拼装
-    const { json } = await apiFetch('/api/feishu/oauth/url');
+    const { json } = await apiFetch('/api/feishu/oauth/url?origin=' + encodeURIComponent(window.location.origin));
     if (json.code === 0 && json.data?.url && isSafeUrl(json.data.url)) {
       const authUrl = json.data.url;
+      const callbackOrigin = new URL(json.data.redirect_uri).origin;
       const width = 640;
       const height = 720;
       const left = Math.max(0, (window.screen.width - width) / 2);
@@ -6297,6 +6313,9 @@ async function startFeishuOAuth(btn) {
       const popup = window.open(authUrl, 'feishu_oauth_window', `width=${width},height=${height},left=${left},top=${top},toolbar=no,menubar=no`);
       if (!popup || popup.closed || typeof popup.closed === 'undefined') {
         window.location.href = authUrl;
+      } else {
+        feishuOAuthWindow = popup;
+        feishuOAuthOrigin = callbackOrigin;
       }
     } else {
       showToast('获取飞书授权地址失败: ' + (json.msg || '未知错误'), 'error');
@@ -6329,8 +6348,7 @@ async function saveManualToken() {
     if (json.code === 0) {
       el.inputManualToken.value = '';
       await loadFeishuAuthStatus();
-      await refreshBitableData();
-      showToast(`飞书个人令牌验证绑定成功！\n已关联用户：${json.data?.name || '开发者'} (${json.data?.open_id || '-'})\n已自动以个人身份权限重新同步多维表格开发清单。`, 'success');
+      showToast('飞书个人令牌验证绑定成功', 'success');
     } else {
       showToast('令牌验证失败: ' + json.msg, 'error');
     }
