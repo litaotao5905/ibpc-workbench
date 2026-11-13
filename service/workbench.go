@@ -664,6 +664,8 @@ func (s *WorkbenchService) DispatchTask(actor Actor, req model.DispatchTaskReq) 
 		secureDoc = doc
 	}
 
+	req.InitialPrompt = s.appendSkillLines(actor, req.InitialPrompt, req.SkillIDs)
+
 	var rootMsgID, threadID string
 
 	if !snap.Server.Mock && snap.Feishu.AppID != "" && snap.Feishu.GroupChatID != "" {

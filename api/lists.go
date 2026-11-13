@@ -104,6 +104,28 @@ func (h *Handler) handleListByID(w http.ResponseWriter, r *http.Request) {
 		h.handleNewListRecord(w, r, id)
 	case "ai-assist":
 		h.handleListAIAssist(w, r, id)
+	case "prompt":
+		// PUT {template}：管理员设置该菜单的默认提示词（开发清单也走这里）
+		if r.Method != http.MethodPut {
+			h.error(w, http.StatusMethodNotAllowed, "Method not allowed")
+			return
+		}
+		if _, ok := h.requireAdmin(w, r); !ok {
+			return
+		}
+		var req struct {
+			Template string `json:"template"`
+		}
+		if err := json.NewDecoder(r.Body).Decode(&req); err != nil {
+			h.error(w, http.StatusBadRequest, "参数解析失败")
+			return
+		}
+		def, err := h.svc.SetListPromptTemplate(id, req.Template)
+		if err != nil {
+			h.error(w, http.StatusBadRequest, err.Error())
+			return
+		}
+		h.json(w, http.StatusOK, map[string]interface{}{"code": 0, "msg": "已保存", "data": map[string]interface{}{"list": def}})
 	case "":
 		h.handleListDef(w, r, id)
 	case "data":

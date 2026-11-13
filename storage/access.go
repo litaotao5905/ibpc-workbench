@@ -301,6 +301,8 @@ func (s *Store) RemoveWorkbenchUser(openID string) error {
 	s.data.DevProfiles = maps.Clone(previous.DevProfiles)
 	s.data.DevDocs = maps.Clone(previous.DevDocs)
 	s.data.ProjectDevProfiles = maps.Clone(previous.ProjectDevProfiles)
+	s.data.PersonalPrompts = maps.Clone(previous.PersonalPrompts)
+	s.data.PersonalSkills = maps.Clone(previous.PersonalSkills)
 	delete(s.data.Users, openID)
 	for id, sess := range s.data.Sessions {
 		if sess != nil && sess.OpenID == openID {
@@ -311,6 +313,8 @@ func (s *Store) RemoveWorkbenchUser(openID string) error {
 	delete(s.data.DevProfiles, openID)
 	delete(s.data.DevDocs, openID)
 	delete(s.data.ProjectDevProfiles, openID)
+	delete(s.data.PersonalPrompts, openID)
+	delete(s.data.PersonalSkills, openID)
 	if s.data.UserAuth != nil && s.data.UserAuth.OpenID == openID {
 		s.data.UserAuth = nil
 	}

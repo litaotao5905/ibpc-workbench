@@ -173,6 +173,11 @@ func (h *Handler) RegisterRoutes(mux *http.ServeMux) {
 		{"/api/project-users", (*Handler).handleProjectUsers, false},
 		{"/api/feishu/chats", (*Handler).handleFeishuChats, false},
 		{"/api/lists-reorder", (*Handler).handleListsReorder, false},
+		// 个人中心 · 项目配置：我的提示词 / 我的 Skill（按项目，X-Workbench-Project 指定）、跨项目复制开发机与 Git
+		{"/api/my/prompts", (*Handler).handleMyPrompts, false},
+		{"/api/my/skills", (*Handler).handleMySkills, false},
+		{"/api/my/skills/", (*Handler).handleMySkillByID, false},
+		{"/api/project-profile/copy", (*Handler).handleProjectProfileCopy, false},
 		{"/api/list-items", (*Handler).handleListItems, false},
 
 		// 通用 AI 能力配置（管理员）
@@ -242,7 +247,7 @@ func (h *Handler) guard(next http.HandlerFunc, public bool) http.HandlerFunc {
 		// 附件上传：multipart、体积上限由处理函数按飞书限制自行控制，读写超时放宽到 3 分钟
 		isUpload := r.Method == http.MethodPost && strings.HasPrefix(r.URL.Path, "/api/conversations/") && strings.HasSuffix(r.URL.Path, "/send")
 		mediaType, _, _ := mime.ParseMediaType(r.Header.Get("Content-Type"))
-		isListUpload := r.Method == http.MethodPost && mediaType == "multipart/form-data" && isNewListRecordPath(r.URL.Path)
+		isListUpload := r.Method == http.MethodPost && mediaType == "multipart/form-data" && (isNewListRecordPath(r.URL.Path) || r.URL.Path == "/api/my/skills")
 		if isUpload || isListUpload {
 			rc := http.NewResponseController(w)
 			_ = rc.SetReadDeadline(time.Now().Add(syncWriteTimeout))
@@ -325,7 +330,8 @@ func isLocalRead(r *http.Request) bool {
 		// 注：/api/feishu/auth/status 依赖中间件按登录用户装载令牌（AuthInfo/GetUserAuth），不能放进来。
 		"/api/conversations", "/api/conversation-pins",
 		"/api/lists", "/api/list-items",
-		"/api/dev-doc", "/api/workspace/links", "/api/workspace/browse":
+		"/api/dev-doc", "/api/workspace/links", "/api/workspace/browse",
+		"/api/my/prompts", "/api/my/skills":
 		return true
 	default:
 		// 清单详情/数据（/api/lists/<id>、/api/lists/<id>/data）只读缓存；POST 的 /sync 走不到这里。

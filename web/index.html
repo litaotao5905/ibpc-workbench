@@ -6,8 +6,8 @@
   <meta name="format-detection" content="telephone=no">
   <meta name="theme-color" content="#3370FF">
   <title>iBPC 开发工作台 - 百胜集团人才发展与蓝筹数字化系统</title>
-  <link rel="stylesheet" href="/style.css?v=20261113q48e">
-  <link rel="stylesheet" href="/mobile.css?v=20261113q47">
+  <link rel="stylesheet" href="/style.css?v=20261113q49a">
+  <link rel="stylesheet" href="/mobile.css?v=20261113q49a">
   <link rel="icon" type="image/png" sizes="32x32" href="/favicon-yumchina.png?v=20261102yum">
   <link rel="icon" type="image/png" sizes="64x64" href="/icons/icon-64.png?v=20261102yum">
   <link rel="icon" type="image/png" sizes="192x192" href="/icons/icon-192.png?v=20261102yum">
@@ -68,9 +68,9 @@
       </nav>
 
       <div class="sidebar-footer">
-        <div class="dev-status-card" id="sidebarDevCard" data-tooltip="开发机与 Git" aria-label="开发机与 Git 配置" role="button" tabindex="0">
+        <div class="dev-status-card" id="sidebarDevCard" data-tooltip="个人中心 · 开发机与 Git" aria-label="个人中心 · 开发机与 Git" role="button" tabindex="0">
           <span class="status-indicator-dot"></span>
-          <span class="dev-mini-label">开发机</span>
+          <span class="dev-mini-label">个人中心</span>
           <div class="card-text">
             <span class="host-name" id="sbHostText">10.211.55.10</span>
             <span class="branch-name" id="sbBranchText">main</span>
@@ -463,9 +463,8 @@
 
         <div class="settings-content-wrapper">
           <div class="settings-tabs" id="settingsTabs">
-            <button class="settings-tab-btn active" data-tab="developer" data-settings-scope="personal">默认开发环境</button>
             <button class="settings-tab-btn" data-tab="feishuAuth" data-settings-scope="personal">飞书个人授权</button>
-            <button class="settings-tab-btn" data-tab="projectProfile" data-settings-scope="personal">本项目开发环境</button>
+            <button class="settings-tab-btn active" data-tab="projectCfg" data-settings-scope="personal">项目配置</button>
             <button class="settings-tab-btn admin-only" data-tab="system" data-settings-scope="system">飞书应用</button>
             <button class="settings-tab-btn admin-only" data-settings-scope="system" data-tab="members">成员管理</button>
             <button class="settings-tab-btn admin-only" data-settings-scope="system" data-tab="ai">AI 能力</button>
@@ -474,8 +473,28 @@
 
           <div class="settings-panes-card" id="settingsPanesCard">
             <p class="settings-scope-note" id="settingsScopeNote" hidden></p>
-            <!-- Pane 1: 开发机与 Git -->
-            <div class="pane active" id="settingsPaneDeveloper">
+            <!-- 个人中心 · 项目配置：左侧项目列表，右侧 开发机与 Git / 我的提示词 / 我的 Skill（问题46） -->
+            <div class="pane active" id="settingsPaneProjectCfg">
+              <div class="pc-layout">
+                <aside class="pc-proj-list" id="pcProjList" aria-label="项目列表"></aside>
+                <div class="pc-main">
+                  <div class="pc-head">
+                    <span class="pc-proj-name" id="pcProjName"></span>
+                    <div class="pc-subtabs" role="tablist">
+                      <button type="button" class="pc-subtab active" data-pc-tab="dev">开发机与 Git</button>
+                      <button type="button" class="pc-subtab" data-pc-tab="prompts">我的提示词</button>
+                      <button type="button" class="pc-subtab" data-pc-tab="skills">我的 Skill</button>
+                    </div>
+                  </div>
+                  <div class="pc-sub active" id="pcSubDev">
+                    <div class="pc-copy-bar">
+                      <span class="pc-copy-hint" id="pcDevHint"></span>
+                      <span class="pc-copy-ctrl">
+                        <select id="pcCopyFrom" aria-label="复制来源项目"></select>
+                        <button type="button" class="btn btn-secondary btn-sm" id="pcCopyBtn">从其他项目复制</button>
+                      </span>
+                    </div>
+            <div class="pc-dev-block" id="pcDevDefault">
               <div class="security-banner">
                 <svg class="banner-icon" width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round"><path d="M12 22s8-4 8-10V5l-8-3-8 3v7c0 6 8 10 8 10z"></path></svg>
                 <div class="banner-text">
@@ -538,22 +557,62 @@
               </section>
             </div>
 
-            <div class="pane" id="settingsPaneProjectProfile">
+            <div class="pc-dev-block" id="pcDevProject" hidden>
               <p class="section-intro" id="projectProfileTitle"></p>
               <div class="form-grid-2">
-                <div class="form-group"><label for="projectProfileName">开发人员筛选标识</label><input id="projectProfileName" type="text" placeholder="留空沿用个人默认标识"></div>
-                <div class="form-group"><label for="projectProfileHost">项目专属开发机</label><input id="projectProfileHost" type="text" placeholder="留空沿用默认开发机"></div>
+                <div class="form-group"><label for="projectProfileName">开发人员筛选标识</label><input id="projectProfileName" type="text" placeholder="留空沿用默认项目的标识"></div>
+                <div class="form-group"><label for="projectProfileHost">项目专属开发机</label><input id="projectProfileHost" type="text" placeholder="留空沿用默认项目的开发机"></div>
                 <div class="form-group"><label for="projectProfilePort">SSH 端口</label><input id="projectProfilePort" type="number" placeholder="22"></div>
                 <div class="form-group"><label for="projectProfileUser">SSH 账号</label><input id="projectProfileUser" type="text"></div>
                 <div class="form-group"><label for="projectProfilePassword">SSH 密码</label><input id="projectProfilePassword" type="password" autocomplete="new-password" placeholder="保持不变请留空"></div>
                 <div class="form-group"><label for="projectProfileKey">SSH 私钥</label><textarea id="projectProfileKey" rows="2" autocomplete="off" placeholder="保持不变请留空"></textarea></div>
                 <div class="form-group"><label for="projectProfileDir">远程工作目录</label><input id="projectProfileDir" type="text"></div>
-                <div class="form-group form-group-check"><label class="form-check"><input id="projectUseDefaultHost" type="checkbox"> 沿用个人默认开发机</label></div>
+                <div class="form-group form-group-check"><label class="form-check"><input id="projectUseDefaultHost" type="checkbox"> 沿用默认项目的开发机</label></div>
               </div>
               <section class="form-section">
                 <div class="form-section-head"><h4>项目专属 Git 仓库与凭据</h4><button type="button" class="btn btn-secondary btn-sm" data-repo-add>＋ 添加仓库</button></div>
                 <div id="projectProfileRepos" class="repo-list"></div>
               </section>
+            </div>
+                  </div>
+                  <div class="pc-sub" id="pcSubPrompts">
+                    <p class="form-hint pc-intro">每个发起会话的位置可设自己的提示词：优先用「我的提示词」，留空则用管理员在菜单管理里配置的提示词，再没有则用系统默认。变量只能引用该菜单多维表格里已同步的字段。</p>
+                    <div class="pc-prompt-layout">
+                      <div class="pc-menu-list" id="pcPromptMenus"></div>
+                      <div class="pc-prompt-editor" id="pcPromptEditor">
+                        <h4 class="form-section-title" id="pcPromptTitle"></h4>
+                        <div class="form-group">
+                          <label>管理员默认提示词 <span class="label-sub">（只读）</span></label>
+                          <pre class="pc-tpl-ro" id="pcPromptAdmin"></pre>
+                        </div>
+                        <div class="form-group">
+                          <label for="pcPromptText">我的提示词 <span class="label-sub">留空=沿用默认；点击下方标签插入变量</span></label>
+                          <div class="gl-prompt-vars" id="pcPromptVars"></div>
+                          <textarea id="pcPromptText" rows="9" placeholder="例：【{_清单名称}】{标题}&#10;请先阅读需求，再给出实现方案："></textarea>
+                          <small class="form-hint pc-err" id="pcPromptErr" hidden></small>
+                        </div>
+                        <div class="form-group">
+                          <label>发起时默认附带的 Skill <span class="label-sub">（发起弹窗里还可以再勾选或取消）</span></label>
+                          <div class="repo-check-list" id="pcPromptSkills"></div>
+                        </div>
+                        <div class="pc-actions">
+                          <button type="button" class="btn btn-secondary btn-sm" id="pcPromptReset">恢复默认</button>
+                          <button type="button" class="btn btn-primary btn-sm" id="pcPromptSave">保存</button>
+                        </div>
+                      </div>
+                    </div>
+                  </div>
+                  <div class="pc-sub" id="pcSubSkills">
+                    <p class="form-hint pc-intro">上传的 Skill 文件存到你本人飞书云盘的「呆呆鸟附件缓存」文件夹；发起会话时勾选的 Skill 会以链接形式附在首条指令末尾。只在当前项目可用。</p>
+                    <form class="pc-skill-upload" id="pcSkillForm">
+                      <input type="text" id="pcSkillName" maxlength="40" placeholder="名称（留空用文件名）" />
+                      <input type="file" id="pcSkillFile" />
+                      <button type="submit" class="btn btn-primary btn-sm" id="pcSkillUpload">上传</button>
+                    </form>
+                    <div id="pcSkillTable"></div>
+                  </div>
+                </div>
+              </div>
             </div>
             <div class="pane admin-only" id="settingsPaneSystem">
               <div class="form-grid-2">
@@ -911,7 +970,7 @@
             <input type="text" id="dispConvTitle" maxlength="80" placeholder="如：架构设计方案讨论（≤80 字）" />
           </div>
           <div class="form-group">
-            <label id="dispPromptLabel" for="dispPrompt">首次协同指令 / 提问内容：</label>
+            <div class="label-row"><label id="dispPromptLabel" for="dispPrompt">首次协同指令 / 提问内容：</label><span class="label-sub" id="dispPromptSource"></span></div>
             <textarea id="dispPrompt" rows="6" placeholder="以你本人身份发到飞书项目群话题的第一条消息，写明需要协助的具体研发事项..."></textarea>
           </div>
           <div class="checkbox-group">
@@ -923,6 +982,10 @@
           <div class="form-group disp-repo-group" id="dispRepoGroup" hidden>
             <label>本次涉及的仓库 <span class="label-sub">（群话题里只写仓库名称）</span></label>
             <div class="repo-check-list" id="dispRepoList"></div>
+          </div>
+          <div class="form-group disp-repo-group" id="dispSkillGroup" hidden>
+            <label>附带 Skill <span class="label-sub">（链接追加在指令末尾，可在个人中心维护）</span></label>
+            <div class="repo-check-list" id="dispSkillList"></div>
           </div>
           <div class="dev-doc-card dev-doc-card-modal" id="dispDevDocCard">
             <div class="dev-doc-main">
@@ -951,7 +1014,20 @@
   </div>
 
   <script src="/file-preview.js"></script>
-  <script src="/app.js?v=20261113q48e"></script>
-  <script src="/mobile.js?v=20261113q48e"></script>
+  <script src="/app.js?v=20261113q49a"></script>
+  <script src="/mobile.js?v=20261113q49a"></script>
+  <dialog id="pcAdminPromptDialog" class="pc-admin-dialog">
+    <form method="dialog" id="pcAdminPromptForm">
+      <h3 id="pcAdminPromptTitle">默认提示词</h3>
+      <p class="form-hint">成员未配置「我的提示词」时用这里的内容；留空=系统默认。只能引用该菜单已同步的字段与系统变量。</p>
+      <div class="gl-prompt-vars" id="pcAdminPromptVars"></div>
+      <textarea id="pcAdminPromptText" rows="10"></textarea>
+      <small class="form-hint pc-err" id="pcAdminPromptErr" hidden></small>
+      <div class="pc-actions">
+        <button type="button" class="btn btn-secondary btn-sm" id="pcAdminPromptCancel">取消</button>
+        <button type="button" class="btn btn-primary btn-sm" id="pcAdminPromptSave">保存</button>
+      </div>
+    </form>
+  </dialog>
 </body>
 </html>
