@@ -1162,7 +1162,22 @@ function bindEvents() {
     if (e.key === 'Escape' && el.dispatchModal.style.display !== 'none') {
       closeDispatchModal();
     }
-    if (e.key === 'Escape') setTopicBindMenu(false);
+    if (e.key === 'Escape') { setTopicBindMenu(false); setTopicSrcMenu(false); }
+  });
+  document.getElementById('topicSrcChip')?.addEventListener('click', (e) => {
+    e.stopPropagation();
+    setTopicSrcMenu(!!document.getElementById('topicSrcMenu')?.hidden);
+  });
+  document.getElementById('topicSrcSearch')?.addEventListener('input', () => renderTopicSrcList());
+  document.getElementById('topicSrcList')?.addEventListener('click', (e) => {
+    const b = e.target.closest('[data-src-list]');
+    if (b) openTopicSrcItem(b.dataset.srcList, b.dataset.srcTitle);
+  });
+  document.addEventListener('click', (e) => {
+    if (!e.target.isConnected) return;
+    const bar = document.getElementById('topicSrcBar');
+    if (!bar || bar.hidden || bar.contains(e.target)) return;
+    setTopicSrcMenu(false);
   });
   if (el.topicBindChip) {
     el.topicBindChip.addEventListener('click', (e) => {
@@ -3055,13 +3070,84 @@ function renderTopicBinding() {
   if (el.topicBindMenu && !el.topicBindMenu.hidden) renderTopicBindPicker();
 }
 
-// 话题标题旁：可配置清单来源条目（只读）
+// 话题标题旁：可配置清单来源条目（只读）。条目可能很多（问题 44），收成一个胶囊 + 下拉浮层
+function srcItemTitle(it) {
+  return it.title || (state.listItems || []).find(x => x.list_id === it.list_id && x.record_id === it.record_id)?.title || '（无标题）';
+}
 function renderTopicSources(conv) {
-  const box = document.getElementById('topicSrcTags');
-  if (!box) return;
+  const bar = document.getElementById('topicSrcBar');
+  if (!bar) return;
   const items = convSourceItems(conv);
-  box.hidden = !items.length;
-  box.innerHTML = items.map(it => `<span class="thread-bind-pill thread-src-pill" title="关联条目">${escapeHTML(srcItemText(it))}</span>`).join('');
+  const sig = conv ? conv.id + '|' + items.map(dispItemKey).join(',') : '';
+  if (state.topicSrcSig !== sig) {
+    state.topicSrcSig = sig;
+    setTopicSrcMenu(false);
+  }
+  bar.hidden = !items.length;
+  if (!items.length) return;
+  const first = srcItemText(items[0]);
+  const lists = [...new Set(items.map(it => it.list_id))];
+  // 多条时只显示「清单名 · N 项」，避免长标题把数量挤掉
+  document.getElementById('topicSrcCurrent').textContent = items.length === 1 ? first
+    : `${lists.length === 1 ? listNameOf(lists[0]) : '清单条目'} · ${items.length} 项`;
+  const chip = document.getElementById('topicSrcChip');
+  chip.title = `本话题关联 ${items.length} 个清单条目，点击查看：\n` + items.slice(0, 20).map(srcItemText).join('\n') + (items.length > 20 ? `\n…… 共 ${items.length} 项` : '');
+  if (!document.getElementById('topicSrcMenu').hidden) renderTopicSrcList();
+}
+
+function setTopicSrcMenu(open) {
+  const menu = document.getElementById('topicSrcMenu');
+  const chip = document.getElementById('topicSrcChip');
+  if (!menu || !chip) return;
+  const wasOpen = !menu.hidden;
+  menu.hidden = !open;
+  chip.setAttribute('aria-expanded', open ? 'true' : 'false');
+  if (open) {
+    const search = document.getElementById('topicSrcSearch');
+    if (!wasOpen && search) {
+      search.value = '';
+      if (!window.matchMedia('(max-width: 768px)').matches) search.focus();
+    }
+    renderTopicSrcList();
+  }
+}
+
+// 浮层列表：按清单分组，组内保持关联顺序；点一行跳到对应清单并按标题筛出该条
+function renderTopicSrcList() {
+  const box = document.getElementById('topicSrcList');
+  if (!box) return;
+  const items = convSourceItems(currentConv());
+  const q = String(document.getElementById('topicSrcSearch')?.value || '').trim().toLowerCase();
+  const groups = new Map();
+  items.forEach(it => {
+    const title = srcItemTitle(it);
+    const name = listNameOf(it.list_id);
+    if (q && !title.toLowerCase().includes(q) && !name.toLowerCase().includes(q)) return;
+    if (!groups.has(it.list_id)) groups.set(it.list_id, { name, rows: [] });
+    groups.get(it.list_id).rows.push({ it, title });
+  });
+  let shown = 0;
+  let html = '';
+  groups.forEach((g, listId) => {
+    shown += g.rows.length;
+    html += `<div class="topic-src-group">${escapeHTML(g.name)} · ${g.rows.length}</div>`;
+    html += g.rows.map(({ it, title }) => `<button type="button" class="topic-src-opt" role="listitem" data-src-list="${escapeHTML(listId)}" data-src-title="${escapeHTML(title)}" title="${escapeHTML(title)}\n点击打开所在清单"><span>${escapeHTML(title)}</span></button>`).join('');
+  });
+  box.innerHTML = html || `<div class="topic-bind-empty">${q ? '没有匹配的条目' : '没有关联条目'}</div>`;
+  const foot = document.getElementById('topicSrcFoot');
+  if (foot) foot.textContent = q ? `匹配 ${shown} / 共 ${items.length} 项` : `共 ${items.length} 项 · 点击条目打开所在清单`;
+}
+
+function openTopicSrcItem(listId, title) {
+  setTopicSrcMenu(false);
+  if (!glDef(listId)) { showToast('该清单已删除或无权查看', 'error'); return; }
+  switchView('list:' + listId);
+  // glOpen 切换清单时会清空搜索，这里在它之后按标题筛出该条
+  gl.search = String(title || '').trim().toLowerCase();
+  gl.page = 1;
+  const s = document.getElementById('glSearch');
+  if (s) s.value = title || '';
+  glRender();
 }
 
 // 绑定弹窗：已选小标签 + 搜索 + 复选框列表（选择先暂存，点「保存」才提交）
@@ -3305,14 +3391,16 @@ function syncChatTopTaskInfo(task) {
         : '修改开发状态并回写多维表格「开发清单」';
     }
   } else {
-    // 通用协同模式 (无关联开发项)
+    // 通用协同模式 (无关联开发项)；只关联了可配置清单条目时按清单显示，不再标成「通用协同 / 自由问答」
+    const srcItems = convSourceItems(currentConv());
+    const srcLists = [...new Set(srcItems.map(it => it.list_id))];
     if (el.chatTaskCode) {
-      el.chatTaskCode.textContent = '通用协同';
+      el.chatTaskCode.textContent = !srcItems.length ? '通用协同' : srcLists.length === 1 ? listNameOf(srcLists[0]) : '清单条目';
       el.chatTaskCode.style.display = 'inline-flex';
     }
     if (el.chatTaskModule) {
       el.chatTaskModule.textContent = '自由问答';
-      el.chatTaskModule.style.display = 'inline-flex';
+      el.chatTaskModule.style.display = srcItems.length ? 'none' : 'inline-flex';
     }
     if (el.chatTaskAssignee) {
       el.chatTaskAssignee.textContent = '全体研发团队';

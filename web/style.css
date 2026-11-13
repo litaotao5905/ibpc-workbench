@@ -2332,7 +2332,18 @@ body.img-viewer-open { overflow: hidden; }
 .gl-conv-pop { position: fixed; z-index: 2000; background: #fff; border: 1px solid #e5e7eb; border-radius: 8px; box-shadow: 0 8px 24px rgba(0,0,0,.12); padding: 6px; min-width: 220px; max-width: 360px; max-height: 300px; overflow: auto; }
 .gl-conv-pop button { display: block; width: 100%; text-align: left; border: 0; background: none; padding: 6px 8px; border-radius: 6px; cursor: pointer; font-size: 13px; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
 .gl-conv-pop button:hover { background: #f3f4f6; }
-.topic-src-tags { display: inline-flex; flex-wrap: wrap; gap: 4px; margin-left: 6px; }
+/* 会话头部：关联的清单条目收成一个下拉（问题 44：条目多时不再铺满标题区） */
+.topic-src { max-width: min(260px, 32%); }
+.topic-src-chip { max-width: 100%; }
+.topic-src-menu { width: min(380px, calc(100vw - 32px)); }
+.topic-src-list { max-height: 320px; overflow-y: auto; }
+.topic-src-group { position: sticky; top: 0; z-index: 1; padding: 6px 10px 4px; background: var(--surface); color: var(--text-3); font-size: 12px; border-bottom: 1px solid var(--border); }
+.topic-src-opt { display: flex; align-items: center; gap: 8px; width: 100%; padding: 7px 10px; border: 0; border-bottom: 1px solid var(--border); background: none; text-align: left; cursor: pointer; font-size: 13px; color: var(--text); }
+.topic-src-opt:last-child { border-bottom: 0; }
+.topic-src-opt:hover { background: var(--bg-hover); }
+.topic-src-opt span { min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.topic-src-foot { color: var(--text-3); font-size: 12px; }
+.topic-src-foot:empty { display: none; }
 .thread-src-pill { max-width: 180px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 
 /* 会话右侧「文件」页签 */
