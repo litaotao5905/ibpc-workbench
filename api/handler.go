@@ -173,6 +173,9 @@ func (h *Handler) RegisterRoutes(mux *http.ServeMux) {
 		{"/api/media-proxy", h.handleMediaProxy, false},
 		{"/api/lists", h.handleLists, false},
 		{"/api/lists/", h.handleListByID, false},
+		{"/api/projects", h.handleProjects, false},
+		{"/api/projects/global-links", h.handleProjectGlobalLinkAdd, false},
+		{"/api/projects/global-links/remove", h.handleProjectGlobalLinkRemove, false},
 		{"/api/lists-reorder", h.handleListsReorder, false},
 		{"/api/list-items", h.handleListItems, false},
 
@@ -1593,7 +1596,15 @@ func (h *Handler) handleWorkspaceLinks(w http.ResponseWriter, r *http.Request) {
 	actor := service.ActorFromUser(userFrom(r))
 	switch r.Method {
 	case http.MethodGet:
-		list, err := h.svc.GetWorkspaceLinks(actor, r.URL.Query().Get("scope"))
+		projID := r.URL.Query().Get("project_id")
+		scope := r.URL.Query().Get("scope")
+		var list []model.WorkspaceLink
+		var err error
+		if projID != "" {
+			list, err = h.svc.GetMergedWorkspaceLinks(actor, projID, scope)
+		} else {
+			list, err = h.svc.GetWorkspaceLinks(actor, scope)
+		}
 		if err != nil {
 			h.error(w, http.StatusBadRequest, err.Error())
 			return

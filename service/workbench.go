@@ -65,6 +65,7 @@ var errActorLockBusy = errors.New("飞书令牌锁正忙，本轮跳过")
 type WorkbenchService struct {
 	cfg            *config.AppConfig
 	store          *storage.Store
+	projectStore   *storage.ProjectStore
 	client         *feishu.Client
 	bitableService *feishu.BitableService
 	imService      *feishu.IMService
@@ -194,6 +195,7 @@ func NewWorkbenchService(cfg *config.AppConfig, store *storage.Store) *Workbench
 	svc := &WorkbenchService{
 		cfg:            cfg,
 		store:          store,
+		projectStore:   storage.NewProjectStore(cfg.Server.DataDir),
 		client:         client,
 		bitableService: bitableSvc,
 		imService:      imSvc,

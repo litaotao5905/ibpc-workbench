@@ -2420,3 +2420,91 @@ body.img-viewer-open { overflow: hidden; }
   color: var(--primary, #2563eb);
   border-color: #bfdbfe;
 }
+
+/* 项目配置与工作区全局标签样式 */
+.brand-project-row {
+  margin-bottom: 2px;
+}
+.brand-project-select {
+  background: rgba(255, 255, 255, 0.12);
+  color: #fff;
+  border: 1px solid rgba(255, 255, 255, 0.2);
+  border-radius: 6px;
+  font-size: 14px;
+  font-weight: 600;
+  padding: 3px 8px;
+  outline: none;
+  cursor: pointer;
+  max-width: 150px;
+}
+.brand-project-select option {
+  background: #1e293b;
+  color: #f8fafc;
+}
+.ws-global-tag {
+  display: inline-block;
+  font-size: 11px;
+  line-height: 16px;
+  padding: 0 5px;
+  background: rgba(14, 165, 233, 0.15);
+  color: #0284c7;
+  border: 1px solid rgba(14, 165, 233, 0.3);
+  border-radius: 4px;
+  margin-left: auto;
+  flex-shrink: 0;
+}
+.proj-admin-card {
+  background: var(--bg-card, #ffffff);
+  border: 1px solid var(--border-color, #e2e8f0);
+  border-radius: 8px;
+  padding: 16px;
+  margin-bottom: 16px;
+}
+.proj-admin-card-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  margin-bottom: 12px;
+}
+.proj-admin-card-title {
+  font-size: 15px;
+  font-weight: 600;
+  color: var(--text-primary, #0f172a);
+}
+.proj-admin-card-desc {
+  font-size: 13px;
+  color: var(--text-secondary, #64748b);
+  margin-bottom: 12px;
+}
+.proj-global-links-section {
+  border-top: 1px dashed var(--border-color, #e2e8f0);
+  padding-top: 12px;
+}
+.proj-gl-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  font-size: 13px;
+  font-weight: 500;
+  margin-bottom: 8px;
+}
+.proj-gl-list {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+}
+.proj-gl-item {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  font-size: 13px;
+  background: var(--bg-hover, #f8fafc);
+  padding: 6px 10px;
+  border-radius: 6px;
+}
+.proj-gl-name {
+  flex: 1;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}

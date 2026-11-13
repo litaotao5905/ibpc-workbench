@@ -25,8 +25,12 @@
           <img class="brand-logo-img" src="/brand-yumchina.png?v=20261102yum" width="40" height="40" alt="百胜中国" decoding="async"/>
         </div>
         <div class="brand-title">
-          <h2>iBPC 工作台</h2>
-          <span class="brand-sub">人才发展协同中心</span>
+          <div class="brand-project-row">
+            <select id="sbProjectSelect" class="brand-project-select" title="切换项目">
+              <option value="default">百胜 iBPC</option>
+            </select>
+          </div>
+          <span class="brand-sub" id="sbProjectSub">人才发展协同中心</span>
         </div>
       </div>
 
@@ -439,6 +443,7 @@
             <button class="settings-tab-btn admin-only" data-tab="columns">列显示</button>
             <button class="settings-tab-btn admin-only" data-tab="members">成员管理</button>
             <button class="settings-tab-btn admin-only" data-tab="lists">菜单管理</button>
+            <button class="settings-tab-btn admin-only" data-tab="projects">项目配置</button>
             <button class="settings-tab-btn admin-only" data-tab="ai">AI 能力</button>
           </div>
           <p class="m-admin-desktop-note admin-only">字段映射和成员管理请在桌面浏览器中操作。手机上仍可保存自己的开发机、Git，以及完成飞书个人授权。</p>
@@ -709,6 +714,32 @@
               </form>
               <div id="memberTable" class="member-table-wrap"></div>
             </div>
+            <!-- Pane: 项目配置（类租户与默认工作区） -->
+            <div class="pane admin-only" id="settingsPaneProjects">
+              <p class="section-intro">管理工作台项目（租户）及每个项目的全局默认工作区文件夹/文件。全局默认项对项目所有成员只读可见，成员可在自己的会话中直接浏览使用，并基于个人飞书权限访问。</p>
+              <div class="gl-admin-bar">
+                <button type="button" class="btn btn-primary btn-sm" id="btnProjAdminAdd">＋ 新建项目</button>
+              </div>
+              <div id="projAdminList" class="proj-admin-list"></div>
+
+              <!-- 项目编辑弹窗/表单 -->
+              <form id="projAdminForm" class="gl-admin-form" hidden>
+                <h4 id="projFormTitle">新建项目</h4>
+                <div class="form-group">
+                  <label>项目名称</label>
+                  <input type="text" id="projFName" maxlength="30" placeholder="例：肯德基企微商城" />
+                </div>
+                <div class="form-group">
+                  <label>项目描述</label>
+                  <input type="text" id="projFDesc" placeholder="简要描述该项目范围与背景" />
+                </div>
+                <div class="gl-form-actions">
+                  <button type="button" class="btn btn-secondary btn-sm" id="projFCancel">取消</button>
+                  <button type="submit" class="btn btn-primary btn-sm" id="projFSave">保存项目</button>
+                </div>
+              </form>
+            </div>
+
             <!-- Pane: 菜单管理（可配置清单） -->
             <div class="pane admin-only" id="settingsPaneLists">
               <p class="section-intro">在左侧「开发清单」下方增加只读清单菜单。粘贴多维表格数据表链接（<code>/base/…?table=tbl…</code> 或知识库 <code>/wiki/…?table=tbl…</code>），保存后立即同步一次，之后每 5 分钟后台同步。开发清单固定在第 1 位，不在此管理。</p>

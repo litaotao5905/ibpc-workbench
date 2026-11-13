@@ -1095,6 +1095,8 @@ function bindEvents() {
     if (item) switchView(item.dataset.view);
   });
   bindGenericLists();
+  loadProjects();
+  bindProjectHandlers();
   bindPager();
   bindImgViewer();
   bindDispPicker();
@@ -4576,7 +4578,8 @@ function installFilesHandlers() {
 
 async function wsLoadLinks(scope) {
   try {
-    const { json } = await apiFetch('/api/workspace/links?scope=' + encodeURIComponent(scope));
+    const projId = (state.currentProject && state.currentProject.id) || "default";
+    const { json } = await apiFetch('/api/workspace/links?scope=' + encodeURIComponent(scope) + '&project_id=' + encodeURIComponent(projId));
     WS.links[scope] = json.code === 0 ? (json.data || []) : [];
   } catch (e) { WS.links[scope] = []; }
 }
@@ -4630,7 +4633,7 @@ function wsRowsHTML(ctx, nodes, depth, opts) {
       : `<span class="ws-name" title="${escapeHTML(n.name)}">${escapeHTML(n.name)}</span>`;
     const act = opts.pick
       ? `<button type="button" class="ws-act" data-ws-pick="${escapeHTML(key)}">选择</button>`
-      : (opts.removeId ? `<button type="button" class="ws-act ws-del" data-ws-del="${escapeHTML(opts.removeId)}" data-ws-del-scope="${escapeHTML(opts.scope)}" title="取消关联">×</button>` : '');
+      : (opts.removeId ? `<button type="button" class="ws-act ws-del" data-ws-del="${escapeHTML(opts.removeId)}" data-ws-del-scope="${escapeHTML(opts.scope)}" title="取消关联">×</button>` : (opts.isGlobal ? `<span class="ws-global-tag" title="项目默认全局资料">项目</span>` : ''));
     const dragAttr = (!opts.pick && n.url && n.kind !== 'space') ? ' draggable="true"' : '';
     let html = `<div class="ws-row"${dragAttr} style="padding-left:${6 + depth * 14}px" data-ws-node="${escapeHTML(key)}">${arrow}<span class="ws-ico">${wsIcon(n)}</span>${label}${act}</div>`;
     if (open && n.expandable) {
@@ -4659,7 +4662,7 @@ function renderWorkspace() {
       ? '<div class="ws-hint">加载中…</div>'
       : (list.length ? list.map(l => {
         const n = { name: l.name, source: l.source, kind: l.kind, token: l.token, space_id: l.space_id, obj_type: l.obj_type, url: l.url, expandable: l.kind === 'folder' || l.kind === 'space' || (l.kind === 'node') };
-        const html = wsRowsHTML(sc.scope + '#' + l.id, [n], 0, { removeId: l.id, scope: sc.scope });
+        const html = wsRowsHTML(sc.scope + '#' + l.id, [n], 0, { removeId: l.is_global ? null : l.id, isGlobal: !!l.is_global, scope: sc.scope });
         return html;
       }).join('') : '<div class="ws-hint">还没有关联。点「＋ 关联」选择飞书里的文件夹、文件或知识库。</div>');
     return `<div class="ws-section"><div class="ws-section-head"><span class="ws-section-title">${escapeHTML(sc.title)}</span><button type="button" class="ws-add" data-ws-add="${escapeHTML(sc.scope)}">＋ 关联</button></div>${body}</div>`;
@@ -4723,6 +4726,39 @@ function renderWsPicker() {
 }
 
 async function wsPick(key) {
+  if (WS.picker && WS.picker.scope && WS.picker.scope.startsWith("project:")) {
+    const pid = WS.picker.scope.replace("project:", "");
+    const n = WS.nodes[key];
+    if (!n) return;
+    try {
+      const { json } = await apiFetch("/api/projects/global-links", {
+        method: "POST",
+        body: JSON.stringify({
+          project_id: pid,
+          link: {
+            source: n.source,
+            kind: n.kind,
+            token: n.token || "",
+            space_id: n.space_id || "",
+            obj_type: n.obj_type || "",
+            name: n.name,
+            url: n.url || ""
+          }
+        })
+      });
+      if (json.code === 0) {
+        showToast("已添加到项目默认工作区", "success");
+        closeWsPicker();
+        await loadProjects();
+        return;
+      }
+      showToast("添加失败: " + (json.msg || ""), "error");
+    } catch (err) {
+      showToast("网络错误: " + err.message, "error");
+    }
+    return;
+  }
+
   const n = WS.nodes[key];
   if (!n || !WS.picker) return;
   const scope = WS.picker.scope;
@@ -7165,4 +7201,145 @@ async function glAdminAction(e) {
   else showToast('调整顺序失败: ' + (json.msg || ''), 'error');
   renderNavLists();
   glRenderAdmin();
+}
+
+
+// ================= 项目管理（租户与默认工作区） =================
+const PROJ_STORAGE_KEY = "ibpc_selected_project_id";
+
+async function loadProjects() {
+  try {
+    const { json } = await apiFetch("/api/projects");
+    state.projects = (json.code === 0 && json.data) ? json.data : [];
+  } catch (e) {
+    state.projects = [];
+  }
+  if (!state.projects.length) {
+    state.projects = [{ id: "default", name: "百胜 iBPC", description: "默认主项目" }];
+  }
+  const savedId = localStorage.getItem(PROJ_STORAGE_KEY) || "default";
+  state.currentProject = state.projects.find(p => p.id === savedId) || state.projects[0];
+  renderProjectSelector();
+  renderProjectAdmin();
+}
+
+function renderProjectSelector() {
+  const sel = document.getElementById("sbProjectSelect");
+  if (!sel) return;
+  sel.innerHTML = state.projects.map(p => `<option value="${escapeHTML(p.id)}"${p.id === state.currentProject?.id ? " selected" : ""}>${escapeHTML(p.name)}</option>`).join("");
+  const sub = document.getElementById("sbProjectSub");
+  if (sub && state.currentProject) {
+    sub.textContent = state.currentProject.description || "项目工作台";
+  }
+}
+
+function renderProjectAdmin() {
+  const list = document.getElementById("projAdminList");
+  if (!list) return;
+  list.innerHTML = (state.projects || []).map(p => {
+    const gls = p.global_links || [];
+    const glRows = gls.length ? gls.map(l => `
+      <div class="proj-gl-item">
+        <span class="ws-ico">${wsIcon(l)}</span>
+        <span class="proj-gl-name" title="${escapeHTML(l.name)}">${escapeHTML(l.name)}</span>
+        <button type="button" class="btn btn-secondary btn-sm" data-proj-del-gl="${escapeHTML(l.id)}" data-proj-id="${escapeHTML(p.id)}">移除</button>
+      </div>
+    `).join("") : `<div class="ws-hint">暂无项目级默认文件/文件夹</div>`;
+
+    return `
+      <div class="proj-admin-card" data-proj-card="${escapeHTML(p.id)}">
+        <div class="proj-admin-card-head">
+          <span class="proj-admin-card-title">${escapeHTML(p.name)} ${p.id === "default" ? "<small>(默认)</small>" : ""}</span>
+          <div>
+            <button type="button" class="btn btn-secondary btn-sm" data-proj-add-gl="${escapeHTML(p.id)}">＋ 关联默认工作区</button>
+          </div>
+        </div>
+        <div class="proj-admin-card-desc">${escapeHTML(p.description || "无描述")}</div>
+        <div class="proj-global-links-section">
+          <div class="proj-gl-head"><span>项目全局默认工作区文件夹 / 文件</span></div>
+          <div class="proj-gl-list">${glRows}</div>
+        </div>
+      </div>
+    `;
+  }).join("");
+}
+
+function bindProjectHandlers() {
+  document.getElementById("sbProjectSelect")?.addEventListener("change", (e) => {
+    const pid = e.target.value;
+    state.currentProject = state.projects.find(p => p.id === pid) || state.projects[0];
+    localStorage.setItem(PROJ_STORAGE_KEY, state.currentProject.id);
+    const sub = document.getElementById("sbProjectSub");
+    if (sub) sub.textContent = state.currentProject.description || "项目工作台";
+    // 切换项目后刷新工作区
+    WS.links = {};
+    if (WS.tab === "workspace") renderWorkspace();
+  });
+
+  document.getElementById("btnProjAdminAdd")?.addEventListener("click", () => {
+    const form = document.getElementById("projAdminForm");
+    if (!form) return;
+    document.getElementById("projFormTitle").textContent = "新建项目";
+    document.getElementById("projFName").value = "";
+    document.getElementById("projFDesc").value = "";
+    form.dataset.editId = "";
+    form.hidden = false;
+    document.getElementById("projFName").focus();
+  });
+
+  document.getElementById("projFCancel")?.addEventListener("click", () => {
+    const form = document.getElementById("projAdminForm");
+    if (form) form.hidden = true;
+  });
+
+  document.getElementById("projAdminForm")?.addEventListener("submit", async (e) => {
+    e.preventDefault();
+    const name = document.getElementById("projFName").value.trim();
+    const desc = document.getElementById("projFDesc").value.trim();
+    if (!name) { showToast("项目名称不能为空", "info"); return; }
+    try {
+      const { json } = await apiFetch("/api/projects", {
+        method: "POST",
+        body: JSON.stringify({ name, description: desc }),
+      });
+      if (json.code === 0) {
+        showToast("项目已创建", "success");
+        document.getElementById("projAdminForm").hidden = true;
+        await loadProjects();
+      } else {
+        showToast("保存失败: " + (json.msg || ""), "error");
+      }
+    } catch (err) {
+      showToast("网络异常: " + err.message, "error");
+    }
+  });
+
+  document.getElementById("projAdminList")?.addEventListener("click", async (e) => {
+    const addGl = e.target.closest("[data-proj-add-gl]");
+    if (addGl) {
+      const pid = addGl.dataset.projAddGl;
+      openWsPicker("project:" + pid);
+      return;
+    }
+    const delGl = e.target.closest("[data-proj-del-gl]");
+    if (delGl) {
+      const pid = delGl.dataset.projId;
+      const lid = delGl.dataset.projDelGl;
+      if (!confirm("确认移除该项目的默认工作区项？")) return;
+      try {
+        const { json } = await apiFetch("/api/projects/global-links/remove", {
+          method: "POST",
+          body: JSON.stringify({ project_id: pid, link_id: lid }),
+        });
+        if (json.code === 0) {
+          showToast("已移除项目默认关联", "success");
+          await loadProjects();
+        } else {
+          showToast("移除失败: " + (json.msg || ""), "error");
+        }
+      } catch (err) {
+        showToast("网络异常: " + err.message, "error");
+      }
+    }
+  });
 }

@@ -518,5 +518,21 @@ type WorkspaceLink struct {
 	ObjType string    `json:"obj_type,omitempty"` // 知识库节点对应的文档类型
 	Name    string    `json:"name"`
 	URL     string    `json:"url,omitempty"`
+	IsGlobal bool      `json:"is_global,omitempty"`
 	AddedAt time.Time `json:"added_at"`
+}
+
+// Project 项目（类租户架构）：支持多项目隔离，每个项目独立配置飞书群、多维表格与工作区默认文件
+type Project struct {
+	ID          string            `json:"id"`
+	Name        string            `json:"name"`
+	Description string            `json:"description,omitempty"`
+	Icon        string            `json:"icon,omitempty"`
+	GroupChatID string            `json:"group_chat_id,omitempty"`
+	GroupName   string            `json:"group_name,omitempty"`
+	AppToken    string            `json:"app_token,omitempty"`
+	TableID     string            `json:"table_id,omitempty"`
+	GlobalLinks []WorkspaceLink   `json:"global_links,omitempty"` // 项目级默认全局工作区文件/文件夹
+	CreatedAt   time.Time         `json:"created_at"`
+	UpdatedAt   time.Time         `json:"updated_at"`
 }
