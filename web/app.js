@@ -1209,6 +1209,7 @@ function bindEvents() {
     });
   }
   el.btnConfirmDispatch.addEventListener('click', handleConfirmDispatch);
+  document.getElementById('dispBackgroundBrief').addEventListener('click', appendProjectBackgroundBrief);
   if (el.dispAttachProfile) el.dispAttachProfile.addEventListener('change', syncDispatchRepoVisibility);
   document.addEventListener('click', (e) => {
     if (e.target.closest('[data-repo-add]')) {
@@ -5567,6 +5568,11 @@ function openDispatchModal(opts = {}) {
   loadDevDoc();
   state.dispSkillsTouched = false;
   loadMyPrompts().then(changed => { if (changed && el.dispatchModal.style.display === 'flex') applyDispatchDefaults(); });
+  const project = state.currentProject;
+  document.getElementById('dispBackgroundGroup').hidden = !(project?.background_files?.length || project?.description);
+  state.dispBackgroundRequest = (state.dispBackgroundRequest || 0) + 1;
+  document.getElementById('dispBackgroundBrief').disabled = false;
+  document.getElementById('dispBackgroundBrief').textContent = '提炼项目背景并加入指令';
   el.dispatchModal.style.display = 'flex';
   setTimeout(() => { el.dispConvTitle.focus(); el.dispConvTitle.select(); }, 0);
 }
@@ -5844,6 +5850,29 @@ function updateModalPromptForTask(taskId) {
 
 function closeDispatchModal() {
   el.dispatchModal.style.display = 'none';
+}
+
+async function appendProjectBackgroundBrief(event) {
+  const button = event.currentTarget;
+  const request = state.dispBackgroundRequest;
+  button.disabled = true;
+  button.textContent = '正在整理项目背景…';
+  try {
+    const {json} = await apiFetch('/api/project-background-brief', {method: 'POST', timeout: 34000});
+    if (request !== state.dispBackgroundRequest || el.dispatchModal.style.display !== 'flex') return;
+    if (json.code !== 0) throw new Error(json.msg || '无法整理项目背景');
+    if (json.data?.brief) {
+      el.dispPrompt.value += '\n\n【项目背景参考】\n' + json.data.brief;
+      state.dispPromptTouched = true;
+    }
+  } catch (err) {
+    if (request === state.dispBackgroundRequest && el.dispatchModal.style.display === 'flex') showToast(err.message, 'error');
+  } finally {
+    if (request === state.dispBackgroundRequest) {
+      button.disabled = false;
+      button.textContent = '提炼项目背景并加入指令';
+    }
+  }
 }
 
 async function handleConfirmDispatch() {
@@ -6135,7 +6164,7 @@ function collectProjectProfile() {
   return {
     developer_name: val('cfgCurrentUser'), parent_field: val('cfgParentField') || PARENT_FIELD_DEFAULT,
     server: {host: val('cfgServerHost'), port: Number(val('cfgServerPort')) || 22, work_dir: val('cfgServerWorkDir'), credentials},
-    repos,
+    repos, connection_notes: val('pcConnectionNotes'),
   };
 }
 
@@ -6231,6 +6260,7 @@ async function saveProjectDevDoc() {
 
 function fillPersonalSettings(profile) {
   const server = profile?.server || {};
+  document.getElementById('pcConnectionNotes').value = profile?.connection_notes || '';
   el.cfgServerHost.value = server.host || '';
   el.cfgServerPort.value = server.port || 22;
   renderServerCredentials(server);
@@ -6246,7 +6276,7 @@ async function loadProjectProfile() {
   el.btnSaveAllSettings.disabled = true;
   if (!id) { fillPersonalSettings({}); return; }
   try {
-    const { json } = await apiFetch('/api/project-profile', { projectId: id });
+    const { json } = await apiFetch('/api/project-profile?edit=1', { projectId: id });
     if (id !== pcProjectId()) return;
     if (json.code !== 0) throw new Error(json.msg || '读取个人配置失败');
     fillPersonalSettings(json.data || {});
@@ -6266,6 +6296,33 @@ async function loadSystemSettings() {
   } catch (err) { showToast(err.message, 'error'); }
 }
 
+async function pcConfirmConnectionCheck(projectId, draft) {
+  const status = document.getElementById('pcConnectionCheckStatus');
+  status.textContent = '正在根据项目背景检查连接信息…';
+  let message = '';
+  try {
+    const {json} = await apiFetch('/api/project-profile/check', {
+      projectId, method: 'POST', timeout: 34000, body: JSON.stringify(draft),
+    });
+    if (json.code !== 0) {
+      message = json.msg || '暂时无法完成 AI 检查。';
+    } else {
+      const missing = json.data?.missing || [];
+      if (missing.length) message = '建议补充以下连接信息：\n' + missing.map(item => '• ' + item).join('\n');
+    }
+  } catch (_) {
+    message = '暂时无法完成 AI 检查。';
+  } finally {
+    status.textContent = '';
+  }
+  // A project switch or an edit during the check invalidates this draft.
+  if (pcProjectId() !== projectId || JSON.stringify(collectProjectProfile()) !== JSON.stringify(draft)) {
+    showToast('配置已变更，请重新保存', 'info');
+    return false;
+  }
+  return !message || confirm(message + '\n\n仍然保存当前配置吗？');
+}
+
 async function saveAllSettings() {
   let tab = el.viewSettings.querySelector('.settings-tab-btn.active')?.dataset.tab;
   let projectId;
@@ -6280,7 +6337,7 @@ async function saveAllSettings() {
   switch (tab) {
     case 'projectProfile': {
       if (pc.profileId !== projectId) return;
-      endpoint = 'project-profile';
+      endpoint = 'project-profile?edit=1';
       payload = collectProjectProfile();
       if (!payload) return;
       break;
@@ -6294,6 +6351,7 @@ async function saveAllSettings() {
   }
   el.btnSaveAllSettings.disabled = true;
   try {
+    if (tab === 'projectProfile' && !(await pcConfirmConnectionCheck(projectId, payload))) return;
     const { json } = await apiFetch('/api/' + endpoint, { method: 'PUT', body: JSON.stringify(payload), ...(projectId !== undefined ? { projectId } : {}) });
     if (json.code !== 0) throw new Error(json.msg || '保存失败');
     if (tab === 'projectProfile' && projectId === pcProjectId()) {
@@ -8306,7 +8364,7 @@ function renderProjectSelector() {
 
 // 项目管理：左侧项目列表（系统管理员看全部，项目管理员看自己管理的），右侧按页签维护所选项目。
 // 编辑中的项目 = PM.selectedId；新建时 PM.creating=true，只开放「基本信息」页签。
-const PM = { selectedId: '', creating: false, tab: 'basic', users: null, chats: null, chatsLoading: false, chatsError: '' };
+const PM = { backgroundPending: [], backgroundRemovals: new Set(), savingBasic: false, selectedId: '', creating: false, tab: 'basic', users: null, chats: null, chatsLoading: false, chatsError: '' };
 const PM_REOPEN_KEY = 'ibpc.projmgmt.reopen';
 
 function pmProjects() { return (state.projects || []).filter(p => p.can_manage); }
@@ -8350,6 +8408,10 @@ function pmRenderBasic() {
   const p = pmProject();
   document.getElementById('projFName').value = PM.creating ? '' : (p?.name || '');
   document.getElementById('projFDesc').value = PM.creating ? '' : (p?.description || '');
+  PM.backgroundPending = [];
+  PM.backgroundRemovals.clear();
+  document.getElementById('projBackgroundUpload').value = '';
+  pmRenderBackgroundFiles();
   document.getElementById('projFCancel').hidden = !PM.creating;
   const picker = document.getElementById('projGroupPicker');
   const groupInput = document.getElementById('projGroupSearch');
@@ -8462,19 +8524,83 @@ async function pmLoadChats() {
   }
 }
 
+function pmRenderBackgroundFiles() {
+  const current = pmProject()?.background_files || [];
+  document.getElementById('projBackgroundFiles').innerHTML = current.map(file => {
+    const removed = PM.backgroundRemovals.has(file.id);
+    return `<li>
+      <button type="button" class="cc-link" data-background-view="${escapeHTML(file.id)}"${removed ? ' disabled' : ''}>${escapeHTML(file.name)}</button>
+      <button type="button" class="btn btn-secondary btn-sm" data-background-remove="${escapeHTML(file.id)}">${removed ? '撤销删除' : '删除'}</button>
+    </li>`;
+  }).join('') + PM.backgroundPending.map((file, index) => `<li>
+    <span>${escapeHTML(file.name)}（待保存）</span>
+    <button type="button" class="btn btn-secondary btn-sm" data-background-pending-remove="${index}">移除</button>
+  </li>`).join('');
+}
+
+function pmAddBackgroundFiles(files) {
+  const keep = (pmProject()?.background_files || []).filter(file => !PM.backgroundRemovals.has(file.id));
+  const next = [...PM.backgroundPending, ...files];
+  if (next.some(file => !file.size || !/\.(docx|pdf|md|markdown)$/i.test(file.name))) {
+    showToast('请选择非空的 DOCX、PDF 或 Markdown 文件', 'info');
+    return;
+  }
+  if (keep.length + next.length > 5 || [...keep, ...next].reduce((sum, file) => sum + file.size, 0) > 20 * 1024 * 1024) {
+    showToast('项目背景最多 5 份文件，合计不超过 20 MB', 'info');
+    return;
+  }
+  PM.backgroundPending = next;
+  pmRenderBackgroundFiles();
+}
+
+function pmBackgroundAction(event) {
+  const node = event.target.closest('button');
+  if (!node || PM.savingBasic) return;
+  if (node.dataset.backgroundRemove !== undefined) {
+    const id = node.dataset.backgroundRemove;
+    if (!PM.backgroundRemovals.delete(id)) PM.backgroundRemovals.add(id);
+    pmRenderBackgroundFiles();
+  }
+  if (node.dataset.backgroundPendingRemove !== undefined) {
+    PM.backgroundPending.splice(Number(node.dataset.backgroundPendingRemove), 1);
+    pmRenderBackgroundFiles();
+  }
+  if (node.dataset.backgroundView !== undefined) {
+    const project = pmProject();
+    const item = project?.background_files?.find(file => file.id === node.dataset.backgroundView);
+    if (!item) return;
+    const url = `/api/project-background/${encodeURIComponent(item.id)}?project_id=${encodeURIComponent(project.id)}`;
+    const file = {name: item.name, url};
+    void openFilePreview(file, filePreviewKind(file));
+  }
+
+}
+
 // 保存项目：沿用当前字段，只覆盖 patch 里的内容（后端会按权限忽略不可改的部分）
-async function pmSaveProject(patch, okText) {
+async function pmSaveProject(patch, okText, files = []) {
+  const creating = PM.creating;
   const p = pmProject();
-  const body = PM.creating ? { ...patch } : {
+  if (!creating && !p) return false;
+  const body = creating ? { ...patch } : {
     id: p.id, name: p.name, description: p.description || '', icon: p.icon || '',
     repo_url: p.repo_url || '', server_host: p.server_host || '',
     member_ids: p.member_ids || [], admin_ids: p.admin_ids || [],
     group_chat_id: p.group_chat_id || '', group_name: p.group_name || '', ...patch,
   };
   try {
-    const { json } = await apiFetch('/api/projects', { method: 'POST', body: JSON.stringify(body) });
+    let payload = JSON.stringify(body);
+    if (files.length) {
+      const form = new FormData();
+      form.append('request', payload);
+      files.forEach(file => form.append('attachments', file));
+      payload = form;
+    }
+    const { json } = await apiFetch('/api/projects', { method: 'POST', body: payload, timeout: 100000 });
     if (json.code !== 0) { showToast('保存失败: ' + (json.msg || ''), 'error'); return false; }
-    if (PM.creating) { PM.creating = false; PM.selectedId = json.data?.id || ''; PM.chats = null; }
+    if (creating) {
+      if (PM.creating) { PM.creating = false; PM.selectedId = json.data?.id || ''; }
+      PM.chats = null;
+    }
     showToast(okText || '已保存', 'success');
     await loadProjects();
     return true;
@@ -8486,6 +8612,7 @@ async function pmSaveProject(patch, okText) {
 
 async function pmSubmitBasic(e) {
   e.preventDefault();
+  if (PM.savingBasic) return;
   const name = document.getElementById('projFName').value.trim();
   if (!name) { showToast('项目名称不能为空', 'info'); return; }
   const patch = { name, description: document.getElementById('projFDesc').value.trim() };
@@ -8500,7 +8627,17 @@ async function pmSubmitBasic(e) {
       patch.group_name = chat.name;
     }
   }
-  await pmSaveProject(patch, PM.creating ? '项目已创建' : '项目已保存');
+  if (PM.backgroundRemovals.size) patch.remove_background_ids = [...PM.backgroundRemovals];
+  PM.savingBasic = true;
+  const save = document.getElementById('projFSave');
+  const upload = document.getElementById('projBackgroundUpload');
+  save.disabled = upload.disabled = true;
+  try {
+    await pmSaveProject(patch, PM.creating ? '项目已创建' : '项目已保存', PM.backgroundPending);
+  } finally {
+    PM.savingBasic = false;
+    save.disabled = upload.disabled = false;
+  }
 }
 
 async function pmLoadUsers() {
@@ -8681,6 +8818,11 @@ function bindProjectHandlers() {
     if (b && !b.disabled) pmShowTab(b.dataset.ptab);
   });
   document.getElementById('projPaneBasic')?.addEventListener('submit', pmSubmitBasic);
+  document.getElementById('projBackgroundUpload').addEventListener('change', event => {
+    if (!PM.savingBasic) pmAddBackgroundFiles(event.target.files);
+    event.target.value = '';
+  });
+  document.getElementById('projBackgroundFiles').addEventListener('click', pmBackgroundAction);
   const memberSearch = document.getElementById('projMemberSearch');
   bindProjectLookup(memberSearch, pmRenderMemberOptions, async () => {
     if (!PM.users) {

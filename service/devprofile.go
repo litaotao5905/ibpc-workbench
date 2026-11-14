@@ -25,6 +25,9 @@ func (s *WorkbenchService) SaveDevProfile(actor Actor, req model.DeveloperProfil
 	if actor.OpenID == "" {
 		return model.DeveloperProfile{}, ErrNoActor
 	}
+	if req.ConnectionNotes != nil && len(*req.ConnectionNotes) > maxConnectionNotesBytes {
+		return model.DeveloperProfile{}, ErrConnectionNotesTooLong
+	}
 	if err := model.ValidateServerCredentials(req.Server.Credentials); err != nil {
 		return model.DeveloperProfile{}, err
 	}
@@ -60,6 +63,9 @@ func (s *WorkbenchService) SaveProjectDevProfile(actor Actor, req model.Develope
 			_ = s.store.SaveProjectDevProfile(actor.OpenID, nil)
 		}
 		return saved, err
+	}
+	if req.ConnectionNotes != nil && len(*req.ConnectionNotes) > maxConnectionNotesBytes {
+		return model.DeveloperProfile{}, ErrConnectionNotesTooLong
 	}
 	if err := model.ValidateServerCredentials(req.Server.Credentials); err != nil {
 		return model.DeveloperProfile{}, err
@@ -101,6 +107,9 @@ func (s *WorkbenchService) EffectiveDevEnvironment(openID string) (model.Develop
 		}
 		if project.DeveloperName != "" {
 			dev.DeveloperName = project.DeveloperName
+		}
+		if project.ConnectionNotes != nil {
+			dev.ConnectionNotes = project.ConnectionNotes
 		}
 		if project.ParentField != "" {
 			dev.ParentField = project.ParentField

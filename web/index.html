@@ -6,8 +6,8 @@
   <meta name="format-detection" content="telephone=no">
   <meta name="theme-color" content="#3370FF">
   <title>iBPC 开发工作台 - 百胜集团人才发展与蓝筹数字化系统</title>
-  <link rel="stylesheet" href="/style.css?v=20261115q74">
-  <link rel="stylesheet" href="/mobile.css?v=20261115q74">
+  <link rel="stylesheet" href="/style.css?v=20261115q75">
+  <link rel="stylesheet" href="/mobile.css?v=20261115q75">
   <link rel="icon" type="image/png" sizes="32x32" href="/favicon-yumchina.png?v=20261102yum">
   <link rel="icon" type="image/png" sizes="64x64" href="/icons/icon-64.png?v=20261102yum">
   <link rel="icon" type="image/png" sizes="192x192" href="/icons/icon-192.png?v=20261102yum">
@@ -610,6 +610,15 @@
                 <div class="repo-list" id="cfgRepoList"></div>
               </section>
 
+              <section class="form-section">
+                <div class="form-group">
+                  <label for="pcConnectionNotes">其他连接信息</label>
+                  <textarea id="pcConnectionNotes" rows="5" maxlength="8000" spellcheck="false" autocomplete="off" placeholder="例如：SAP 主机：…&#10;SAP 系统：…&#10;SAP 登录方式：…"></textarea>
+                  <small class="form-hint">保存前结合项目背景检查缺项。AI 仅接收填写状态。说明仅本人可见，可写入下方的私密云文档。</small>
+                </div>
+                <div id="pcConnectionCheckStatus" class="form-hint" role="status"></div>
+              </section>
+
               <section class="form-section" id="pcDevDocSection">
                 <h4 class="form-section-title">私密云文档</h4>
                 <div class="form-group">
@@ -863,6 +872,14 @@
                       <div class="proj-group-fixed" id="projFGroupFixed" hidden></div>
                     </div>
                   </div>
+                  <section class="form-section">
+                    <div class="form-group">
+                      <label for="projBackgroundUpload">项目背景文件</label>
+                      <input type="file" id="projBackgroundUpload" accept=".docx,.pdf,.md,.markdown" multiple />
+                      <small class="form-hint">DOCX、PDF 或 Markdown，最多 5 份，共 20 MB。项目成员可查看，AI 可读取作为参考。请勿上传凭据。</small>
+                    </div>
+                    <ul id="projBackgroundFiles" class="project-background-files" aria-label="项目背景文件"></ul>
+                  </section>
                   <div class="gl-form-actions">
                     <button type="button" class="btn btn-secondary btn-sm" id="projFCancel" hidden>取消</button>
                     <button type="submit" class="btn btn-primary btn-sm" id="projFSave">保存</button>
@@ -1042,6 +1059,10 @@
             <div class="label-row"><label id="dispPromptLabel" for="dispPrompt">首次协同指令 / 提问内容：</label><span class="label-sub" id="dispPromptSource"></span></div>
             <textarea id="dispPrompt" rows="6" placeholder="以你本人身份发到飞书项目群话题的第一条消息，写明需要协助的具体研发事项..."></textarea>
           </div>
+          <div class="form-group" id="dispBackgroundGroup" hidden>
+            <button type="button" class="btn btn-secondary btn-sm" id="dispBackgroundBrief">提炼项目背景并加入指令</button>
+            <small class="form-hint">加入后可编辑，发起会话时将随指令发到项目群。</small>
+          </div>
           <div class="checkbox-group">
             <label>
               <input type="checkbox" id="dispAttachProfile" checked />
@@ -1082,9 +1103,9 @@
     <div class="img-viewer-cap" id="imgViewerCap"></div>
   </div>
 
-  <script src="/file-preview.js"></script>
-  <script src="/app.js?v=20261115q74"></script>
-  <script src="/mobile.js?v=20261115q74"></script>
+  <script src="/file-preview.js?v=20261115q75"></script>
+  <script src="/app.js?v=20261115q75"></script>
+  <script src="/mobile.js?v=20261115q75"></script>
   <dialog id="pcAdminPromptDialog" class="pc-admin-dialog">
     <form method="dialog" id="pcAdminPromptForm">
       <h3 id="pcAdminPromptTitle">默认提示词</h3>

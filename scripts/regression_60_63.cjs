@@ -51,6 +51,12 @@ const staticServer = http.createServer((req, res) => {
     const privateDocWrites = [];
     const dialogs = [];
     let rejectDocUpdate = false;
+    let rejectIncomplete = false;
+    let checkUnavailable = false;
+    let checkedDrafts = 0;
+    let savedProfiles = 0;
+    const project = {id:'default', name:'百胜 iBPC', description:'项目主工作台描述文案', can_manage:true,
+      repo_url:'https://git.example.com/repo.git', server_host:'10.0.0.1', background_files:[{id:'old-background', name:'原背景.md',size:24}]};
     let personalProfile = {server: {host: 'test.example.invalid', port: 22}, repos: []};
     const errors = [];
     page.on('pageerror', err => errors.push(`pageerror: ${err.message}`));
@@ -59,7 +65,8 @@ const staticServer = http.createServer((req, res) => {
     });
     page.on('dialog', async d => {
       dialogs.push(d.message());
-      if (rejectDocUpdate && d.message().includes('确定更新文档吗')) await d.dismiss();
+      if ((rejectDocUpdate && d.message().includes('确定更新文档吗')) ||
+          (rejectIncomplete && d.message().includes('仍然保存当前配置吗'))) await d.dismiss();
       else await d.accept();
     });
 
@@ -144,10 +151,20 @@ const staticServer = http.createServer((req, res) => {
 
       if (p === '/api/auth/me') return ok({ open_id: 'ou_test', name: '测试开发', role: 'admin' });
       if (p === '/api/projects' && req.method() === 'POST') {
-        projectWrites.push(req.postDataJSON());
+        const raw = req.postData();
+        const upload = req.headers()['content-type'].includes('multipart/form-data');
+        const body = upload ? JSON.parse(raw.match(/name="request"\r\n\r\n([^\r]+)\r\n/)[1]) : req.postDataJSON();
+        const names = upload ? [...raw.matchAll(/filename="([^"]+)"/g)].map(match => match[1]) : [];
+        projectWrites.push({...body, files: names});
+        if (body.id) {
+          project.background_files = project.background_files.filter(file => !body.remove_background_ids?.includes(file.id));
+          project.background_files.push(...names.map((name,index) => ({id:'new-'+index,name,size:20})));
+        }
         return ok({ id: 'test_new' });
       }
-      if (p === '/api/projects') return ok([{ id: 'default', name: '百胜 iBPC', description: '项目主工作台描述文案', can_manage: true, repo_url: 'https://git.example.com/repo.git', server_host: '10.0.0.1' }]);
+      if (p === '/api/projects') return ok([project]);
+      if (p.startsWith('/api/project-background/')) return route.fulfill({contentType:'text/plain',body:'SAP 实施范围'});
+      if (p === '/api/project-background-brief') return ok({brief:'SAP 实施范围与数据接口。'});
       if (p === '/api/config') return ok({ server: { mock: true }, developer: { developer_name: '测试开发', server: { host: '10.0.0.1' }, git: { branch: 'main' } }, bitable: { enabled: true }, feishu: {} });
       if (p === '/api/feishu/auth/status') return ok({ is_authorized: true, need_reauth: false, user_name: '测试开发' });
       if (p === '/api/user-avatars') return ok({});
@@ -180,7 +197,14 @@ const staticServer = http.createServer((req, res) => {
         });
         return ok(conv, { msg: '已更新关联' });
       }
+      if (p === '/api/project-profile/check') {
+        checkedDrafts++;
+        if (checkUnavailable) return ok({}, {code:1});
+        const body = req.postDataJSON();
+        return ok({missing:body.connection_notes ? ['SAP 系统编号'] : []});
+      }
       if (p === '/api/project-profile' && req.method() === 'PUT') {
+        savedProfiles++;
         personalProfile = req.postDataJSON();
         personalProfile.server.credentials = personalProfile.server.credentials.map((entry, index) => ({
           ...entry, id: 'test-' + index, [entry.type]: '******',
@@ -379,9 +403,26 @@ const staticServer = http.createServer((req, res) => {
     assert.equal(await page.locator('#projGroupCandidates button').count(), 2);
     assert.equal(await page.locator('#projGroupCandidates [data-lookup-id="oc_search_used"]').isDisabled(), true);
     await page.locator('#projGroupCandidates [data-lookup-id="oc_search_match"]').click();
+    await page.locator('#projBackgroundUpload').setInputFiles([
+      {name:'scope.md',mimeType:'text/markdown',buffer:Buffer.from('# ERP')},
+      {name:'description.pdf',mimeType:'application/pdf',buffer:Buffer.from('%PDF-1.5')},
+    ]);
+    await page.locator('#projBackgroundFiles').getByText('description.pdf', {exact:false}).waitFor();
     await page.click('#projFSave');
     await page.waitForFunction(() => document.querySelector('#projMgmtTitle').textContent !== '新建项目');
     assert.equal(projectWrites[1].group_chat_id, 'oc_search_match');
+    assert.deepEqual(projectWrites[1].files, ['scope.md','description.pdf']);
+
+    await page.click('#projMgmtTabs [data-ptab="basic"]');
+    await page.locator('[data-background-view="old-background"]').click();
+    await page.locator('#filePreviewBody').getByText('SAP 实施范围', {exact:false}).waitFor();
+    await page.click('#filePreviewClose');
+    await page.locator('[data-background-remove="old-background"]').click();
+    await page.locator('#projBackgroundUpload').setInputFiles({name:'new-scope.md',mimeType:'text/markdown',buffer:Buffer.from('SAP 新范围')});
+    await page.click('#projFSave');
+    await page.locator('[data-background-view="new-0"]').waitFor();
+    assert.deepEqual(projectWrites[2].remove_background_ids, ['old-background']);
+    assert.deepEqual(projectWrites[2].files, ['new-scope.md']);
 
     // Issues 67, 69, 70: one binding panel, full title width, personal settings shortcut.
     await page.click('.nav-item[data-view="conversations"]');
@@ -436,6 +477,34 @@ const staticServer = http.createServer((req, res) => {
     await page.waitForSelector('#pcDevDocStatus a[href$="/customDemo"]');
     assert.deepEqual(privateDocWrites[1], {url: 'https://feishu.cn/docx/customDemo', confirm: true});
 
+    // Issue 75: AI hints do not save a draft until the user confirms.
+    const previousSaves = savedProfiles;
+    rejectIncomplete = true;
+    await page.locator('#pcConnectionNotes').fill('SAP 主机：test.invalid');
+    await page.locator('#btnSaveAllSettings').click();
+    await page.waitForFunction(() => !document.getElementById('btnSaveAllSettings').disabled);
+    assert.match(dialogs.at(-1), /SAP 系统编号/);
+    assert.equal(savedProfiles, previousSaves);
+    rejectIncomplete = false;
+    await page.locator('#btnSaveAllSettings').click();
+    await page.waitForFunction(() => !document.getElementById('btnSaveAllSettings').disabled);
+    assert.equal(savedProfiles, previousSaves + 1);
+    assert.equal(personalProfile.connection_notes, 'SAP 主机：test.invalid');
+
+    checkUnavailable = true;
+    await page.locator('#pcConnectionNotes').fill('SAP 登录方式：SSO');
+    await page.locator('#btnSaveAllSettings').click();
+    await page.waitForFunction(() => !document.getElementById('btnSaveAllSettings').disabled);
+    assert.match(dialogs.at(-1), /暂时无法完成 AI 检查/);
+    assert.equal(savedProfiles, previousSaves + 2);
+    assert(checkedDrafts >= 4);
+
+    await page.click('.nav-item[data-view="conversations"]');
+    await page.click('#btnNewConvThread');
+    await page.locator('#dispBackgroundBrief').click();
+    await page.waitForFunction(() => document.getElementById('dispPrompt').value.includes('SAP 实施范围与数据接口'));
+    await page.click('#btnCloseDispatchModal');
+
     // Mobile viewport check (390x844)
     await page.setViewportSize({ width: 390, height: 844 });
     await page.click('.nav-item[data-view="conversations"]');
@@ -446,7 +515,7 @@ const staticServer = http.createServer((req, res) => {
     assert.ok(overflow <= 2, `mobile header horizontal overflow too large: ${overflow}px`);
 
     assert.deepEqual(errors, [], `unexpected runtime errors: ${errors.join('; ')}`);
-    console.log('PASS: workbench conversation and project management regression (60–67, 69–70)');
+    console.log('PASS: workbench conversation and project management regression (60–67, 69–70, 75)');
   } finally {
     await browser.close();
     staticServer.close();

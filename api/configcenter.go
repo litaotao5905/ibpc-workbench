@@ -228,6 +228,7 @@ var ccItems = []*ccItem{
 
 // SSH 登录方式列表由本人在个人中心维护。配置助手的旧字段仍能更新相应登录方式。
 func ccDeveloperBody(body map[string]any, _ string) map[string]any {
+	delete(body, "connection_notes")
 	if server, ok := body["server"].(map[string]any); ok {
 		delete(server, "credentials")
 	}
@@ -311,7 +312,7 @@ func listInputBody(o map[string]any, _ string) map[string]any {
 
 // ---------------- 敏感字段 ----------------
 
-var ccSensitiveRe = regexp.MustCompile(`(?i)(secret|password|token|ssh_key|api_key|apikey|private_key)$`)
+var ccSensitiveRe = regexp.MustCompile(`(?i)(secret|password|token|ssh_key|api_key|apikey|private_key|connection_notes)$`)
 
 func ccIsSensitive(path string) bool {
 	seg := path
@@ -742,7 +743,7 @@ func (h *Handler) ccBuildProposal(ctx context.Context, r *http.Request, user *mo
 	}
 	for _, f := range a.SecretFields {
 		f = strings.TrimSpace(f)
-		if (it.ID == "me.dev" || it.ID == "me.projdev") && strings.HasPrefix(f, "server.credentials.") {
+		if (it.ID == "me.dev" || it.ID == "me.projdev") && (strings.HasPrefix(f, "server.credentials.") || f == "connection_notes") {
 			continue
 		}
 		if f != "" && ccIsSensitive(f) {

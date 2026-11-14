@@ -2978,3 +2978,8 @@ button.dev-secure-pill:hover { background: var(--bg-hover); }
 .gl-table .gl-button-column { white-space: nowrap; }
 .gl-field-button { display: inline-block; padding: 2px 7px; border: 1px solid var(--border); border-radius: 5px; color: var(--text-2); background: var(--bg-subtle); font-size: 12px; text-decoration: none; white-space: nowrap; }
 a.gl-field-button:hover { color: var(--primary); border-color: var(--primary); }
+
+.project-background-files { margin: 0; padding: 0; list-style: none; }
+.project-background-files li { display: flex; align-items: center; justify-content: space-between; gap: 12px; padding: 6px 0; overflow-wrap: anywhere; }
+.project-background-files li button:last-child { flex-shrink: 0; }
+#pcConnectionNotes { width: 100%; }

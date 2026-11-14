@@ -53,18 +53,22 @@ type GitProfile struct {
 
 // DeveloperProfile 个人开发全局环境画像
 type DeveloperProfile struct {
-	DeveloperName string            `yaml:"developer_name" json:"developer_name"` // 开发者姓名 (如 李涛涛)
-	EmployeeID    string            `yaml:"employee_id" json:"employee_id"`       // 员工工号/邮箱
-	FeishuOpenID  string            `yaml:"feishu_open_id" json:"feishu_open_id"` // 飞书 OpenID
-	Server        ServerProfile     `yaml:"server" json:"server"`                 // 专属开发机
-	Git           GitProfile        `yaml:"git" json:"git"`                       // 默认仓库（兼容旧版单仓库，始终与 Repos 中的默认项一致）
-	Repos         []GitProfile      `yaml:"repos" json:"repos"`                   // 全部 Git 仓库（可多个，其中一个为默认）
-	CustomEnv     map[string]string `yaml:"custom_env" json:"custom_env"`         // 扩展环境变量
-	ParentField   string            `yaml:"parent_field" json:"parent_field"`     // 开发清单「按父子项分组」所用的自关联字段名（空=默认「父记录 6」，页面处理）
+	DeveloperName   string            `yaml:"developer_name" json:"developer_name"` // 开发者姓名 (如 李涛涛)
+	EmployeeID      string            `yaml:"employee_id" json:"employee_id"`       // 员工工号/邮箱
+	FeishuOpenID    string            `yaml:"feishu_open_id" json:"feishu_open_id"` // 飞书 OpenID
+	Server          ServerProfile     `yaml:"server" json:"server"`                 // 专属开发机
+	Git             GitProfile        `yaml:"git" json:"git"`                       // 默认仓库（兼容旧版单仓库，始终与 Repos 中的默认项一致）
+	Repos           []GitProfile      `yaml:"repos" json:"repos"`                   // 全部 Git 仓库（可多个，其中一个为默认）
+	ConnectionNotes *string           `yaml:"-" json:"connection_notes,omitempty"`
+	CustomEnv       map[string]string `yaml:"custom_env" json:"custom_env"`     // 扩展环境变量
+	ParentField     string            `yaml:"parent_field" json:"parent_field"` // 开发清单「按父子项分组」所用的自关联字段名（空=默认「父记录 6」，页面处理）
 }
 
 // IsEmpty 开发机与 Git 都还没填写（用来拦住「附带开发环境」生成一份空文档）
 func (p DeveloperProfile) IsEmpty() bool {
+	if p.ConnectionNotes != nil && strings.TrimSpace(*p.ConnectionNotes) != "" {
+		return false
+	}
 	if strings.TrimSpace(p.Server.Host) != "" || strings.TrimSpace(p.Git.RepoURL) != "" {
 		return false
 	}
@@ -552,6 +556,7 @@ type Project struct {
 	GroupName       string                  `json:"group_name,omitempty"`
 	AppToken        string                  `json:"app_token,omitempty"`
 	TableID         string                  `json:"table_id,omitempty"`
+	BackgroundFiles []ProjectBackground     `json:"background_files,omitempty"`
 	GlobalLinks     []WorkspaceLink         `json:"global_links,omitempty"`
 	MemberIDs       []string                `json:"member_ids,omitempty"`
 	AdminIDs        []string                `json:"admin_ids,omitempty"`
@@ -561,6 +566,12 @@ type Project struct {
 	BitableSettings *ProjectBitableSettings `json:"bitable_settings,omitempty"`
 	CreatedAt       time.Time               `json:"created_at"`
 	UpdatedAt       time.Time               `json:"updated_at"`
+}
+
+type ProjectBackground struct {
+	ID   string `json:"id"`
+	Name string `json:"name"`
+	Size int64  `json:"size"`
 }
 
 type ProjectBitableSettings struct {

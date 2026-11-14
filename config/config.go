@@ -561,6 +561,7 @@ func (c *AppConfig) ToSafeWeb() SafeConfigForWeb {
 
 // MaskDeveloperProfile 返回密码 / 私钥 / Token / 环境变量值已打码的画像副本（供页面展示，不改动入参）
 func MaskDeveloperProfile(dev model.DeveloperProfile) model.DeveloperProfile {
+	dev.ConnectionNotes = nil
 	dev.Server.Password = maskSecret(dev.Server.Password)
 	dev.Server.SSHKey = maskSecret(dev.Server.SSHKey)
 	dev.Server.Credentials = maskServerCredentials(dev.Server.Credentials)
@@ -589,6 +590,10 @@ func MaskDeveloperProfile(dev model.DeveloperProfile) model.DeveloperProfile {
 func MergeDeveloperProfile(old, req model.DeveloperProfile) model.DeveloperProfile {
 	out := old
 	out.CustomEnv = maps.Clone(old.CustomEnv)
+	if req.ConnectionNotes != nil {
+		notes := strings.TrimSpace(*req.ConnectionNotes)
+		out.ConnectionNotes = &notes
+	}
 
 	setIfNonEmpty(&out.DeveloperName, req.DeveloperName)
 	setIfNonEmpty(&out.EmployeeID, req.EmployeeID)

@@ -35,11 +35,26 @@ func (h *Handler) handleProjects(w http.ResponseWriter, r *http.Request) {
 		}
 		h.json(w, http.StatusOK, map[string]interface{}{"code": 0, "data": projects})
 	case http.MethodPost:
-		var p model.Project
-		if err := json.NewDecoder(r.Body).Decode(&p); err != nil {
-			h.error(w, http.StatusBadRequest, "参数解析失败: "+err.Error())
+		var req struct {
+			model.Project
+			RemoveBackgroundIDs []string `json:"remove_background_ids"`
+		}
+		uploads, err := readListAttachments(w, r)
+		if err != nil {
+			h.error(w, http.StatusBadRequest, err.Error())
 			return
 		}
+		if r.MultipartForm != nil {
+			defer r.MultipartForm.RemoveAll()
+			err = json.Unmarshal([]byte(r.PostFormValue("request")), &req)
+		} else {
+			err = json.NewDecoder(r.Body).Decode(&req)
+		}
+		if err != nil {
+			h.error(w, http.StatusBadRequest, "参数解析失败")
+			return
+		}
+		p := req.Project
 		user := userFrom(r)
 		if user == nil || (p.ID == "" && user.Role != model.RoleAdmin) ||
 			(p.ID != "" && !service.CanManageProject(h.svc.GetProject(p.ID), user)) {
@@ -61,7 +76,7 @@ func (h *Handler) handleProjects(w http.ResponseWriter, r *http.Request) {
 				p.AdminIDs = old.AdminIDs
 			}
 		}
-		if err := h.svc.SaveProject(actor, &p); err != nil {
+		if err := h.svc.SaveProjectBackground(actor, &p, uploads, req.RemoveBackgroundIDs); err != nil {
 			h.error(w, http.StatusBadRequest, err.Error())
 			return
 		}

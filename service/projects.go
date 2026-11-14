@@ -30,6 +30,10 @@ func (s *WorkbenchService) GetProject(id string) *model.Project {
 // SaveProject 新增或修改项目。所有项目统一规则：协同群在未关联前可绑定，关联后不可修改，
 // 一个群只能被一个项目关联；所有项目均支持独立维护成员、项目管理员与基础配置。
 func (s *WorkbenchService) SaveProject(actor Actor, p *model.Project) error {
+	return s.SaveProjectBackground(actor, p, nil, nil)
+}
+
+func (s *WorkbenchService) SaveProjectBackground(actor Actor, p *model.Project, files []ListAttachment, remove []string) error {
 	if actor.OpenID == "" {
 		return ErrNoActor
 	}
@@ -52,7 +56,7 @@ func (s *WorkbenchService) SaveProject(actor Actor, p *model.Project) error {
 			return fmt.Errorf("该飞书群已关联项目「%s」，一个群只能关联一个项目", owner)
 		}
 	}
-	return s.saveProject(p)
+	return s.saveProjectWithUploads(p, files, remove)
 }
 
 // projectOwningChat 已关联该群的其他项目名称（不含 selfID）。
@@ -200,6 +204,10 @@ func (s *WorkbenchService) SaveProjectSettings(req config.SafeConfigForWeb) erro
 }
 
 func (s *WorkbenchService) saveProject(p *model.Project) error {
+	return s.saveProjectWithUploads(p, nil, nil)
+}
+
+func (s *WorkbenchService) saveProjectWithUploads(p *model.Project, files []ListAttachment, remove []string) error {
 	p.Name = strings.TrimSpace(p.Name)
 	if p.ID == "" {
 		p.GlobalLinks = nil
@@ -210,7 +218,7 @@ func (s *WorkbenchService) saveProject(p *model.Project) error {
 	if p.ID != "" && s.GetProject(p.ID) == nil {
 		return fmt.Errorf("项目不存在")
 	}
-	if err := s.projectStore.SaveProject(p); err != nil {
+	if err := s.commitProjectBackground(p, files, remove); err != nil {
 		return err
 	}
 	s.projectMu.Lock()

@@ -40,8 +40,8 @@ func (h *Handler) projectRoute(pattern string, fn func(*Handler, http.ResponseWr
 	}
 	return func(w http.ResponseWriter, r *http.Request) {
 		id := strings.TrimSpace(r.Header.Get("X-Workbench-Project"))
-		if id == "" && r.Method == http.MethodGet &&
-			(pattern == "/api/media-proxy" || (pattern == "/api/lists/" && strings.Contains(r.URL.Path, "/record-link/")) || (pattern == "/api/conversations/" && strings.Contains(r.URL.Path, "/resources/"))) {
+		if id == "" && (r.Method == http.MethodGet || (pattern == "/api/project-background/" && r.Method == http.MethodHead)) &&
+			(pattern == "/api/project-background/" || pattern == "/api/media-proxy" || (pattern == "/api/lists/" && strings.Contains(r.URL.Path, "/record-link/")) || (pattern == "/api/conversations/" && strings.Contains(r.URL.Path, "/resources/"))) {
 			id = strings.TrimSpace(r.URL.Query().Get("project_id"))
 		}
 		if id == "" {
@@ -161,7 +161,15 @@ func (h *Handler) handleProjectProfile(w http.ResponseWriter, r *http.Request) {
 	actor := service.ActorFromUser(userFrom(r))
 	switch r.Method {
 	case http.MethodGet:
-		h.json(w, http.StatusOK, map[string]any{"code": 0, "data": config.MaskDeveloperProfile(h.svc.GetProjectDevProfile(actor.OpenID))})
+		profile := h.svc.GetProjectDevProfile(actor.OpenID)
+		view := config.MaskDeveloperProfile(profile)
+		// Only the explicit personal editor requests the raw notes. Internal reads
+		// by the configuration assistant use the masked endpoint.
+		if r.URL.Query().Get("edit") == "1" {
+			w.Header().Set("Cache-Control", "private, no-store")
+			view.ConnectionNotes = profile.ConnectionNotes
+		}
+		h.json(w, http.StatusOK, map[string]any{"code": 0, "data": view})
 	case http.MethodPut:
 		var req model.DeveloperProfile
 		if err := json.NewDecoder(r.Body).Decode(&req); err != nil {
@@ -173,7 +181,12 @@ func (h *Handler) handleProjectProfile(w http.ResponseWriter, r *http.Request) {
 			h.serviceError(w, http.StatusInternalServerError, "保存项目个人配置失败：", err)
 			return
 		}
-		h.json(w, http.StatusOK, map[string]any{"code": 0, "data": config.MaskDeveloperProfile(profile)})
+		view := config.MaskDeveloperProfile(profile)
+		if r.URL.Query().Get("edit") == "1" {
+			w.Header().Set("Cache-Control", "private, no-store")
+			view.ConnectionNotes = profile.ConnectionNotes
+		}
+		h.json(w, http.StatusOK, map[string]any{"code": 0, "data": view})
 	default:
 		h.error(w, http.StatusMethodNotAllowed, "Method not allowed")
 	}

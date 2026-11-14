@@ -155,6 +155,9 @@ func (h *Handler) RegisterRoutes(mux *http.ServeMux) {
 		{"/api/personal-config", (*Handler).handlePersonalSettings, false},
 		{"/api/project-config", (*Handler).handleProjectSettings, false},
 		{"/api/project-profile", (*Handler).handleProjectProfile, false},
+		{"/api/project-profile/check", (*Handler).handleProjectConnectionCheck, false},
+		{"/api/project-background/", (*Handler).handleProjectBackgroundFile, false},
+		{"/api/project-background-brief", (*Handler).handleProjectBackgroundBrief, false},
 		{"/api/bitable/fields", (*Handler).handleBitableFields, false},
 		{"/api/bitable/tables", (*Handler).handleBitableTables, false},
 		{"/api/tasks-dispatch", (*Handler).handleDispatchTask, false},
@@ -256,7 +259,7 @@ func (h *Handler) guard(next http.HandlerFunc, public bool) http.HandlerFunc {
 		isUpload := r.Method == http.MethodPost && strings.HasPrefix(r.URL.Path, "/api/conversations/") && strings.HasSuffix(r.URL.Path, "/send")
 		mediaType, _, _ := mime.ParseMediaType(r.Header.Get("Content-Type"))
 		isFormUpload := r.Method == http.MethodPost && mediaType == "multipart/form-data" &&
-			(isNewListRecordPath(r.URL.Path) || r.URL.Path == "/api/my/skills" || r.URL.Path == "/api/config-center/chat")
+			(isNewListRecordPath(r.URL.Path) || r.URL.Path == "/api/my/skills" || r.URL.Path == "/api/config-center/chat" || r.URL.Path == "/api/projects")
 		if isUpload || isFormUpload {
 			rc := http.NewResponseController(w)
 			_ = rc.SetReadDeadline(time.Now().Add(syncWriteTimeout))
@@ -308,12 +311,13 @@ func (h *Handler) guard(next http.HandlerFunc, public bool) http.HandlerFunc {
 			next(w, r)
 			return
 		}
-		if r.Method == http.MethodPost && (isConversationSummaryPath(r.URL.Path) || listAction == "ai-assist" || listAction == "sync") {
+		if r.Method == http.MethodPost && (isConversationSummaryPath(r.URL.Path) || listAction == "ai-assist" || listAction == "sync" ||
+			r.URL.Path == "/api/project-profile/check" || r.URL.Path == "/api/project-background-brief" || r.URL.Path == "/api/projects") {
 			_ = http.NewResponseController(w).SetWriteDeadline(time.Now().Add(syncWriteTimeout))
 			next(w, r)
 			return
 		}
-		if isLocalRead(r) || isMediaRead(r) || (r.Method == http.MethodPost && r.URL.Path == "/api/feishu/auth/token") {
+		if isLocalRead(r) || isMediaRead(r) || ((r.Method == http.MethodGet || r.Method == http.MethodHead) && strings.HasPrefix(r.URL.Path, "/api/project-background/")) || (r.Method == http.MethodPost && r.URL.Path == "/api/feishu/auth/token") {
 			next(w, r)
 			return
 		}
@@ -476,7 +480,7 @@ func (h *Handler) serviceError(w http.ResponseWriter, status int, prefix string,
 		// 话题在飞书里已不存在 / 个人授权与登录人不一致：请求本身没问题，但当前状态下做不了
 		h.error(w, http.StatusConflict, err.Error())
 		return
-	case errors.Is(err, service.ErrDevProfileEmpty), errors.Is(err, service.ErrNoActor), errors.Is(err, service.ErrCrossListItems), errors.Is(err, model.ErrServerCredentials):
+	case errors.Is(err, service.ErrDevProfileEmpty), errors.Is(err, service.ErrNoActor), errors.Is(err, service.ErrCrossListItems), errors.Is(err, model.ErrServerCredentials), errors.Is(err, service.ErrConnectionNotesTooLong):
 		h.error(w, http.StatusBadRequest, err.Error())
 		return
 	}

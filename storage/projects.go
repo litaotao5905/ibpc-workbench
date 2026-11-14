@@ -77,6 +77,7 @@ func (ps *ProjectStore) saveLocked() error {
 func cloneProject(p *model.Project) *model.Project {
 	cp := *p
 	cp.GlobalLinks = slices.Clone(p.GlobalLinks)
+	cp.BackgroundFiles = slices.Clone(p.BackgroundFiles)
 	cp.MemberIDs = slices.Clone(p.MemberIDs)
 	cp.AdminIDs = slices.Clone(p.AdminIDs)
 	if p.BitableSettings != nil {
@@ -112,7 +113,21 @@ func (ps *ProjectStore) GetProject(id string) *model.Project {
 	return nil
 }
 
+type ProjectBackgroundEdit struct {
+	Add    []model.ProjectBackground
+	Remove []string
+}
+
+const (
+	MaxProjectBackgroundFiles = 5
+	MaxProjectBackgroundBytes = 20 << 20
+)
+
 func (ps *ProjectStore) SaveProject(p *model.Project) error {
+	return ps.SaveProjectWithBackground(p, ProjectBackgroundEdit{})
+}
+
+func (ps *ProjectStore) SaveProjectWithBackground(p *model.Project, edit ProjectBackgroundEdit) error {
 	ps.mu.Lock()
 	defer ps.mu.Unlock()
 	now := time.Now()
@@ -125,9 +140,23 @@ func (ps *ProjectStore) SaveProject(p *model.Project) error {
 		p.CreatedAt = now
 	}
 	prior := ps.projects[p.ID]
+	p.BackgroundFiles = nil
 	if prior != nil {
 		p.CreatedAt = prior.CreatedAt
 		p.GlobalLinks = slices.Clone(prior.GlobalLinks)
+		for _, file := range prior.BackgroundFiles {
+			if !slices.Contains(edit.Remove, file.ID) {
+				p.BackgroundFiles = append(p.BackgroundFiles, file)
+			}
+		}
+	}
+	p.BackgroundFiles = append(p.BackgroundFiles, edit.Add...)
+	var bytes int64
+	for _, file := range p.BackgroundFiles {
+		bytes += file.Size
+	}
+	if len(p.BackgroundFiles) > MaxProjectBackgroundFiles || bytes > MaxProjectBackgroundBytes {
+		return fmt.Errorf("项目背景最多 5 份文件，合计不超过 20 MB")
 	}
 	p.UpdatedAt = now
 	return ps.commitLocked(p.ID, cloneProject(p))

@@ -195,7 +195,7 @@ func (s *DriveSecureService) appendDocContent(docToken, text string) error {
 
 // buildDocContent 私密文档正文：仅包含开发者本人的开发机与 Git 连接信息，不含任何任务信息（输出须确定，供 ContentHash 比较）
 func buildDocContent(dev *model.DeveloperProfile) string {
-	return fmt.Sprintf(`iBPC 开发工作台 - 个人开发机与 Git 连接信息
+	doc := fmt.Sprintf(`iBPC 开发工作台 - 个人开发机与 Git 连接信息
 --------------------------------------------------
 本文档仅本人可见（已关闭链接分享），请勿转发、勿在群内回显其中任何内容。
 呆呆鸟仅在以本人身份发起的协同中读取本文档。
@@ -215,6 +215,10 @@ func buildDocContent(dev *model.DeveloperProfile) string {
 		formatRepos(dev),
 		formatCustomEnv(dev.CustomEnv),
 	)
+	if dev.ConnectionNotes != nil && strings.TrimSpace(*dev.ConnectionNotes) != "" {
+		doc += "\n\n【其他连接信息】\n" + *dev.ConnectionNotes
+	}
+	return doc
 }
 
 func formatServer(server model.ServerProfile) string {
