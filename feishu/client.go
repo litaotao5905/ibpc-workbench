@@ -306,7 +306,17 @@ type AuthInfo struct {
 func (c *Client) AuthInfo() AuthInfo {
 	c.userAuthMu.RLock()
 	defer c.userAuthMu.RUnlock()
-	a := c.userAuth
+	return c.authInfoLocked(c.userAuth)
+}
+
+// AuthInfoFor 计算指定个人授权快照的当前状态，不依赖 client 上当前操作人切换状态。
+func (c *Client) AuthInfoFor(a *model.FeishuUserAuth) AuthInfo {
+	c.userAuthMu.RLock()
+	defer c.userAuthMu.RUnlock()
+	return c.authInfoLocked(a)
+}
+
+func (c *Client) authInfoLocked(a *model.FeishuUserAuth) AuthInfo {
 	if !hasUserAuth(a) {
 		return AuthInfo{}
 	}

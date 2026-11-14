@@ -33,6 +33,12 @@ func memberCookie(t *testing.T, h *Handler, openID, name string) *http.Cookie {
 	if _, err := h.svc.UpsertWorkbenchUser(openID, name, model.RoleMember); err != nil {
 		t.Fatal(err)
 	}
+	if p := h.svc.GetProject("default"); p != nil {
+		p.MemberIDs = append(p.MemberIDs, openID)
+		if err := h.svc.SaveProject(service.Actor{OpenID: openID, Name: name}, p); err != nil {
+			t.Fatal(err)
+		}
+	}
 	sess, err := h.svc.CreateSession(openID)
 	if err != nil {
 		t.Fatal(err)

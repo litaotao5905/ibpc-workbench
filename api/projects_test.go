@@ -206,3 +206,79 @@ func TestDevelopmentListEditableInMenuManagement(t *testing.T) {
 		t.Fatalf("should not write field_mapping: %s", w.Body.String())
 	}
 }
+
+func TestDefaultProject_UniformRulesAndMigration(t *testing.T) {
+	h, mux, cfg, upsert := newAuthStack(t, true)
+	admin := mockAdminCookie(t, mux)
+
+	defaultReq := func(method, path, body string, cookie *http.Cookie) *httptest.ResponseRecorder {
+		t.Helper()
+		req := httptest.NewRequest(method, path, bytes.NewBufferString(body))
+		req.Header.Set("X-Workbench-Project", "default")
+		req.Header.Set("Content-Type", "application/json")
+		req.AddCookie(cookie)
+		w := httptest.NewRecorder()
+		mux.ServeHTTP(w, req)
+		return w
+	}
+
+	// 启动后新加且尚未加入任何项目的账号，不应自动进入百胜 iBPC
+	if _, err := h.svc.UpsertWorkbenchUser(testMemberOne, "新成员", model.RoleMember); err != nil {
+		t.Fatal(err)
+	}
+	sessOut, err := h.svc.CreateSession(testMemberOne)
+	if err != nil {
+		t.Fatal(err)
+	}
+	outside := &http.Cookie{Name: sessionCookieName, Value: sessOut.ID}
+	if w := do(mux, http.MethodGet, "/api/projects", "", outside); w.Code != http.StatusOK || bytes.Contains(w.Body.Bytes(), []byte(`"id":"default"`)) {
+		t.Fatalf("未加入成员不应自动看到百胜 iBPC: %d %s", w.Code, w.Body.String())
+	}
+	if w := defaultReq(http.MethodGet, "/api/lists", "", outside); w.Code != http.StatusNotFound {
+		t.Fatalf("未加入成员不应访问 X-Workbench-Project=default 的 /api/lists: %d %s", w.Code, w.Body.String())
+	}
+	if w := do(mux, http.MethodGet, "/api/project-profile?project_id=default", "", outside); w.Code != http.StatusForbidden {
+		t.Fatalf("未加入成员不应访问百胜 iBPC 个人配置: %d %s", w.Code, w.Body.String())
+	}
+
+	// 系统管理员可统一为百胜 iBPC 设置成员与项目管理员
+	if w := do(mux, http.MethodPost, "/api/projects", `{"id":"default","name":"百胜 iBPC","member_ids":["`+testMemberOne+`"],"admin_ids":["`+testMemberOne+`"]}`, admin); w.Code != http.StatusOK {
+		t.Fatalf("设置百胜 iBPC 成员与项目管理员失败: %d %s", w.Code, w.Body.String())
+	}
+	if w := do(mux, http.MethodGet, "/api/projects", "", outside); w.Code != http.StatusOK || !bytes.Contains(w.Body.Bytes(), []byte(`"can_manage":true`)) {
+		t.Fatalf("百胜 iBPC 项目管理员应获得管理权限: %d %s", w.Code, w.Body.String())
+	}
+	if w := defaultReq(http.MethodGet, "/api/lists", "", outside); w.Code != http.StatusOK {
+		t.Fatalf("加入百胜 iBPC 后应可访问: %d %s", w.Code, w.Body.String())
+	}
+	if w := do(mux, http.MethodPut, "/api/project-profile?project_id=default", `{"developer_name":"统一开发者","server":{"host":"10.0.0.9"}}`, outside); w.Code != http.StatusOK {
+		t.Fatalf("百胜 iBPC 应支持通过 project-profile 读写个人开发环境: %d %s", w.Code, w.Body.String())
+	}
+	if w := do(mux, http.MethodGet, "/api/project-profile?project_id=default", "", outside); getPath(t, w, "data", "server", "host") != "10.0.0.9" {
+		t.Fatalf("project-profile=default 未读回保存的开发机: %d %s", w.Code, w.Body.String())
+	}
+
+	// 启动迁移：已有历史用户自动写入百胜 iBPC 成员列表，旧群与旧描述一并迁移
+	_ = upsert
+	store2, err := storage.NewStore(cfg.Snapshot().Server.DataDir)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := store2.UpsertWorkbenchUser(testMemberTwo, "历史用户", ""); err != nil {
+		t.Fatal(err)
+	}
+	pStore2 := storage.NewProjectStore(cfg.Snapshot().Server.DataDir)
+	dp := pStore2.GetProject("default")
+	dp.MemberIDs = nil
+	dp.AdminIDs = nil
+	dp.MembersManaged = false
+	dp.Description = "默认主项目（面向百胜 iBPC 实施工程）"
+	if err := pStore2.SaveProject(dp); err != nil {
+		t.Fatal(err)
+	}
+	svc2 := service.NewWorkbenchService(cfg, store2)
+	migrated := svc2.GetProject("default")
+	if !migrated.MembersManaged || len(migrated.MemberIDs) == 0 || migrated.Description != "面向百胜 iBPC 实施工程" || migrated.GroupChatID != "oc_test" {
+		t.Fatalf("启动迁移结果异常: %+v", migrated)
+	}
+}

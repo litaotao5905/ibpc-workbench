@@ -220,6 +220,7 @@ func newWorkbenchService(cfg *config.AppConfig, store, accounts *storage.Store, 
 		log.Printf("注册项目开发数据源失败：%v", err)
 	}
 	if projectID == "" {
+		svc.migrateProjectsUniformRules()
 		svc.warnLegacyDeveloperConfig()
 	}
 	return svc
@@ -258,6 +259,19 @@ func (s *WorkbenchService) StartAuthKeeper(ctx context.Context) {
 // AuthInfo 个人授权有效期信息（透传 feishu.Client）
 func (s *WorkbenchService) AuthInfo() feishu.AuthInfo {
 	return s.client.AuthInfo()
+}
+
+// AuthInfoFor 读取指定成员个人授权的当前状态（只读本地存储，不抢占 actorMu）。
+func (s *WorkbenchService) AuthInfoFor(openID string) feishu.AuthInfo {
+	return s.client.AuthInfoFor(s.UserAuthFor(openID))
+}
+
+// UserAuthFor 读取指定成员的飞书个人授权快照（只读本地存储，不抢占 actorMu）。
+func (s *WorkbenchService) UserAuthFor(openID string) *model.FeishuUserAuth {
+	if openID == "" {
+		return nil
+	}
+	return s.personalAuth(openID)
 }
 
 // isOffline mock 模式或飞书应用/群未配置时视为离线：只有离线时才使用本地模拟器生成呆呆鸟回复

@@ -552,6 +552,7 @@ type Project struct {
 	GlobalLinks     []WorkspaceLink         `json:"global_links,omitempty"`
 	MemberIDs       []string                `json:"member_ids,omitempty"`
 	AdminIDs        []string                `json:"admin_ids,omitempty"`
+	MembersManaged  bool                    `json:"members_managed,omitempty"`
 	RepoURL         string                  `json:"repo_url,omitempty"`
 	ServerHost      string                  `json:"server_host,omitempty"`
 	BitableSettings *ProjectBitableSettings `json:"bitable_settings,omitempty"`

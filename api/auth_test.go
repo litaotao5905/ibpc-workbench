@@ -221,6 +221,10 @@ func TestAdminMemberPermissionsAndMockLogin(t *testing.T) {
 	if del.Code != http.StatusBadRequest {
 		t.Fatalf("不能删除种子管理员: %d %s", del.Code, del.Body.String())
 	}
+	joinDefault := do(mux, http.MethodPost, "/api/projects", `{"id":"default","name":"百胜 iBPC","member_ids":["`+memberID+`"]}`, adminCookie)
+	if joinDefault.Code != http.StatusOK {
+		t.Fatalf("加入项目失败 %d %s", joinDefault.Code, joinDefault.Body.String())
+	}
 
 	sess, err := h.svc.CreateSession(memberID)
 	if err != nil {

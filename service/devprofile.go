@@ -41,12 +41,22 @@ func (s *WorkbenchService) GetProjectDevProfile(openID string) model.DeveloperPr
 		p.NormalizeRepos()
 		return *p
 	}
-	return model.DeveloperProfile{}
+	if s.projectID == "" {
+		return s.GetDevProfile(openID)
+	}
+	return model.DeveloperProfile{Server: model.ServerProfile{Port: 22}}
 }
 
 func (s *WorkbenchService) SaveProjectDevProfile(actor Actor, req model.DeveloperProfile) (model.DeveloperProfile, error) {
 	if actor.OpenID == "" {
 		return model.DeveloperProfile{}, ErrNoActor
+	}
+	if s.projectID == "" {
+		saved, err := s.SaveDevProfile(actor, req)
+		if err == nil && s.store.GetProjectDevProfile(actor.OpenID) != nil {
+			_ = s.store.SaveProjectDevProfile(actor.OpenID, nil)
+		}
+		return saved, err
 	}
 	old := s.GetProjectDevProfile(actor.OpenID)
 	next := config.MergeDeveloperProfile(old, req)
@@ -54,7 +64,6 @@ func (s *WorkbenchService) SaveProjectDevProfile(actor Actor, req model.Develope
 	if strings.TrimSpace(req.DeveloperName) == "-" {
 		next.DeveloperName = ""
 	}
-	// An absent host means use the person's system-wide development machine.
 	if strings.TrimSpace(req.Server.Host) == "-" {
 		next.Server = model.ServerProfile{}
 	}
@@ -65,22 +74,25 @@ func (s *WorkbenchService) SaveProjectDevProfile(actor Actor, req model.Develope
 }
 
 func (s *WorkbenchService) effectiveDevProfile(openID string) model.DeveloperProfile {
-	dev := s.GetDevProfile(openID)
-	if s.projectID != "" {
-		dev.Repos, dev.Git = nil, model.GitProfile{}
+	var dev model.DeveloperProfile
+	if s.projectID == "" {
+		dev = s.GetDevProfile(openID)
 	}
-	project := s.GetProjectDevProfile(openID)
-	if project.Server.Host != "" {
-		dev.Server = project.Server
-	}
-	if project.Repos != nil {
-		dev.Repos, dev.Git = project.Repos, project.Git
-	}
-	if project.DeveloperName != "" {
-		dev.DeveloperName = project.DeveloperName
-	}
-	if project.ParentField != "" {
-		dev.ParentField = project.ParentField
+	if p := s.store.GetProjectDevProfile(openID); p != nil {
+		project := *p
+		project.NormalizeRepos()
+		if project.Server.Host != "" {
+			dev.Server = project.Server
+		}
+		if project.Repos != nil {
+			dev.Repos, dev.Git = project.Repos, project.Git
+		}
+		if project.DeveloperName != "" {
+			dev.DeveloperName = project.DeveloperName
+		}
+		if project.ParentField != "" {
+			dev.ParentField = project.ParentField
+		}
 	}
 	if dev.Server.Host == "" {
 		if p := s.GetProject(s.projectID); p != nil {

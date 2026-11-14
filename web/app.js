@@ -1310,7 +1310,7 @@ function switchView(viewName, opts = {}) {
 function applySettingsScope(viewName) {
   const scope = viewName === 'project-settings' ? 'project' : viewName === 'system-settings' ? 'system' : 'personal';
   const labels = {
-    personal: ['个人中心', '飞书个人授权、默认开发环境和本项目覆盖'],
+    personal: ['个人中心', '飞书个人授权、各项目开发机与 Git、我的提示词和 Skill'],
     project: ['项目管理', '维护项目基本信息、成员、菜单与默认工作区'],
     system: ['系统配置', '飞书企业应用、全局 AI 和工作台账号'],
   };
@@ -5933,10 +5933,7 @@ function settingsInput(id) {
 }
 
 async function loadPersonalSettings() {
-  try {
-    const { json } = await apiFetch('/api/personal-config', { projectId: 'default' });
-    if (json.code === 0) fillPersonalSettings(json.data);
-  } catch (err) { showToast(err.message, 'error'); }
+  return loadProjectProfile();
 }
 
 function fillPersonalSettings(profile) {
@@ -5954,21 +5951,11 @@ function fillPersonalSettings(profile) {
 
 async function loadProjectProfile() {
   const id = pcProjectId();
+  if (!id) { fillPersonalSettings({}); return; }
   try {
     const { json } = await apiFetch('/api/project-profile', { projectId: id });
     if (json.code !== 0 || id !== pcProjectId()) return;
-    const profile = json.data || {};
-    const server = profile.server || {};
-    settingsInput('projectProfileTitle').hidden = true; // 说明已在上方提示条（pcDevHint）
-    settingsInput('projectProfileName').value = profile.developer_name || '';
-    settingsInput('projectProfileHost').value = server.host || '';
-    settingsInput('projectProfilePort').value = server.port || '';
-    settingsInput('projectProfileUser').value = server.username || '';
-    settingsInput('projectProfilePassword').value = '';
-    settingsInput('projectProfileKey').value = '';
-    settingsInput('projectProfileDir').value = server.work_dir || '';
-    settingsInput('projectUseDefaultHost').checked = !server.host;
-    renderRepoEditor(getProfileRepos(profile), settingsInput('projectProfileRepos'));
+    fillPersonalSettings(json.data || {});
   } catch (err) { showToast(err.message, 'error'); }
 }
 
@@ -5988,29 +5975,20 @@ async function saveAllSettings() {
   if (tab === 'projectCfg') {
     if (pc.sub !== 'dev') return;
     projectId = pcProjectId();
-    tab = projectId === 'default' ? 'developer' : 'projectProfile';
+    if (!projectId) { showToast('尚未加入任何项目，无法保存配置', 'error'); return; }
+    tab = 'projectProfile';
   }
   const val = id => settingsInput(id)?.value.trim() || '';
   let endpoint, payload;
   switch (tab) {
-    case 'developer': {
+    case 'projectProfile': {
       const repos = collectRepoEditor();
       if (!repos) return;
-      endpoint = 'personal-config';
+      endpoint = 'project-profile';
       payload = { developer_name: val('cfgCurrentUser'), parent_field: val('cfgParentField') || PARENT_FIELD_DEFAULT,
         server: { host: val('cfgServerHost'), port: Number(val('cfgServerPort')) || 22,
           username: val('cfgServerUsername'), password: val('cfgServerPassword'),
           ssh_key: val('cfgServerSSHKey'), work_dir: val('cfgServerWorkDir') }, repos };
-      break;
-    }
-    case 'projectProfile': {
-      const repos = collectRepoEditor(settingsInput('projectProfileRepos'));
-      if (!repos) return;
-      endpoint = 'project-profile';
-      payload = { developer_name: val('projectProfileName') || '-', repos,
-        server: { host: settingsInput('projectUseDefaultHost').checked ? '-' : val('projectProfileHost'),
-          port: Number(val('projectProfilePort')), username: val('projectProfileUser'),
-          password: val('projectProfilePassword'), ssh_key: val('projectProfileKey'), work_dir: val('projectProfileDir') } };
       break;
     }
     case 'system':
@@ -6024,8 +6002,7 @@ async function saveAllSettings() {
   try {
     const { json } = await apiFetch('/api/' + endpoint, { method: 'PUT', body: JSON.stringify(payload), ...(projectId !== undefined ? { projectId } : {}) });
     if (json.code !== 0) throw new Error(json.msg || '保存失败');
-    if (tab === 'developer') fillPersonalSettings(json.data);
-    if (tab === 'projectProfile') await loadProjectProfile();
+    if (tab === 'projectProfile') fillPersonalSettings(json.data || {});
     if (projectId !== undefined) pcRenderDevHint();
     if (tab === 'system') await loadSystemSettings();
     await loadConfig();
@@ -7846,15 +7823,12 @@ const PROJ_STORAGE_KEY = "ibpc_selected_project_id";
 async function loadProjects() {
   try {
     const { json } = await apiFetch("/api/projects");
-    state.projects = (json.code === 0 && json.data) ? json.data : [];
+    state.projects = (json.code === 0 && Array.isArray(json.data)) ? json.data : [];
   } catch (e) {
     state.projects = [];
   }
-  if (!state.projects.length) {
-    state.projects = [{ id: "default", name: "百胜 iBPC", description: "默认主项目" }];
-  }
-  const savedId = localStorage.getItem(PROJ_STORAGE_KEY) || 'default';
-  state.currentProject = state.projects.find(p => p.id === savedId) || state.projects[0];
+  const savedId = localStorage.getItem(PROJ_STORAGE_KEY) || '';
+  state.currentProject = state.projects.find(p => p.id === savedId) || state.projects[0] || null;
   applySessionChrome();
   renderProjectSelector();
   if (state.currentView === 'project-settings') renderProjectMgmt();
@@ -7864,6 +7838,14 @@ async function loadProjects() {
 function renderProjectSelector() {
   const sel = document.getElementById("sbProjectSelect");
   if (!sel) return;
+  if (!state.projects.length) {
+    sel.innerHTML = '<option value="">暂无可用项目</option>';
+    sel.title = '暂无可用项目';
+    sel.setAttribute("aria-label", "暂无可用项目");
+    const sub = document.getElementById("sbProjectSub");
+    if (sub) sub.textContent = "请联系管理员将您加入项目";
+    return;
+  }
   sel.innerHTML = state.projects.map(p => `<option value="${escapeHTML(p.id)}"${p.id === state.currentProject?.id ? " selected" : ""}>${escapeHTML(String(p.name || "").trim() || "未命名项目")}</option>`).join("");
   sel.title = String(state.currentProject?.name || "").trim() || "未命名项目";
   sel.setAttribute("aria-label", "当前项目：" + sel.title);
@@ -7924,7 +7906,7 @@ function pmRenderBasic() {
   const fixed = document.getElementById('projFGroupFixed');
   const hint = document.getElementById('projFGroupHint');
   const bound = !PM.creating && p?.group_chat_id;
-  const canBind = PM.creating || (!bound && pmIsSystemAdmin() && p?.id !== 'default');
+  const canBind = PM.creating || (!bound && pmIsSystemAdmin());
   sel.hidden = !canBind;
   fixed.hidden = canBind;
   if (!canBind) {
@@ -8015,12 +7997,6 @@ async function pmRenderMembers() {
   if (!p) { box.innerHTML = ''; return; }
   await pmLoadUsers();
   if (pmProject() !== p) return;
-  if (p.id === 'default') {
-    intro.textContent = '默认项目对所有工作台账号开放，系统管理员即项目管理员。账号在「系统配置 › 成员管理」维护。';
-    form.hidden = true;
-    box.innerHTML = '';
-    return;
-  }
   const admin = pmIsSystemAdmin();
   intro.textContent = admin ? '只有工作台已开通的账号可以加入项目。项目管理员可维护本项目的成员、菜单与默认工作区。'
     : '只有工作台已开通的账号可以加入项目。设置项目管理员需系统管理员操作。';
@@ -8237,14 +8213,19 @@ const PROMPT_VAR_RE = /\{([^{}\r\n]{1,60})\}/g;
 const pc = { projectId: '', sub: 'dev', menus: [], skills: [], menuId: '', bound: false };
 state.myPrompts = { projectId: null, menus: [], skills: [] };
 
-function pcProjects() { return (state.projects && state.projects.length) ? state.projects : [{ id: 'default', name: '默认项目' }]; }
-function pcProjectId() { return pc.projectId || state.currentProject?.id || 'default'; }
+function pcProjects() { return state.projects || []; }
+function pcProjectId() { return pc.projectId || state.currentProject?.id || pcProjects()[0]?.id || ''; }
 function pcProjectName(id) { return pcProjects().find(p => p.id === id)?.name || id; }
 function pcSettingsTabActive() { return el.viewSettings?.querySelector('.settings-tab-btn.active')?.dataset.tab === 'projectCfg'; }
 
 function pcOpen() {
   pcBind();
-  if (!pc.projectId || !pcProjects().some(p => p.id === pc.projectId)) pc.projectId = state.currentProject?.id || pcProjects()[0].id;
+  const projects = pcProjects();
+  if (!projects.length) {
+    pc.projectId = '';
+  } else if (!pc.projectId || !projects.some(p => p.id === pc.projectId)) {
+    pc.projectId = state.currentProject?.id || projects[0].id;
+  }
   pcRenderProjects();
   pcSwitchSub(pc.sub);
 }
@@ -8252,13 +8233,14 @@ function pcOpen() {
 function pcRenderProjects() {
   const box = document.getElementById('pcProjList');
   if (box) {
-    box.innerHTML = '<div class="pc-proj-title">项目</div>' + pcProjects().map(p => `
+    const projects = pcProjects();
+    box.innerHTML = '<div class="pc-proj-title">项目</div>' + (projects.length ? projects.map(p => `
       <button type="button" class="pc-proj-item${p.id === pc.projectId ? ' active' : ''}" data-pc-proj="${escapeHTML(p.id)}" title="${escapeHTML(p.name)}">
-        <span class="pc-proj-item-name">${escapeHTML(p.name)}</span>${p.id === (state.currentProject?.id || 'default') ? '<span class="pc-proj-cur">当前</span>' : ''}
-      </button>`).join('');
+        <span class="pc-proj-item-name">${escapeHTML(p.name)}</span>${p.id === state.currentProject?.id ? '<span class="pc-proj-cur">当前</span>' : ''}
+      </button>`).join('') : '<div class="ws-hint">暂无可用项目</div>');
   }
   const name = document.getElementById('pcProjName');
-  if (name) name.textContent = pcProjectName(pc.projectId);
+  if (name) name.textContent = pcProjectId() ? pcProjectName(pc.projectId) : '暂无项目';
 }
 
 function pcSelectProject(id) {
@@ -8282,21 +8264,18 @@ function pcSwitchSub(sub) {
 
 // ---------- 开发机与 Git ----------
 async function pcLoadDev() {
-  const isDefault = pcProjectId() === 'default';
-  document.getElementById('pcDevDefault').hidden = !isDefault;
-  document.getElementById('pcDevProject').hidden = isDefault;
   pcRenderCopySelect();
   pcRenderDevHint();
-  if (isDefault) await loadPersonalSettings();
-  else await loadProjectProfile();
+  await loadProjectProfile();
 }
 
 function pcRenderDevHint() {
   const hint = document.getElementById('pcDevHint');
   if (!hint) return;
-  hint.textContent = pcProjectId() === 'default'
-    ? '默认项目的开发机与 Git：其他项目没有单独配置时沿用这里。'
-    : `「${pcProjectName(pcProjectId())}」专属的开发机与 Git；留空的项沿用默认项目。`;
+  const pid = pcProjectId();
+  hint.textContent = pid
+    ? `「${pcProjectName(pid)}」的个人开发机（SSH）与 Git 仓库；仅用于本项目的开发与调度。`
+    : '尚未加入任何项目，请联系管理员将您加入项目。';
 }
 
 function pcRenderCopySelect() {

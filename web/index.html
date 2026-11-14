@@ -27,7 +27,7 @@
         <div class="brand-title">
           <div class="brand-project-row">
             <select id="sbProjectSelect" class="brand-project-select" title="切换项目">
-              <option value="default">百胜 iBPC</option>
+              <option value="">加载中...</option>
             </select>
           </div>
           <span class="brand-sub" id="sbProjectSub">人才发展协同中心</span>
@@ -609,24 +609,6 @@
                 <div class="repo-list" id="cfgRepoList"></div>
               </section>
             </div>
-
-            <div class="pc-dev-block" id="pcDevProject" hidden>
-              <p class="section-intro" id="projectProfileTitle"></p>
-              <div class="form-grid-2">
-                <div class="form-group"><label for="projectProfileName">开发人员筛选标识</label><input id="projectProfileName" type="text" placeholder="留空沿用默认项目的标识"></div>
-                <div class="form-group"><label for="projectProfileHost">项目专属开发机</label><input id="projectProfileHost" type="text" placeholder="留空沿用默认项目的开发机"></div>
-                <div class="form-group"><label for="projectProfilePort">SSH 端口</label><input id="projectProfilePort" type="number" placeholder="22"></div>
-                <div class="form-group"><label for="projectProfileUser">SSH 账号</label><input id="projectProfileUser" type="text"></div>
-                <div class="form-group"><label for="projectProfilePassword">SSH 密码</label><input id="projectProfilePassword" type="password" autocomplete="new-password" placeholder="保持不变请留空"></div>
-                <div class="form-group"><label for="projectProfileKey">SSH 私钥</label><textarea id="projectProfileKey" rows="2" autocomplete="off" placeholder="保持不变请留空"></textarea></div>
-                <div class="form-group"><label for="projectProfileDir">远程工作目录</label><input id="projectProfileDir" type="text"></div>
-                <div class="form-group form-group-check"><label class="form-check"><input id="projectUseDefaultHost" type="checkbox"> 沿用默认项目的开发机</label></div>
-              </div>
-              <section class="form-section">
-                <div class="form-section-head"><h4>项目专属 Git 仓库与凭据</h4><button type="button" class="btn btn-secondary btn-sm" data-repo-add>＋ 添加仓库</button></div>
-                <div id="projectProfileRepos" class="repo-list"></div>
-              </section>
-            </div>
                   </div>
                   <div class="pc-sub" id="pcSubPrompts">
                     <p class="form-hint pc-intro">每个发起会话的位置可设自己的提示词：优先用「我的提示词」，留空则用管理员在菜单管理里配置的提示词，再没有则用系统默认。变量只能引用该菜单多维表格里已同步的字段。</p>
@@ -830,29 +812,32 @@
           <!-- 项目管理：左侧项目列表，右侧按页签维护所选项目 -->
           <div class="proj-mgmt" id="projMgmt" data-settings-scope="project" hidden>
             <aside class="proj-mgmt-side">
+              <div class="pc-proj-title">项目列表</div>
               <button type="button" class="btn btn-primary btn-sm admin-only proj-mgmt-add" id="btnProjAdminAdd">＋ 新建项目</button>
               <div id="projMgmtList" class="proj-mgmt-list" role="listbox" aria-label="项目列表"></div>
             </aside>
             <div class="proj-mgmt-main">
               <div class="proj-mgmt-head">
-                <h3 id="projMgmtTitle">项目</h3>
-                <span class="proj-mgmt-sub" id="projMgmtSub"></span>
+                <div class="proj-mgmt-title-wrap">
+                  <h3 id="projMgmtTitle">项目</h3>
+                  <span class="proj-mgmt-sub" id="projMgmtSub"></span>
+                </div>
+                <div class="settings-tabs proj-mgmt-tabs" id="projMgmtTabs">
+                  <button type="button" class="settings-tab-btn proj-tab-btn active" data-ptab="basic">基本信息</button>
+                  <button type="button" class="settings-tab-btn proj-tab-btn" data-ptab="members">成员</button>
+                  <button type="button" class="settings-tab-btn proj-tab-btn" data-ptab="lists">菜单管理</button>
+                  <button type="button" class="settings-tab-btn proj-tab-btn" data-ptab="links">默认工作区</button>
+                  <button type="button" class="settings-tab-btn proj-tab-btn" data-ptab="env">公共开发环境</button>
+                </div>
               </div>
-              <div class="settings-tabs proj-mgmt-tabs" id="projMgmtTabs">
-                <button type="button" class="settings-tab-btn proj-tab-btn active" data-ptab="basic">基本信息</button>
-                <button type="button" class="settings-tab-btn proj-tab-btn" data-ptab="members">成员</button>
-                <button type="button" class="settings-tab-btn proj-tab-btn" data-ptab="lists">菜单管理</button>
-                <button type="button" class="settings-tab-btn proj-tab-btn" data-ptab="links">默认工作区</button>
-                <button type="button" class="settings-tab-btn proj-tab-btn" data-ptab="env">公共开发环境</button>
-              </div>
-              <div class="settings-panes-card proj-mgmt-card">
+              <div class="proj-mgmt-card">
                 <!-- 基本信息 -->
                 <form class="ppane active" id="projPaneBasic" data-ptab="basic" autocomplete="off">
                   <div class="form-grid-2">
                     <div class="form-group"><label for="projFName">项目名称</label><input type="text" id="projFName" maxlength="30" placeholder="例：肯德基企微商城" /></div>
                     <div class="form-group"><label for="projFDesc">项目描述</label><input type="text" id="projFDesc" placeholder="简要描述该项目范围与背景" /></div>
                     <div class="form-group span-2">
-                      <label for="projFGroup">飞书协同群 <span class="label-sub" id="projFGroupHint">新建时选择，关联后不可修改；一个群只能关联一个项目</span></label>
+                      <label for="projFGroup">飞书协同群 <span class="label-sub" id="projFGroupHint">未关联前可绑定一次，关联后不可修改；一个群只能关联一个项目</span></label>
                       <select id="projFGroup" class="form-select"></select>
                       <div class="proj-group-fixed" id="projFGroupFixed" hidden></div>
                     </div>

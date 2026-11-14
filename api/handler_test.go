@@ -568,6 +568,12 @@ func TestConversationBindingAPI(t *testing.T) {
 		Name:   "成员",
 		Role:   model.RoleMember,
 	}
+	if p := h.svc.GetProject("default"); p != nil {
+		p.MemberIDs = append(p.MemberIDs, h.assumeUser.OpenID)
+		if err := h.svc.SaveProject(service.ActorFromUser(h.assumeUser), p); err != nil {
+			t.Fatalf("把成员加入项目失败: %v", err)
+		}
+	}
 	task1 := "task_001"
 	wMember := postJSON(mux, "/api/conversations/"+conv.ID+"/binding", map[string]*string{"task_id": &task1})
 	if wMember.Code != http.StatusOK {
@@ -736,5 +742,50 @@ func TestConversationBindingAPI_MultiTaskIDs(t *testing.T) {
 	}
 	if !convListHas(t, mux, "/api/conversations?task_id=general", "conv_001_1") {
 		t.Fatal("清空后应归入通用会话")
+	}
+}
+
+func TestAdminAndConfigCenterReads_NotBlockedByFeishuLock(t *testing.T) {
+	h, mux, _, _ := newAuthStack(t, true)
+	admin := mockAdminCookie(t, mux)
+
+	entered := make(chan struct{})
+	release := make(chan struct{})
+	var wg sync.WaitGroup
+	wg.Add(1)
+	go func() {
+		defer wg.Done()
+		h.svc.WithActor(model.SeedAdminOpenID, func() {
+			close(entered)
+			<-release
+		})
+	}()
+	<-entered
+	defer func() {
+		close(release)
+		wg.Wait()
+	}()
+
+	paths := []string{
+		"/api/admin/users",
+		"/api/system-config",
+		"/api/ai-config",
+		"/api/feishu/auth/status",
+		"/api/config-center/catalog",
+		"/api/config-center/logs",
+	}
+	for _, p := range paths {
+		done := make(chan *httptest.ResponseRecorder, 1)
+		go func(path string) {
+			done <- do(mux, http.MethodGet, path, "", admin)
+		}(p)
+		select {
+		case w := <-done:
+			if w.Code != http.StatusOK {
+				t.Fatalf("GET %s = %d %s", p, w.Code, w.Body.String())
+			}
+		case <-time.After(500 * time.Millisecond):
+			t.Fatalf("GET %s blocked behind Feishu actor lock", p)
+		}
 	}
 }

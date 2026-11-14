@@ -46,12 +46,9 @@ func (h *Handler) handleProjects(w http.ResponseWriter, r *http.Request) {
 			h.error(w, http.StatusForbidden, "需要项目管理员权限")
 			return
 		}
-		if p.ID == "default" {
-			p.AdminIDs = nil
-		}
 		if old := h.svc.GetProject(p.ID); p.ID != "" && old != nil {
 			// Data-source edits use /api/project-config so role and source changes remain independent.
-			// 协同群关联后不可修改；尚未关联的老项目允许补关联一次（由 SaveProject 校验）。
+			// 协同群首次关联后不可修改；尚未关联的项目允许补关联一次（由 SaveProject 校验）。
 			p.AppToken, p.TableID = old.AppToken, old.TableID
 			if old.GroupChatID != "" {
 				p.GroupChatID, p.GroupName = old.GroupChatID, old.GroupName
@@ -60,7 +57,7 @@ func (h *Handler) handleProjects(w http.ResponseWriter, r *http.Request) {
 			if p.MemberIDs == nil {
 				p.MemberIDs = old.MemberIDs
 			}
-			if p.ID != "default" && (p.AdminIDs == nil || user.Role != model.RoleAdmin) {
+			if p.AdminIDs == nil || user.Role != model.RoleAdmin {
 				p.AdminIDs = old.AdminIDs
 			}
 		}

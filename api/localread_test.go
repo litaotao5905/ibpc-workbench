@@ -12,6 +12,8 @@ func TestIsLocalRead_CachedEndpointsBypassActorLock(t *testing.T) {
 	for _, p := range []string{
 		"/api/auth/me", "/api/config",
 		"/api/bitable/fields", "/api/user-avatars",
+		"/api/admin/users", "/api/system-config", "/api/ai-config", "/api/feishu/auth/status",
+		"/api/config-center/catalog", "/api/config-center/logs",
 		"/api/conversations", "/api/conversation-pins",
 		"/api/lists", "/api/lists/abc", "/api/lists/abc/data", "/api/list-items",
 		"/api/dev-doc",
@@ -21,8 +23,7 @@ func TestIsLocalRead_CachedEndpointsBypassActorLock(t *testing.T) {
 		}
 	}
 	// 确实要访问飞书的读、以及所有写操作，仍然要走锁。
-	// /api/feishu/auth/status 依赖中间件按登录用户装载令牌，必须走锁。
-	for _, p := range []string{"/api/bitable/tables", "/api/link-titles", "/api/feishu/auth/status"} {
+	for _, p := range []string{"/api/bitable/tables", "/api/link-titles", "/api/feishu/chats"} {
 		if isLocalRead(httptest.NewRequest(http.MethodGet, p, nil)) {
 			t.Errorf("%s 需要访问飞书，不应被当作本地读", p)
 		}

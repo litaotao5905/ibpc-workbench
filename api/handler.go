@@ -336,9 +336,10 @@ func isLocalRead(r *http.Request) bool {
 	switch r.URL.Path {
 	case "/api/auth/me", "/api/config", "/api/projects", "/api/project-users", "/api/personal-config", "/api/project-config", "/api/project-profile",
 		"/api/bitable/fields", "/api/user-avatars",
+		"/api/admin/users", "/api/system-config", "/api/ai-config", "/api/feishu/auth/status",
+		"/api/config-center/catalog", "/api/config-center/logs",
 		// 会话列表、置顶、可配置清单（定义 / 缓存数据 / 条目）、单元格同步状态、
-		// 本人私密开发信息文档：全部只读本地存储。
-		// 注：/api/feishu/auth/status 依赖中间件按登录用户装载令牌（AuthInfo/GetUserAuth），不能放进来。
+		// 本人私密开发信息文档、配置中心目录与变更记录：全部只读本地存储，不抢占飞书令牌锁。
 		"/api/conversations", "/api/conversation-pins",
 		"/api/lists", "/api/list-items",
 		"/api/dev-doc", "/api/workspace/links", "/api/workspace/browse",
@@ -933,8 +934,16 @@ func (h *Handler) handleAuthStatus(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
-	auth := h.svc.GetUserAuth()
-	info := h.svc.AuthInfo()
+	user := userFrom(r)
+	var auth *model.FeishuUserAuth
+	var info feishu.AuthInfo
+	if user != nil {
+		auth = h.svc.UserAuthFor(user.OpenID)
+		info = h.svc.AuthInfoFor(user.OpenID)
+	} else {
+		auth = h.svc.GetUserAuth()
+		info = h.svc.AuthInfo()
+	}
 	isAuth := info.HasAuth && !info.NeedReauth
 	h.json(w, http.StatusOK, map[string]interface{}{
 		"code": 0,

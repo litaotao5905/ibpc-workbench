@@ -51,7 +51,7 @@ func (ps *ProjectStore) load() {
 		ps.projects["default"] = &model.Project{
 			ID:          "default",
 			Name:        "百胜 iBPC",
-			Description: "默认主项目（面向百胜 iBPC 实施工程）",
+			Description: "面向百胜 iBPC 实施工程",
 			CreatedAt:   time.Now(),
 			UpdatedAt:   time.Now(),
 		}

@@ -44,7 +44,16 @@ func (h *Handler) projectRoute(pattern string, fn func(*Handler, http.ResponseWr
 			(pattern == "/api/media-proxy" || (pattern == "/api/conversations/" && strings.Contains(r.URL.Path, "/resources/"))) {
 			id = strings.TrimSpace(r.URL.Query().Get("project_id"))
 		}
-		if id == "" || id == "default" {
+		if id == "" {
+			user, ok := h.authenticate(r)
+			if !ok {
+				h.loginRequired(w)
+				return
+			}
+			if !service.CanAccessProject(h.svc.GetProject("default"), user) {
+				h.error(w, http.StatusForbidden, "无权访问该项目")
+				return
+			}
 			handler(w, r)
 			return
 		}

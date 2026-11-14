@@ -178,7 +178,7 @@ var ccItems = []*ccItem{
 	},
 	{
 		ID: "me.projdev", Name: "本项目开发环境", Group: "个人", Scope: "personal",
-		Desc:   "本人在当前项目的专属开发机与仓库（留空沿用默认）",
+		Desc:   "本人在当前项目的个人开发机（SSH）与 Git 仓库",
 		Fields: "结构同「默认开发机与 Git」。",
 		Get:    "/api/project-profile", DataPath: []string{"data"},
 		Update:   &ccOp{Method: http.MethodPut, Path: "/api/project-profile"},
@@ -188,9 +188,9 @@ var ccItems = []*ccItem{
 			srv, _ := m["server"].(map[string]any)
 			repos, _ := m["repos"].([]any)
 			if ccStr(srv["host"]) == "" && len(repos) == 0 {
-				return "info", "沿用默认开发环境"
+				return "todo", "未填写开发机与仓库"
 			}
-			return "ok", "已单独配置"
+			return "ok", fmt.Sprintf("开发机 %s，仓库 %d 个", or(ccStr(srv["host"]), "未填"), len(repos))
 		},
 	},
 	{

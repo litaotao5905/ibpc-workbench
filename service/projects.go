@@ -27,21 +27,25 @@ func (s *WorkbenchService) GetProject(id string) *model.Project {
 	return s.projectStore.GetProject(id)
 }
 
-// SaveProject 新增或修改项目。协同群只能在新建时关联（默认项目沿用系统配置里的群），关联后不可修改，
-// 一个群只能被一个项目关联。
+// SaveProject 新增或修改项目。所有项目统一规则：协同群在未关联前可绑定，关联后不可修改，
+// 一个群只能被一个项目关联；所有项目均支持独立维护成员、项目管理员与基础配置。
 func (s *WorkbenchService) SaveProject(actor Actor, p *model.Project) error {
 	if actor.OpenID == "" {
 		return ErrNoActor
 	}
 	p.GroupChatID, p.GroupName = strings.TrimSpace(p.GroupChatID), strings.TrimSpace(p.GroupName)
-	if p.ID == "default" {
-		p.GroupChatID, p.GroupName = "", ""
-	} else if old := s.GetProject(p.ID); p.ID != "" && old != nil {
+	if old := s.GetProject(p.ID); p.ID != "" && old != nil {
 		if old.GroupChatID != "" {
 			p.GroupChatID, p.GroupName = old.GroupChatID, old.GroupName
+		} else if p.GroupChatID == "" && p.ID == "default" {
+			snap := s.cfg.Snapshot()
+			p.GroupChatID, p.GroupName = strings.TrimSpace(snap.Feishu.GroupChatID), strings.TrimSpace(snap.Feishu.GroupName)
 		}
+		p.MembersManaged = true
 	} else if p.GroupChatID == "" {
 		return fmt.Errorf("请选择要关联的飞书协同群")
+	} else {
+		p.MembersManaged = true
 	}
 	if p.GroupChatID != "" {
 		if owner := s.projectOwningChat(p.GroupChatID, p.ID); owner != "" {
@@ -51,35 +55,32 @@ func (s *WorkbenchService) SaveProject(actor Actor, p *model.Project) error {
 	return s.saveProject(p)
 }
 
-// projectOwningChat 已关联该群的其他项目名称（不含 selfID）；默认项目的群取系统配置。
+// projectOwningChat 已关联该群的其他项目名称（不含 selfID）。
 func (s *WorkbenchService) projectOwningChat(chatID, selfID string) string {
 	for _, p := range s.ListProjects() {
-		if p.ID == selfID || p.ID == "default" {
+		if p.ID == selfID {
 			continue
 		}
-		if p.GroupChatID == chatID {
+		if cid, _ := s.ProjectChat(p); cid == chatID {
 			return p.Name
 		}
-	}
-	if selfID != "default" && strings.TrimSpace(s.cfg.Snapshot().Feishu.GroupChatID) == chatID {
-		if d := s.GetProject("default"); d != nil {
-			return d.Name
-		}
-		return "默认项目"
 	}
 	return ""
 }
 
-// ProjectChat 项目关联的协同群（默认项目取系统配置）
+// ProjectChat 项目关联的协同群；若旧版主项目尚未落盘 group_chat_id，兼容回落到系统配置。
 func (s *WorkbenchService) ProjectChat(p *model.Project) (string, string) {
 	if p == nil {
 		return "", ""
+	}
+	if p.GroupChatID != "" {
+		return p.GroupChatID, p.GroupName
 	}
 	if p.ID == "default" {
 		snap := s.cfg.Snapshot()
 		return snap.Feishu.GroupChatID, snap.Feishu.GroupName
 	}
-	return p.GroupChatID, p.GroupName
+	return "", ""
 }
 
 // ProjectChatOption 新建项目时可选的飞书群：当前登录人所在的群，已被其他项目关联的标出项目名
@@ -109,14 +110,14 @@ func (s *WorkbenchService) ListProjectChatOptions() ([]ProjectChatOption, error)
 	return out, nil
 }
 
-// CanAccessProject preserves access to the original project for all existing accounts.
+// CanAccessProject 统一按系统管理员、项目管理员与项目成员校验项目访问权限。
 func CanAccessProject(p *model.Project, user *model.WorkbenchUser) bool {
-	return p != nil && user != nil && (p.ID == "default" || user.Role == model.RoleAdmin ||
+	return p != nil && user != nil && (user.Role == model.RoleAdmin ||
 		slices.Contains(p.MemberIDs, user.OpenID) || slices.Contains(p.AdminIDs, user.OpenID))
 }
 
 func CanManageProject(p *model.Project, user *model.WorkbenchUser) bool {
-	return p != nil && user != nil && (user.Role == model.RoleAdmin || (p.ID != "default" && slices.Contains(p.AdminIDs, user.OpenID)))
+	return p != nil && user != nil && (user.Role == model.RoleAdmin || slices.Contains(p.AdminIDs, user.OpenID))
 }
 
 func (s *WorkbenchService) ProjectService(id string) (*WorkbenchService, *config.AppConfig, error) {
@@ -206,9 +207,6 @@ func (s *WorkbenchService) saveProject(p *model.Project) error {
 	if p.Name == "" {
 		return fmt.Errorf("项目名称不能为空")
 	}
-	if p.ID == "default" && len(p.AdminIDs) > 0 {
-		return fmt.Errorf("默认项目由系统管理员维护")
-	}
 	if p.ID != "" && s.GetProject(p.ID) == nil {
 		return fmt.Errorf("项目不存在")
 	}
@@ -225,6 +223,54 @@ func (s *WorkbenchService) saveProject(p *model.Project) error {
 		}
 	}
 	return nil
+}
+
+// migrateProjectsUniformRules 一次性将历史主项目的全员可见状态、文案与系统群迁移为统一的项目规则。
+func (s *WorkbenchService) migrateProjectsUniformRules() {
+	if s.projectStore == nil || s.store == nil {
+		return
+	}
+	d := s.projectStore.GetProject("default")
+	if d == nil {
+		return
+	}
+	changed := false
+	if !d.MembersManaged {
+		seen := make(map[string]struct{}, len(d.MemberIDs)+len(d.AdminIDs))
+		for _, id := range d.MemberIDs {
+			seen[id] = struct{}{}
+		}
+		for _, id := range d.AdminIDs {
+			seen[id] = struct{}{}
+		}
+		for _, u := range s.store.ListWorkbenchUsers() {
+			if u.OpenID == "" {
+				continue
+			}
+			if _, ok := seen[u.OpenID]; !ok {
+				d.MemberIDs = append(d.MemberIDs, u.OpenID)
+				seen[u.OpenID] = struct{}{}
+			}
+		}
+		d.MembersManaged = true
+		changed = true
+	}
+	if d.Description == "默认主项目（面向百胜 iBPC 实施工程）" {
+		d.Description = "面向百胜 iBPC 实施工程"
+		changed = true
+	}
+	if cid := strings.TrimSpace(s.cfg.Snapshot().Feishu.GroupChatID); d.GroupChatID == "" && cid != "" {
+		if s.projectOwningChat(cid, d.ID) == "" {
+			d.GroupChatID = cid
+			d.GroupName = strings.TrimSpace(s.cfg.Snapshot().Feishu.GroupName)
+			changed = true
+		}
+	}
+	if changed {
+		if err := s.projectStore.SaveProject(d); err != nil {
+			log.Printf("⚠️ 迁移项目统一规则失败: %v", err)
+		}
+	}
 }
 
 func (s *WorkbenchService) invalidateProjectSync() {
