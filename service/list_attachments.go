@@ -42,6 +42,26 @@ func validateListAttachments(files []ListAttachment) error {
 	return nil
 }
 
+// ChatMessageWithAttachments uses the same bounded file readers for AI-assisted forms and configuration.
+func ChatMessageWithAttachments(text string, files []ListAttachment) (ChatMessage, error) {
+	message := ChatMessage{Role: "user", Content: text}
+	if err := validateListAttachments(files); err != nil {
+		return ChatMessage{}, err
+	}
+	if len(files) == 0 {
+		return message, nil
+	}
+	message.Parts = []chatContentPart{{Type: "text", Text: text}}
+	for _, file := range files {
+		part, err := listAttachmentContext(file)
+		if err != nil {
+			return ChatMessage{}, err
+		}
+		message.Parts = append(message.Parts, part)
+	}
+	return message, nil
+}
+
 type listAttachmentUpload struct {
 	at      time.Time
 	column  string

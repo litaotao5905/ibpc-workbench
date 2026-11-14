@@ -481,8 +481,16 @@
             <div class="cc-msgs" id="ccMsgs" aria-live="polite"></div>
             <div class="cc-suggest" id="ccSuggest"></div>
             <form class="cc-input" id="ccForm">
-              <textarea id="ccText" rows="2" placeholder="例如：我还有什么没配置？／把我的开发机改成 10.0.0.8，账号 dev"></textarea>
-              <button type="submit" class="btn btn-primary" id="ccSend">发送</button>
+              <div class="cc-files" id="ccFiles" aria-label="待发送附件" hidden></div>
+              <div class="cc-composer-row">
+                <input type="file" id="ccFileInput" multiple hidden
+                  accept="image/png,image/jpeg,image/gif,image/webp,.pdf,.docx,.txt,.text,.md,.markdown,.csv,.tsv,.log,.json,.xml,.yaml,.yml">
+                <button type="button" class="btn btn-secondary" id="ccAttach" aria-describedby="ccAttachmentHint">添加附件</button>
+                <textarea id="ccText" rows="2" placeholder="输入配置需求，也可粘贴截图" aria-label="配置需求"></textarea>
+                <button type="submit" class="btn btn-primary" id="ccSend">发送</button>
+              </div>
+              <p class="cc-attachment-hint" id="ccAttachmentHint">支持图片、PDF、DOCX 和文本。每次最多 5 个，共 20 MB。附件会发送给当前 AI 模型，请先移除密码、Token 和私钥。</p>
+              <p class="cc-err cc-input-error" id="ccAttachmentError" role="alert" hidden></p>
             </form>
           </main>
         </div>

@@ -2855,7 +2855,21 @@ body:not(.is-project-mgr) .project-mgr-only { display: none !important; }
 .cc-suggest:not(:empty) { padding-bottom: 10px; }
 .cc-chip { border: 1px solid var(--border); background: var(--surface); border-radius: 14px; padding: 4px 12px; font-size: 12px; color: var(--text-2); cursor: pointer; }
 .cc-chip:hover { border-color: var(--primary); color: var(--primary); }
-.cc-input { display: flex; gap: 8px; align-items: flex-end; padding: 12px 16px; border-top: 1px solid var(--border); }
+.cc-input { display: flex; flex-direction: column; gap: 6px; padding: 12px 16px; border-top: 1px solid var(--border); }
+.cc-composer-row { display: flex; align-items: flex-end; gap: 8px; }
+.cc-composer-row .btn { flex: 0 0 auto; white-space: nowrap; }
+.cc-input textarea { min-width: 0; }
+.cc-attachment-hint, .cc-input-error { margin: 0; font-size: 12px; }
+.cc-attachment-hint { color: var(--text-2); }
+.cc-files, .cc-sent-files { display: flex; flex-wrap: wrap; gap: 6px; min-width: 0; }
+.cc-files[hidden], .cc-input-error[hidden], .cc-fold[hidden] { display: none; }
+.cc-file { display: inline-flex; align-items: center; gap: 6px; max-width: 100%; padding: 2px 8px; border: 1px solid var(--border); border-radius: 6px; font-size: 12px; }
+.cc-file span { overflow: hidden; white-space: nowrap; text-overflow: ellipsis; }
+.cc-file button, .cc-fold { border: 0; background: transparent; color: inherit; cursor: pointer; font: inherit; }
+.cc-fold { margin-top: 4px; padding: 0; text-decoration: underline; }
+.cc-message-content.is-folded { max-height: 16.5em; max-height: 10lh; overflow: hidden; }
+.cc-sent-files { list-style: none; margin: 6px 0 0; padding: 0; }
+.cc-sent-files li { padding: 1px 6px; border: 1px solid currentColor; border-radius: 4px; font-size: 12px; }
 .cc-input textarea { flex: 1; resize: vertical; min-height: 40px; max-height: 200px; padding: 8px 10px; border: 1px solid var(--border); border-radius: var(--radius-md); font: inherit; color: var(--text); background: var(--surface); }
 .cc-input textarea:focus { outline: none; border-color: var(--primary); }
 .cc-card { border: 1px solid var(--border-strong, #d0d5dd); border-radius: 8px; padding: 10px 12px; background: var(--surface); min-width: 320px; }

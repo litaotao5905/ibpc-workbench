@@ -9041,7 +9041,7 @@ function pcBind() {
 pcBind();
 
 // ================= 配置中心（问题49）：左侧配置清单与状态，右侧与 AI 对话；修改先生成提议，确认后才生效 =================
-const CC = { items: [], aiReady: true, msgs: [], busy: false, bound: false };
+const CC = { items: [], aiReady: true, msgs: [], files: [], busy: false, bound: false };
 const CC_STATE_TEXT = { ok: '已配置', todo: '未配置', warn: '需处理', info: '默认' };
 const CC_ACTION_TEXT = { update: '修改', create: '新增', delete: '删除' };
 const CC_SUGGESTIONS = ['我还有哪些配置没完成？', '我能在这里配置什么？', '看看当前项目的菜单配置'];
@@ -9120,6 +9120,27 @@ function ccProposalHTML(p) {
   </div>`;
 }
 
+function ccBubbleContent(m, i) {
+  if (!m.content) return '';
+  const html = m.role === 'user' ? escapeHTML(m.content) : renderMarkdown(m.content);
+  return `<div class="cc-message-content${m.expanded ? '' : ' is-folded'}" id="ccMessageContent${i}">${html}</div>
+    <button type="button" class="cc-fold" data-cc-fold="${i}" aria-controls="ccMessageContent${i}"
+      aria-expanded="${!!m.expanded}" hidden>${m.expanded ? '收起' : '展开全文'}</button>`;
+}
+
+function ccMeasureMessages() {
+  document.querySelectorAll('#ccMsgs [data-cc-fold]').forEach(button => {
+    const content = document.getElementById(button.getAttribute('aria-controls'));
+    const style = getComputedStyle(content);
+    button.hidden = !content.clientWidth || content.scrollHeight <= Math.ceil(parseFloat(style.lineHeight) * 10);
+  });
+}
+
+function ccAttachmentNames(names) {
+  if (!names?.length) return '';
+  return `<ul class="cc-sent-files" aria-label="已发送附件">${names.map(name => `<li>${escapeHTML(name)}</li>`).join('')}</ul>`;
+}
+
 function ccRenderMsgs() {
   const box = document.getElementById('ccMsgs');
   if (!box) return;
@@ -9127,15 +9148,16 @@ function ccRenderMsgs() {
     box.innerHTML = `<div class="cc-empty">${CC.aiReady ? '可以直接问我：哪些还没配置、某项现在是什么，或者告诉我要改成什么。' : 'AI 模型尚未配置：请系统管理员先到「系统配置 → AI 能力」配置；左侧清单仍可查看状态并跳转到页面修改。'}</div>`;
   } else {
     box.innerHTML = CC.msgs.map((m, i) => {
-      if (m.role === 'user') return `<div class="cc-msg cc-msg-user"><div class="cc-bubble">${escapeHTML(m.content)}</div></div>`;
+      if (m.role === 'user') return `<div class="cc-msg cc-msg-user"><div class="cc-bubble">${ccBubbleContent(m, i)}${ccAttachmentNames(m.attachments)}</div></div>`;
       const cards = (m.proposals || []).map(ccProposalHTML).join('');
       const err = m.error ? `<div class="cc-err">${escapeHTML(m.error)}</div>` : '';
-      return `<div class="cc-msg cc-msg-ai" data-cc-idx="${i}"><div class="cc-bubble md-body">${m.content ? renderMarkdown(m.content) : ''}${err}</div>${cards}</div>`;
+      return `<div class="cc-msg cc-msg-ai" data-cc-idx="${i}"><div class="cc-bubble md-body">${ccBubbleContent(m, i)}${err}</div>${cards}</div>`;
     }).join('');
     // 已处理的卡片保持结果状态
     CC.msgs.forEach(m => (m.proposals || []).forEach(p => { if (p._done) ccMarkCard(p.id, p._done, p._ok); }));
   }
   if (CC.busy) box.insertAdjacentHTML('beforeend', '<div class="cc-msg cc-msg-ai"><div class="cc-bubble cc-typing" role="status">正在思考…</div></div>');
+  ccMeasureMessages();
   box.scrollTop = box.scrollHeight;
   document.getElementById('ccSuggest').innerHTML = CC.msgs.length ? '' : CC_SUGGESTIONS.map(s => `<button type="button" class="cc-chip" data-cc-suggest="${escapeHTML(s)}">${escapeHTML(s)}</button>`).join('');
 }
@@ -9155,15 +9177,16 @@ function ccMarkCard(id, text, ok) {
   r.textContent = text;
 }
 
-// Read progress while the AI performs multiple tool rounds, keeping proxy connections active.
-async function ccRequestChat(body) {
+// Read progress while the server works, keeping proxy connections active.
+async function ccReadResponse(url, options, onProgress, errors = {}) {
+  const { timeout = 200000, headers = {}, ...init } = options;
   const controller = new AbortController();
-  const timer = setTimeout(() => controller.abort(), 200000);
-  const headers = {'Content-Type': 'application/json', Accept: 'application/x-ndjson'};
-  if (state.currentProject?.id && state.currentProject.id !== 'default') headers['X-Workbench-Project'] = state.currentProject.id;
-  const disconnected = '配置助手连接中断，请重试。配置仍需确认后才会生效。';
+  const timer = setTimeout(() => controller.abort(), timeout);
+  const disconnected = errors.disconnected || '配置助手连接中断，请重试。配置仍需确认后才会生效。';
+  const gateway = errors.gateway || '配置助手网关暂时无法完成请求，请重试。配置仍需确认后才会生效。';
+  const timedOut = errors.timeout || '配置助手处理超时，请重试。配置仍需确认后才会生效。';
   try {
-    const res = await fetch('/api/config-center/chat?stream=1', {method: 'POST', headers, body: JSON.stringify(body), signal: controller.signal});
+    const res = await fetch(url, {...init, headers: {Accept: 'application/x-ndjson', ...headers}, signal: controller.signal});
     const type = res.headers.get('Content-Type') || '';
     if (type.includes('application/json')) {
       const json = await res.json();
@@ -9171,7 +9194,7 @@ async function ccRequestChat(body) {
       return json;
     }
     if (!res.ok || !type.includes('application/x-ndjson') || !res.body) {
-      throw new Error(res.status === 502 || res.status === 504 ? '配置助手网关暂时无法完成请求，请重试。配置仍需确认后才会生效。' : disconnected);
+      throw new Error([502, 503, 504].includes(res.status) ? gateway : disconnected);
     }
     const reader = res.body.getReader();
     const decoder = new TextDecoder();
@@ -9189,10 +9212,7 @@ async function ccRequestChat(body) {
           let event;
           try { event = JSON.parse(line); } catch (_) { throw new Error(disconnected); }
           if (event.type === 'result' && event.response && typeof event.response.code === 'number') return event.response;
-          if (event.type === 'progress') {
-            const status = document.querySelector('#ccMsgs .cc-typing');
-            if (status) status.textContent = event.message || '正在处理…';
-          }
+          if (event.type === 'progress') onProgress?.(event.message || '正在处理…');
         }
         if (done) throw new Error(disconnected);
       }
@@ -9201,34 +9221,114 @@ async function ccRequestChat(body) {
       reader.releaseLock();
     }
   } catch (error) {
-    if (error.name === 'AbortError') throw new Error('配置助手处理超时，请重试。配置仍需确认后才会生效。');
+    if (error.name === 'AbortError') throw new Error(timedOut);
     if (error instanceof TypeError) throw new Error(disconnected);
     throw error;
   } finally { clearTimeout(timer); }
 }
 
-async function ccSend(text) {
-  text = String(text || '').trim();
-  if (!text || CC.busy) return;
-  CC.msgs.push({ role: 'user', content: text });
-  CC.busy = true;
-  ccRenderMsgs();
-  // 卡片的确认 / 取消结果只在页面上发生，把状态附在对应回复后面，模型下一轮才知道哪些提议已生效
-  const history = CC.msgs.filter(m => (m.role === 'user' || m.role === 'assistant') && (m.content || (m.proposals || []).length)).slice(-20).map(m => {
-    const notes = (m.proposals || []).map(p => `${CC_ACTION_TEXT[p.action] || p.action}「${p.item_name}」：${p._done || '待用户确认'}`);
-    return { role: m.role, content: (m.content || '') + (notes.length ? `\n\n[提议状态] ${notes.join('；')}` : '') };
+function ccRequestChat(request, files) {
+  const headers = {};
+  if (request.project_id !== 'default') headers['X-Workbench-Project'] = request.project_id;
+  let body = JSON.stringify(request);
+  if (files.length) {
+    const form = new FormData();
+    form.append('request', body);
+    for (const file of files) form.append('attachments', file);
+    body = form;
+  } else {
+    headers['Content-Type'] = 'application/json';
+  }
+  return ccReadResponse('/api/config-center/chat?stream=1', {method: 'POST', headers, body}, message => {
+    const status = document.querySelector('#ccMsgs .cc-typing');
+    if (status) status.textContent = message;
   });
+}
+
+function ccAttachmentError(message = '') {
+  const error = document.getElementById('ccAttachmentError');
+  error.textContent = message;
+  error.hidden = !message;
+}
+
+function ccRenderAttachments() {
+  const box = document.getElementById('ccFiles');
+  box.hidden = CC.files.length === 0;
+  box.innerHTML = CC.files.map((file, i) => `<span class="cc-file"><span title="${escapeHTML(file.name)}">${escapeHTML(file.name)}</span>
+    <button type="button" data-cc-remove-file="${i}" aria-label="移除 ${escapeHTML(file.name)}"${CC.busy ? ' disabled' : ''}>×</button></span>`).join('');
+  document.getElementById('ccAttach').disabled = CC.busy;
+  document.getElementById('ccSend').disabled = CC.busy;
+}
+
+function ccAddAttachments(files) {
+  if (CC.busy) {
+    ccAttachmentError('当前消息正在发送，请完成后再添加附件。');
+    return;
+  }
+  ccAttachmentError();
+  const supportedExtension = /\.(png|jpe?g|gif|webp|pdf|docx|txt|text|md|markdown|csv|tsv|log|json|xml|ya?ml)$/i;
+  const supportedImage = /^image\/(png|jpeg|gif|webp)$/i;
+  let total = CC.files.reduce((sum, file) => sum + file.size, 0);
+  for (const file of files) {
+    if (!supportedExtension.test(file.name) && !supportedImage.test(file.type)) {
+      ccAttachmentError('不支持此附件格式：' + file.name);
+      continue;
+    }
+    if (!file.size) {
+      ccAttachmentError('附件没有内容：' + file.name);
+      continue;
+    }
+    if (CC.files.length >= 5 || total + file.size > 20 * 1024 * 1024) {
+      ccAttachmentError('每次最多添加 5 个附件，合计不超过 20 MB。');
+      break;
+    }
+    CC.files.push(file);
+    total += file.size;
+  }
+  ccRenderAttachments();
+}
+
+async function ccSend(text, composer = false) {
+  text = String(text || '').trim();
+  const files = composer ? CC.files : [];
+  if ((!text && !files.length) || CC.busy) return;
+  const ta = document.getElementById('ccText');
+  if (composer) {
+    ta.value = '';
+    ccAttachmentError();
+  }
+  const userMessage = {role: 'user', content: text, attachments: files.map(file => file.name)};
+  CC.msgs.push(userMessage);
+  CC.busy = true;
+  ccRenderAttachments();
+  ccRenderMsgs();
+  const history = CC.msgs.filter(m => !m.failed && (m.content || m.proposals?.length || m.attachments?.length)).slice(-20).map(m => {
+    const notes = (m.proposals || []).map(p => `${CC_ACTION_TEXT[p.action] || p.action}「${p.item_name}」：${p._done || '待用户确认'}`);
+    const attachmentNote = m.attachments?.length ? '\n\n附件：' + m.attachments.join('、') : '';
+    const content = m.content || (m.attachments?.length ? '请分析附件，生成适用的配置提议。' : '');
+    return {role: m.role, content: content + attachmentNote + (notes.length ? `\n\n[提议状态] ${notes.join('；')}` : '')};
+  });
+  let failed = true;
   try {
-    const json = await ccRequestChat({messages: history, project_id: ccProjectId()});
+    const json = await ccRequestChat({messages: history, project_id: ccProjectId()}, files);
+    const proposals = json.data?.proposals || [];
     if (json.code !== 0) {
-      CC.msgs.push({ role: 'assistant', content: '', error: json.msg || '请求失败', proposals: json.data?.proposals || [] });
+      CC.msgs.push({role: 'assistant', content: '', error: json.msg || '请求失败', proposals});
+      userMessage.failed = proposals.length === 0;
     } else {
-      CC.msgs.push({ role: 'assistant', content: json.data.reply || '', proposals: json.data.proposals || [] });
+      failed = false;
+      CC.msgs.push({role: 'assistant', content: json.data?.reply || '', proposals});
     }
   } catch (err) {
-    CC.msgs.push({ role: 'assistant', content: '', error: err.message });
+    userMessage.failed = true;
+    CC.msgs.push({role: 'assistant', content: '', error: err.message});
   } finally {
+    if (composer) {
+      if (!failed) CC.files = [];
+      else if (!ta.value) ta.value = text;
+    }
     CC.busy = false;
+    ccRenderAttachments();
     ccRenderMsgs();
   }
 }
@@ -9302,13 +9402,33 @@ async function ccRevert(id) {
 function ccBind() {
   if (CC.bound) return;
   CC.bound = true;
-  document.getElementById('ccForm')?.addEventListener('submit', e => {
+  const form = document.getElementById('ccForm');
+  const input = document.getElementById('ccFileInput');
+  const box = document.getElementById('ccMsgs');
+  form.addEventListener('submit', e => {
     e.preventDefault();
-    const ta = document.getElementById('ccText');
-    const v = ta.value;
-    ta.value = '';
-    void ccSend(v);
+    void ccSend(document.getElementById('ccText').value, true);
   });
+  form.addEventListener('paste', e => {
+    const files = e.clipboardData?.files;
+    if (!files?.length) return;
+    e.preventDefault();
+    ccAddAttachments(files);
+  });
+  document.getElementById('ccAttach').addEventListener('click', () => input.click());
+  input.addEventListener('change', () => {
+    ccAddAttachments(input.files);
+    input.value = '';
+  });
+  document.getElementById('ccFiles').addEventListener('click', e => {
+    const button = e.target.closest('[data-cc-remove-file]');
+    if (!button || CC.busy) return;
+    CC.files.splice(Number(button.dataset.ccRemoveFile), 1);
+    ccAttachmentError();
+    ccRenderAttachments();
+  });
+  new ResizeObserver(ccMeasureMessages).observe(box);
+  box.addEventListener('load', ccMeasureMessages, true);
   document.getElementById('ccText')?.addEventListener('keydown', e => {
     if (e.key === 'Enter' && !e.shiftKey && !e.isComposing) { e.preventDefault(); document.getElementById('ccForm').requestSubmit(); }
   });
@@ -9334,6 +9454,16 @@ function ccBind() {
     if (b) void ccSend(b.dataset.ccSuggest);
   });
   document.getElementById('ccMsgs')?.addEventListener('click', e => {
+    const toggle = e.target.closest('[data-cc-fold]');
+    if (toggle) {
+      const message = CC.msgs[Number(toggle.dataset.ccFold)];
+      message.expanded = !message.expanded;
+      const content = document.getElementById(toggle.getAttribute('aria-controls'));
+      content.classList.toggle('is-folded', !message.expanded);
+      toggle.setAttribute('aria-expanded', String(message.expanded));
+      toggle.textContent = message.expanded ? '收起' : '展开全文';
+      return;
+    }
     const card = e.target.closest('[data-cc-prop]');
     if (!card) return;
     if (e.target.closest('[data-cc-apply]')) void ccApply(card);
