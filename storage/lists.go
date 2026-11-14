@@ -41,7 +41,7 @@ func cloneListCache(c *model.ListCache) *model.ListCache {
 }
 
 func cloneListRecord(record model.ListRecord) model.ListRecord {
-	out := model.ListRecord{RecordID: record.RecordID, Fields: maps.Clone(record.Fields), Links: maps.Clone(record.Links)}
+	out := model.ListRecord{RecordID: record.RecordID, LastModifiedTime: record.LastModifiedTime, Fields: maps.Clone(record.Fields), Links: maps.Clone(record.Links)}
 	if record.Images != nil {
 		out.Images = make(map[string][]model.ListImage, len(record.Images))
 		for name, images := range record.Images {
@@ -215,6 +215,11 @@ func (s *Store) GetListCache(id string) *model.ListCache {
 
 // SaveListData 同步成功：整体替换字段与记录，清除错误。清单已被删除时不写入。
 func (s *Store) SaveListData(id string, fields []model.ListField, records []model.ListRecord, at time.Time) error {
+	return s.SaveListSyncResult(id, 0, fields, records, at)
+}
+
+// SaveListSyncResult 同步成功：保存表 revision、字段与记录，清除错误。清单已被删除时不写入。
+func (s *Store) SaveListSyncResult(id string, revision int64, fields []model.ListField, records []model.ListRecord, at time.Time) error {
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	if s.data.ListDefs[id] == nil {
@@ -223,9 +228,35 @@ func (s *Store) SaveListData(id string, fields []model.ListField, records []mode
 	if s.data.ListCaches == nil {
 		s.data.ListCaches = map[string]*model.ListCache{}
 	}
-	c := cloneListCache(&model.ListCache{Fields: fields, Records: records})
+	c := cloneListCache(&model.ListCache{Revision: revision, Fields: fields, Records: records})
 	c.LastSyncedAt = at
 	return s.saveListCacheLocked(id, c)
+}
+
+// TouchListSynced 远端表 revision 未变化时刷新 LastSyncedAt 与清空错误状态；仅状态有实质变化时落盘。
+func (s *Store) TouchListSynced(id string, revision int64, at time.Time) error {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	if s.data.ListDefs[id] == nil {
+		return ErrListNotFound
+	}
+	c := s.data.ListCaches[id]
+	if c == nil {
+		return nil
+	}
+	needPersist := c.LastError != "" || !c.LastErrorAt.IsZero() || (revision > 0 && c.Revision != revision)
+	if !needPersist {
+		c.LastSyncedAt = at
+		return nil
+	}
+	next := *c
+	if revision > 0 {
+		next.Revision = revision
+	}
+	next.LastSyncedAt = at
+	next.LastError = ""
+	next.LastErrorAt = time.Time{}
+	return s.saveListCacheLocked(id, &next)
 }
 
 func (s *Store) saveListCacheLocked(id string, next *model.ListCache) error {

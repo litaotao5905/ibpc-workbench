@@ -92,20 +92,74 @@ func (b *BitableService) FetchGenericFields(appToken, tableID string) ([]model.L
 
 // FetchGenericTable 拉取任意数据表的字段定义与全部记录（值已格式化为展示文本）。使用当前身份。
 func (b *BitableService) FetchGenericTable(appToken, tableID, viewID string) ([]model.ListField, []model.ListRecord, error) {
+	_, _, fields, records, err := b.FetchGenericTableIncremental(appToken, tableID, viewID, nil)
+	return fields, records, err
+}
+
+// FetchGenericTableIncremental 增量同步通用清单：
+// 1. 先检查数据表 revision，与缓存一致且已有已同步缓存时直接返回 changed=false；
+// 2. revision 不一致时拉取字段与记录（带 automatic_fields=true），字段未变时对 last_modified_time 未变的记录直接复用缓存。
+func (b *BitableService) FetchGenericTableIncremental(appToken, tableID, viewID string, prev *model.ListCache) (int64, bool, []model.ListField, []model.ListRecord, error) {
+	rev, revErr := b.FetchTableRevision(appToken, tableID)
+	if revErr != nil {
+		rev = 0 // 权限受限或 mock 环境未实现 /tables 时降级继续常规同步
+	}
+	if rev > 0 && prev != nil && prev.Revision == rev && len(prev.Fields) > 0 && !prev.LastSyncedAt.IsZero() {
+		return rev, false, prev.Fields, prev.Records, nil
+	}
 	fields, err := b.FetchGenericFields(appToken, tableID)
 	if err != nil {
-		return nil, nil, err
+		return 0, false, nil, nil, err
 	}
 	items, err := b.listRecords(appToken, tableID, viewID, "多维表格记录")
 	if err != nil {
-		return nil, nil, err
+		return 0, false, nil, nil, err
+	}
+	var prevByID map[string]model.ListRecord
+	sameSchema := prev != nil && listFieldsEqual(prev.Fields, fields)
+	if sameSchema && len(prev.Records) > 0 {
+		prevByID = make(map[string]model.ListRecord, len(prev.Records))
+		for _, r := range prev.Records {
+			prevByID[r.RecordID] = r
+		}
 	}
 	records := make([]model.ListRecord, 0, len(items))
 	types := genericFieldTypes(fields)
-	for _, item := range items {
+	recordsChanged := !sameSchema || prev == nil || len(items) != len(prev.Records)
+	for i, item := range items {
+		if sameSchema {
+			if old, ok := prevByID[item.RecordID]; ok && item.LastModifiedTime > 0 && old.LastModifiedTime == item.LastModifiedTime {
+				if !recordsChanged && i < len(prev.Records) && prev.Records[i].RecordID != item.RecordID {
+					recordsChanged = true
+				}
+				records = append(records, old)
+				continue
+			}
+		}
+		recordsChanged = true
 		records = append(records, genericListRecord(item, types))
 	}
-	return fields, records, nil
+	changed := recordsChanged || prev == nil || prev.LastSyncedAt.IsZero()
+	return rev, changed, fields, records, nil
+}
+
+func listFieldsEqual(a, b []model.ListField) bool {
+	if len(a) != len(b) {
+		return false
+	}
+	for i := range a {
+		if a[i].Name != b[i].Name || a[i].Type != b[i].Type || a[i].UIType != b[i].UIType ||
+			a[i].Primary != b[i].Primary || a[i].ReadOnly != b[i].ReadOnly ||
+			len(a[i].Options) != len(b[i].Options) {
+			return false
+		}
+		for j := range a[i].Options {
+			if a[i].Options[j] != b[i].Options[j] {
+				return false
+			}
+		}
+	}
+	return true
 }
 
 // CreateGenericRecord writes one record to the selected table and returns its current values.
@@ -163,7 +217,7 @@ func cellLinkIDs(v interface{}) []string {
 }
 
 func genericListRecord(it bitableRecordItem, types map[string]int) model.ListRecord {
-	rec := model.ListRecord{RecordID: it.RecordID, Fields: map[string]string{}}
+	rec := model.ListRecord{RecordID: it.RecordID, LastModifiedTime: it.LastModifiedTime, Fields: map[string]string{}}
 	for k, v := range it.Fields {
 		if s := FormatCellValue(v, types[k]); s != "" {
 			rec.Fields[k] = s

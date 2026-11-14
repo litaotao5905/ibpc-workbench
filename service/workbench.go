@@ -345,7 +345,8 @@ func (s *WorkbenchService) SyncFromBitable(onlyMine bool, forceRefresh bool) (in
 		return 0, err
 	}
 	def := s.store.GetListDef(model.DevListID)
-	fields, records, err := s.bitableService.FetchGenericTable(def.AppToken, def.TableID, def.ViewID)
+	prev := s.store.GetListCache(def.ID)
+	rev, changed, fields, records, err := s.bitableService.FetchGenericTableIncremental(def.AppToken, def.TableID, def.ViewID, prev)
 	if err != nil {
 		_ = s.store.SaveListError(def.ID, err.Error(), time.Now())
 		return 0, fmt.Errorf("拉取多维表格失败: %w", err)
@@ -353,7 +354,12 @@ func (s *WorkbenchService) SyncFromBitable(onlyMine bool, forceRefresh bool) (in
 	if len(records) == 0 && devCount() > 0 {
 		return 0, errors.New("远端返回 0 条开发项，已保留本地数据（可能是权限或视图过滤导致）")
 	}
-	if err := s.store.SaveListData(def.ID, fields, records, time.Now()); err != nil {
+	now := time.Now()
+	if !changed {
+		if err := s.store.TouchListSynced(def.ID, rev, now); err != nil {
+			return 0, fmt.Errorf("刷新开发清单同步时间失败: %w", err)
+		}
+	} else if err := s.store.SaveListSyncResult(def.ID, rev, fields, records, now); err != nil {
 		return 0, fmt.Errorf("保存开发清单失败: %w", err)
 	}
 
@@ -1672,7 +1678,7 @@ func (s *WorkbenchService) CopyToWorkspace(actor Actor, req CopyToWorkspaceReq) 
 		if name == "" {
 			name = req.Key
 		}
-		res, err := s.GetMessageResource(actor.OpenID, req.ConvID, req.MsgID, req.Key, req.ResType)
+		res, err := s.getMessageResourceLocked(actor.OpenID, req.ConvID, req.MsgID, req.Key, req.ResType)
 		if err != nil {
 			return "", "", fmt.Errorf("读取会话里的文件失败: %w", err)
 		}

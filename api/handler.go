@@ -310,7 +310,7 @@ func (h *Handler) guard(next http.HandlerFunc, public bool) http.HandlerFunc {
 			next(w, r)
 			return
 		}
-		if isLocalRead(r) || (r.Method == http.MethodPost && r.URL.Path == "/api/feishu/auth/token") {
+		if isLocalRead(r) || isMediaRead(r) || (r.Method == http.MethodPost && r.URL.Path == "/api/feishu/auth/token") {
 			next(w, r)
 			return
 		}
@@ -365,6 +365,24 @@ func isCachedMessageRead(r *http.Request) bool {
 	rest := strings.Trim(strings.TrimPrefix(r.URL.Path, prefix), "/")
 	parts := strings.Split(rest, "/")
 	return len(parts) == 2 && parts[0] != "" && parts[1] == "messages"
+}
+
+// isMediaRead 媒体代理与会话资源下载接口优先无锁读本地磁盘缓存，仅在缓存未命中时在 service 层内部按需获取 actorMu，
+// 避免后台/手动全表同步持有 actorMu 时阻塞表格图片缩略图加载。
+func isMediaRead(r *http.Request) bool {
+	if r.Method != http.MethodGet {
+		return false
+	}
+	if r.URL.Path == "/api/media-proxy" {
+		return true
+	}
+	const prefix = "/api/conversations/"
+	if !strings.HasPrefix(r.URL.Path, prefix) {
+		return false
+	}
+	rest := strings.Trim(strings.TrimPrefix(r.URL.Path, prefix), "/")
+	parts := strings.Split(rest, "/")
+	return len(parts) == 5 && parts[0] != "" && parts[1] == "messages" && parts[2] != "" && parts[3] == "resources" && parts[4] != ""
 }
 
 // truncateRunes 截断过长文本（避免把飞书原始响应体全文透出）
