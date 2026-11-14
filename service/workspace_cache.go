@@ -34,37 +34,14 @@ type workspaceSync struct {
 	visited  map[storage.WorkspaceDirectory]time.Time
 }
 
-func (s *WorkbenchService) BrowseCachedWorkspace(ctx context.Context, actor Actor, source, space, parent, page string, refresh bool) (storage.WorkspacePage, bool, error) {
-	if actor.OpenID == "" {
-		return storage.WorkspacePage{}, false, ErrNoActor
+// BrowseCachedWorkspace returns the current page, or indicates a background load is pending.
+// Legacy synchronous refreshes may wait for the result; the browser polls instead.
+func (s *WorkbenchService) BrowseCachedWorkspace(ctx context.Context, actor Actor, source, space, parent, page string, refresh, wait bool) (storage.WorkspacePage, bool, error) {
+	cached, load, err := s.requestWorkspacePage(actor, source, space, parent, page, refresh)
+	if load == nil {
+		return cached, false, err
 	}
-	if source != "drive" && source != "wiki" {
-		return storage.WorkspacePage{}, false, fmt.Errorf("来源无效")
-	}
-	if s.cfg.Snapshot().Server.Mock {
-		return storage.WorkspacePage{Nodes: mockBrowse(source, space, parent), UpdatedAt: time.Now()}, false, nil
-	}
-	if s.personalAuth(actor.OpenID) == nil {
-		return storage.WorkspacePage{}, false, feishu.ErrUserAuthRequired
-	}
-	key := storage.WorkspaceDirectory{OpenID: actor.OpenID, Source: source, Space: space, Parent: parent, Page: page}
-	s.workspaceSync.mu.Lock()
-	s.workspaceSync.visited[key] = time.Now()
-	s.workspaceSync.mu.Unlock()
-
-	if !refresh {
-		if cached, ok := s.workspaceCache.Get(key); ok {
-			return cached, false, nil
-		}
-		s.workspaceSync.mu.Lock()
-		last := s.workspaceSync.failures[key]
-		s.workspaceSync.mu.Unlock()
-		if time.Since(last.at) < time.Minute {
-			return storage.WorkspacePage{}, false, last.err
-		}
-	}
-	load := s.startWorkspaceLoad(key)
-	if !refresh {
+	if !wait {
 		return storage.WorkspacePage{}, true, nil
 	}
 	select {
@@ -75,17 +52,59 @@ func (s *WorkbenchService) BrowseCachedWorkspace(ctx context.Context, actor Acto
 	}
 }
 
-func (s *WorkbenchService) startWorkspaceLoad(key storage.WorkspaceDirectory) *workspaceLoad {
+func (s *WorkbenchService) requestWorkspacePage(actor Actor, source, space, parent, page string, refresh bool) (storage.WorkspacePage, *workspaceLoad, error) {
+	if actor.OpenID == "" {
+		return storage.WorkspacePage{}, nil, ErrNoActor
+	}
+	if source != "drive" && source != "wiki" {
+		return storage.WorkspacePage{}, nil, fmt.Errorf("来源无效")
+	}
+	if s.cfg.Snapshot().Server.Mock {
+		return storage.WorkspacePage{Nodes: mockBrowse(source, space, parent), UpdatedAt: time.Now()}, nil, nil
+	}
+	if s.personalAuth(actor.OpenID) == nil {
+		return storage.WorkspacePage{}, nil, feishu.ErrUserAuthRequired
+	}
+	key := storage.WorkspaceDirectory{OpenID: actor.OpenID, Source: source, Space: space, Parent: parent, Page: page}
 	syncState := &s.workspaceSync
 	syncState.mu.Lock()
 	defer syncState.mu.Unlock()
+	syncState.visited[key] = time.Now()
 	if running := syncState.pending[key]; running != nil {
+		return storage.WorkspacePage{}, running, nil
+	}
+
+	if !refresh {
+		// A poll after a refresh must see that refresh's error before an older cached page.
+		if last := syncState.failures[key]; time.Since(last.at) < time.Minute {
+			return storage.WorkspacePage{}, nil, last.err
+		}
+		if cached, ok := s.workspaceCache.Get(key); ok {
+			return cached, nil, nil
+		}
+	}
+	return storage.WorkspacePage{}, s.startWorkspaceLoadLocked(key), nil
+}
+
+func (s *WorkbenchService) startWorkspaceLoad(key storage.WorkspaceDirectory) *workspaceLoad {
+	s.workspaceSync.mu.Lock()
+	defer s.workspaceSync.mu.Unlock()
+	if running := s.workspaceSync.pending[key]; running != nil {
 		return running
 	}
+	return s.startWorkspaceLoadLocked(key)
+}
+
+// Caller holds workspaceSync.mu and has checked that the directory is not already loading.
+func (s *WorkbenchService) startWorkspaceLoadLocked(key storage.WorkspaceDirectory) *workspaceLoad {
+	syncState := &s.workspaceSync
 	load := &workspaceLoad{done: make(chan struct{})}
 	syncState.pending[key] = load
 	go func() {
+		queuedAt := time.Now()
+		var startedAt time.Time
 		s.WithActor(key.OpenID, func() {
+			startedAt = time.Now()
 			if s.client.GetUserAuth() == nil {
 				load.err = feishu.ErrUserAuthRequired
 				return
@@ -93,6 +112,9 @@ func (s *WorkbenchService) startWorkspaceLoad(key storage.WorkspaceDirectory) *w
 			actor := Actor{OpenID: key.OpenID}
 			load.page.Nodes, load.page.Next, load.err = s.BrowseWorkspace(actor, key.Source, key.Space, key.Parent, key.Page)
 		})
+		if elapsed := time.Since(queuedAt); elapsed > 5*time.Second {
+			log.Printf("工作区目录加载耗时：来源=%s，身份锁排队=%s，飞书请求=%s", key.Source, startedAt.Sub(queuedAt).Round(time.Millisecond), time.Since(startedAt).Round(time.Millisecond))
+		}
 		if load.err == nil {
 			load.page.UpdatedAt = time.Now()
 			if err := s.workspaceCache.Put(key, load.page); err != nil {

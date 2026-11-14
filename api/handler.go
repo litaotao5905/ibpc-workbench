@@ -8,6 +8,7 @@ import (
 	"fmt"
 	"html"
 	"io"
+	"log"
 	"mime"
 	"net/http"
 	"net/url"
@@ -1306,18 +1307,29 @@ func (h *Handler) handleWorkspaceBrowse(w http.ResponseWriter, r *http.Request) 
 		h.error(w, http.StatusMethodNotAllowed, "Method not allowed")
 		return
 	}
+	w.Header().Set("Cache-Control", "private, no-store")
 	q := r.URL.Query()
 	refresh := q.Get("refresh") == "true"
-	if refresh {
+	wait := refresh && q.Get("async") != "1"
+	if wait {
 		_ = http.NewResponseController(w).SetWriteDeadline(time.Now().Add(syncWriteTimeout))
 	}
-	page, loading, err := h.svc.BrowseCachedWorkspace(r.Context(), service.ActorFromUser(userFrom(r)), q.Get("source"), q.Get("space"), q.Get("parent"), q.Get("page"), refresh)
+	page, loading, err := h.svc.BrowseCachedWorkspace(r.Context(), service.ActorFromUser(userFrom(r)), q.Get("source"), q.Get("space"), q.Get("parent"), q.Get("page"), refresh, wait)
 	if err != nil {
 		if errors.Is(err, feishu.ErrDrivePermission) || feishu.IsPermissionError(err) {
 			h.json(w, http.StatusOK, map[string]interface{}{"code": 1, "msg": err.Error(), "need_scope": true})
 			return
 		}
-		h.serviceError(w, http.StatusInternalServerError, "读取目录失败: ", err)
+		if isUserAuthError(err) || errors.Is(err, service.ErrNoActor) {
+			h.serviceError(w, http.StatusBadRequest, "读取目录失败：", err)
+			return
+		}
+		if source := q.Get("source"); source != "drive" && source != "wiki" {
+			h.error(w, http.StatusBadRequest, "目录来源无效")
+			return
+		}
+		log.Printf("读取飞书目录失败：%v", err)
+		h.error(w, http.StatusServiceUnavailable, "暂时无法读取飞书目录，请重试")
 		return
 	}
 	if loading {

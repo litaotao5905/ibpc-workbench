@@ -112,13 +112,13 @@ async function apiFetch(url, opts = {}) {
   }
   const ctype = res.headers.get('Content-Type') || '';
   if (!ctype.includes('application/json')) {
-    throw new Error(`服务返回了非 JSON 响应（HTTP ${res.status}）`);
+    throw Object.assign(new Error(`服务返回了非 JSON 响应（HTTP ${res.status}）`), { status: res.status });
   }
   let json;
   try {
     json = await res.json();
   } catch (_) {
-    throw new Error(`服务响应解析失败（HTTP ${res.status}）`);
+    throw Object.assign(new Error(`服务响应解析失败（HTTP ${res.status}）`), { status: res.status });
   }
   if (!res.ok && json && typeof json === 'object' && !json.msg) {
     json.msg = `HTTP ${res.status}`;
@@ -4733,7 +4733,7 @@ async function wsLoadKids(key, n, more, refresh = false) {
   if (cur.loading) return;
   WS.kids[key] = { ...cur, loading: true, err: '' };
   wsRefresh();
-  const q = new URLSearchParams({ source: n.source });
+  const q = new URLSearchParams({ source: n.source, async: '1' });
   if (n.source === 'wiki') {
     if (n.kind === 'root') { q.set('space', ''); q.set('parent', ''); }
     else if (n.kind === 'space') { q.set('space', n.space_id); q.set('parent', ''); }
@@ -4743,27 +4743,45 @@ async function wsLoadKids(key, n, more, refresh = false) {
   }
   if (more && cur.next) q.set('page', cur.next);
   if (refresh) q.set('refresh', 'true');
+  const projectId = state.currentProject?.id || 'default';
   try {
-    const url = '/api/workspace/browse?' + q.toString();
     let json;
-    for (let attempt = 0; attempt < 90; attempt++) {
-      ({ json } = await apiFetch(url, { timeout: refresh || more ? 175000 : 15000 }));
+    const deadline = Date.now() + 120000;
+    for (let attempt = 0; ; attempt++) {
+      const remaining = deadline - Date.now();
+      if (remaining <= 0) break;
+      const timeout = Math.min(15000, remaining);
+      ({ json } = await apiFetch('/api/workspace/browse?' + q, { timeout, projectId }));
       if (!json.loading) break;
+      // Only start the refresh once. Polls retrieve its result without queueing another refresh.
+      q.delete('refresh');
       await new Promise(resolve => setTimeout(resolve, attempt < 3 ? 500 : 1500));
     }
-    if (json.loading) throw new Error('目录仍在同步，请稍后刷新');
+    if (!json || json.loading) throw new Error('目录仍在同步，请稍后重试');
     if (json.code === 0) {
       const items = (json.data || []);
       items.forEach(c => { WS.nodes[wsNodeKey(key.split('|')[0], c)] = c; });
       WS.kids[key] = { items: (more ? cur.items : []).concat(items), next: json.next_page || '', updatedAt: more ? cur.updatedAt : json.updated_at };
     } else {
       const denied = json.need_auth || json.need_scope;
-      WS.kids[key] = { ...cur, loading: false, items: denied ? [] : cur.items, err: json.msg || '读取失败' };
+      WS.kids[key] = {
+        ...cur, loading: false,
+        items: denied ? [] : cur.items,
+        next: denied ? '' : cur.next,
+        retryMore: !denied && more,
+        err: json.msg || '暂时无法读取飞书目录',
+      };
     }
   } catch (e) {
-    WS.kids[key] = { ...cur, loading: false, err: '读取失败：' + e.message };
+    const message = [502, 503, 504].includes(e.status) ? '工作台网关暂时无法读取飞书目录' : e.message;
+    WS.kids[key] = { ...cur, loading: false, retryMore: more, err: message };
   }
   wsRefresh();
+}
+
+function wsRetryHTML(key, message, depth = 0) {
+  return `<div class="ws-hint ws-err" role="status" style="padding-left:${24 + depth * 14}px">${escapeHTML(message)}
+    <button type="button" class="ws-add" data-ws-retry="${escapeHTML(key)}">重试</button></div>`;
 }
 
 function wsRefresh() {
@@ -4792,7 +4810,7 @@ function wsRowsHTML(ctx, nodes, depth, opts) {
       const k = WS.kids[key];
       if (!k || k.loading && !k.items.length) html += `<div class="ws-hint" style="padding-left:${24 + depth * 14}px">加载中…</div>`;
       else {
-        if (k.err) html += `<div class="ws-hint ws-err" style="padding-left:${24 + depth * 14}px">${escapeHTML(k.err)}</div>`;
+        if (k.err) html += wsRetryHTML(key, k.err, depth);
         else if (!k.items.length) html += `<div class="ws-hint" style="padding-left:${24 + depth * 14}px">（空）</div>`;
         html += wsRowsHTML(ctx, k.items, depth + 1, { pick: opts.pick });
         if (k.next) html += `<div class="ws-hint ws-more" style="padding-left:${24 + depth * 14}px" data-ws-more="${escapeHTML(key)}">${k.loading ? '加载中…' : '加载更多…'}</div>`;
@@ -4860,7 +4878,7 @@ function wsEnsurePickerRoot() {
   const root = wsPickerRootNode(WS.picker.src);
   const key = wsNodeKey('picker', root);
   if (!WS.kids[key] || WS.kids[key].err || Date.now() - new Date(WS.kids[key].updatedAt).getTime() >= 15 * 60000) {
-    wsLoadKids(key, root, false);
+    wsLoadKids(key, root, false, !!WS.kids[key]?.err);
   }
 }
 function renderWsPicker() {
@@ -4872,9 +4890,12 @@ function renderWsPicker() {
   const k = WS.kids[key];
   let body;
   if (!k || (k.loading && !k.items.length)) body = '<div class="ws-hint">加载中…</div>';
-  else if (k.err) body = `<div class="ws-hint ws-err">${escapeHTML(k.err)}</div>`;
-  else if (!k.items.length) body = '<div class="ws-hint">（空）</div>';
-  else body = wsRowsHTML('picker', k.items, 0, { pick: true }) + (k.next ? `<div class="ws-hint ws-more" data-ws-more="${escapeHTML(key)}">加载更多…</div>` : '');
+  else {
+    body = k.err ? wsRetryHTML(key, k.err) : '';
+    if (k.items.length) body += wsRowsHTML('picker', k.items, 0, { pick: true });
+    else if (!k.err) body += '<div class="ws-hint">（空）</div>';
+    if (k.next) body += `<div class="ws-hint ws-more" data-ws-more="${escapeHTML(key)}">${k.loading ? '加载中…' : '加载更多…'}</div>`;
+  }
   const scroll = box.querySelector('.ws-picker-body');
   const top = scroll ? scroll.scrollTop : 0;
   box.innerHTML = `<div class="ws-picker" role="dialog" aria-label="选择要关联的飞书内容">
@@ -5045,6 +5066,13 @@ function installWorkspaceHandlers() {
       wsRefresh();
       return;
     }
+    const retry = e.target.closest('[data-ws-retry]');
+    if (retry) {
+      const key = retry.dataset.wsRetry;
+      const node = WS.nodes[key] || (WS.picker ? wsPickerRootNode(WS.picker.src) : null);
+      if (node) await wsLoadKids(key, node, !!WS.kids[key]?.retryMore, true);
+      return;
+    }
     const more = e.target.closest('[data-ws-more]');
     if (more) { const key = more.dataset.wsMore; const n = WS.nodes[key] || (WS.picker ? wsPickerRootNode(WS.picker.src) : null); if (n) wsLoadKids(key, n, true); return; }
     const tg = e.target.closest('[data-ws-toggle]');
@@ -5055,7 +5083,7 @@ function installWorkspaceHandlers() {
       WS.open[key] = !WS.open[key];
       const page = WS.kids[key];
       if (WS.open[key] && (!page || page.err || Date.now() - new Date(page.updatedAt).getTime() >= 15 * 60000)) {
-        wsLoadKids(key, n, false);
+        wsLoadKids(key, n, false, !!page?.err);
       } else wsRefresh();
     }
   });
@@ -9048,16 +9076,46 @@ const CC_SUGGESTIONS = ['我还有哪些配置没完成？', '我能在这里配
 
 function ccProjectId() { return state.currentProject?.id || 'default'; }
 
+let ccCatalogRequest = 0;
+let ccCatalogProject = '';
+
 async function ccLoadCatalog() {
   const box = document.getElementById('ccCatalog');
+  const summary = document.getElementById('ccSummary');
+  const refresh = document.getElementById('ccRefresh');
+  const project = ccProjectId();
+  const request = ++ccCatalogRequest;
+  if (ccCatalogProject !== project) {
+    CC.items = [];
+    ccCatalogProject = project;
+    if (box) box.innerHTML = '';
+  }
+  box?.querySelector('[data-cc-catalog-error]')?.remove();
+  if (summary) summary.textContent = '正在读取配置清单…';
+  if (refresh) refresh.disabled = true;
   try {
-    const { json } = await apiFetch('/api/config-center/catalog?project_id=' + encodeURIComponent(ccProjectId()), { timeout: 60000 });
-    if (json.code !== 0) throw new Error(json.msg || '加载失败');
+    const json = await ccReadResponse('/api/config-center/catalog?stream=1&project_id=' + encodeURIComponent(project),
+      { method: 'GET', timeout: 35000 }, message => {
+        if (request === ccCatalogRequest && summary) summary.textContent = message;
+      }, {
+        disconnected: '配置清单连接中断，请重试。',
+        gateway: '工作台网关暂时无法加载配置清单，请重试。',
+        timeout: '加载配置清单超时，请重试。',
+      });
+    if (request !== ccCatalogRequest || project !== ccProjectId()) return;
+    if (json.code !== 0) throw new Error(json.msg || '加载配置清单失败');
     CC.items = json.data.items || [];
     CC.aiReady = json.data.ai_ready !== false;
     ccRenderCatalog();
+    if (!CC.busy && !CC.msgs.length) ccRenderMsgs();
   } catch (err) {
-    if (box) box.innerHTML = `<div class="cc-pad text-weak">加载配置清单失败：${escapeHTML(err.message)}</div>`;
+    if (request !== ccCatalogRequest || project !== ccProjectId()) return;
+    if (CC.items.length) ccRenderCatalog();
+    else if (summary) summary.textContent = '配置清单暂未加载';
+    box?.insertAdjacentHTML('afterbegin', `<div class="cc-pad text-weak" role="status" data-cc-catalog-error>
+      ${escapeHTML(err.message)} <button type="button" data-cc-catalog-retry class="cc-link">重试</button></div>`);
+  } finally {
+    if (request === ccCatalogRequest && refresh) refresh.disabled = false;
   }
 }
 
@@ -9440,6 +9498,7 @@ function ccBind() {
     if (b) void ccRevert(b.dataset.ccRevert);
   });
   document.getElementById('ccCatalog')?.addEventListener('click', e => {
+    if (e.target.closest('[data-cc-catalog-retry]')) { void ccLoadCatalog(); return; }
     const ask = e.target.closest('[data-cc-ask]');
     if (ask) {
       const it = CC.items.find(x => x.id === ask.dataset.ccAsk);

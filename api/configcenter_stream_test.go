@@ -146,3 +146,84 @@ func TestConfigCenterStreamCancellationAndPanic(t *testing.T) {
 		}
 	}
 }
+
+func TestConfigCatalogFlushesWhileReadingSubquery(t *testing.T) {
+	h, mux, admin, _, cleanup := setupCC(t)
+	defer cleanup()
+	release := make(chan struct{})
+	defer close(release)
+	h.mux = http.NewServeMux()
+	h.mux.HandleFunc("/api/system-config", func(w http.ResponseWriter, r *http.Request) {
+		select {
+		case <-r.Context().Done():
+			return
+		case <-release:
+			mux.ServeHTTP(w, r)
+		}
+	})
+	h.mux.Handle("/", mux)
+	backend := httptest.NewServer(mux)
+	defer backend.Close()
+
+	target, err := url.Parse(backend.URL)
+	if err != nil {
+		t.Fatal(err)
+	}
+	transport := &http.Transport{ResponseHeaderTimeout: 300 * time.Millisecond}
+	defer transport.CloseIdleConnections()
+	proxy := httputil.NewSingleHostReverseProxy(target)
+	proxy.Transport = transport
+	gateway := httptest.NewServer(proxy)
+	defer gateway.Close()
+	client := &http.Client{Timeout: 2 * time.Second}
+
+	req, err := http.NewRequest(http.MethodGet, gateway.URL+"/api/config-center/catalog?stream=1", nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	req.AddCookie(admin)
+	res, err := client.Do(req)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer res.Body.Close()
+	var event struct {
+		Type    string `json:"type"`
+		Message string `json:"message"`
+	}
+	if err := json.NewDecoder(res.Body).Decode(&event); err != nil {
+		t.Fatalf("did not get a streamed response: %d %v", res.StatusCode, err)
+	}
+	if event.Type != "progress" || event.Message != "正在读取配置清单…" {
+		t.Fatalf("unexpected first event: %+v", event)
+	}
+}
+
+func TestConfigCatalogStreamRetainsRoleFilteredResult(t *testing.T) {
+	h, mux, _, _, cleanup := setupCC(t)
+	defer cleanup()
+	member := memberCookie(t, h, testMemberOne, "成员一")
+	legacy := do(mux, http.MethodGet, "/api/config-center/catalog", "", member)
+	if legacy.Code != http.StatusOK {
+		t.Fatalf("legacy catalog request: %d %s", legacy.Code, legacy.Body.String())
+	}
+
+	res := do(mux, http.MethodGet, "/api/config-center/catalog?stream=1", "", member)
+	d := json.NewDecoder(res.Body)
+	for {
+		var event struct {
+			Type     string          `json:"type"`
+			Status   int             `json:"status"`
+			Response json.RawMessage `json:"response"`
+		}
+		if err := d.Decode(&event); err != nil {
+			t.Fatal(err)
+		}
+		if event.Type == "result" {
+			if event.Status != legacy.Code || string(event.Response) != strings.TrimSpace(legacy.Body.String()) {
+				t.Fatalf("stream changed legacy response: %d %s", event.Status, event.Response)
+			}
+			break
+		}
+	}
+}

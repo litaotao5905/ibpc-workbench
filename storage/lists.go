@@ -28,16 +28,21 @@ func cloneListCache(c *model.ListCache) *model.ListCache {
 		return nil
 	}
 	cp := *c
-	cp.Fields = make([]model.ListField, len(c.Fields))
-	for i, f := range c.Fields {
-		f.Options = slices.Clone(f.Options)
-		cp.Fields[i] = f
-	}
+	cp.Fields = cloneListFields(c.Fields)
 	cp.Records = make([]model.ListRecord, len(c.Records))
 	for i, r := range c.Records {
 		cp.Records[i] = cloneListRecord(r)
 	}
 	return &cp
+}
+
+func cloneListFields(fields []model.ListField) []model.ListField {
+	out := make([]model.ListField, len(fields))
+	for i, field := range fields {
+		field.Options = slices.Clone(field.Options)
+		out[i] = field
+	}
+	return out
 }
 
 func cloneListRecord(record model.ListRecord) model.ListRecord {
@@ -211,6 +216,16 @@ func (s *Store) GetListCache(id string) *model.ListCache {
 		return cloneListCache(c)
 	}
 	return &model.ListCache{Fields: []model.ListField{}, Records: []model.ListRecord{}}
+}
+
+// GetListFields returns the cached schema without copying every record.
+func (s *Store) GetListFields(id string) []model.ListField {
+	s.mu.RLock()
+	defer s.mu.RUnlock()
+	if cached := s.data.ListCaches[id]; cached != nil {
+		return cloneListFields(cached.Fields)
+	}
+	return nil
 }
 
 // SaveListData 同步成功：整体替换字段与记录，清除错误。清单已被删除时不写入。

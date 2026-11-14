@@ -18,6 +18,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"log"
 	"net/http"
 	"net/http/httptest"
 	"reflect"
@@ -864,6 +865,9 @@ func (h *Handler) ccCatalog(ctx context.Context, r *http.Request, projectID stri
 	user := userFrom(r)
 	var out []ccCatalogItem
 	for _, it := range ccItems {
+		if ctx.Err() != nil {
+			break
+		}
 		v, resp := h.ccRead(ctx, r, it, projectID)
 		if resp.Status == http.StatusUnauthorized || resp.Status == http.StatusForbidden || resp.Status == http.StatusNotFound {
 			continue
@@ -888,11 +892,33 @@ func (h *Handler) ccCatalog(ctx context.Context, r *http.Request, projectID stri
 
 func (h *Handler) ccHandleCatalog(w http.ResponseWriter, r *http.Request) {
 	projectID := strings.TrimSpace(r.URL.Query().Get("project_id"))
-	items := h.ccCatalog(r.Context(), r, projectID)
-	ai := h.svc.GetAIConfigView()
-	h.json(w, http.StatusOK, map[string]any{"code": 0, "data": map[string]any{
-		"items": items, "ai_ready": ai.HasKey && ai.Model != "" && ai.BaseURL != "",
-	}})
+	generate := func(ctx context.Context) (int, map[string]any) {
+		start := time.Now()
+		items := h.ccCatalog(ctx, r, projectID)
+		ai := h.svc.GetAIConfigView()
+		if elapsed := time.Since(start); elapsed > 5*time.Second {
+			log.Printf("配置清单加载耗时：%s", elapsed.Round(time.Millisecond))
+		}
+		if ctx.Err() != nil {
+			return http.StatusGatewayTimeout, map[string]any{"code": 1, "msg": "加载配置清单超时，请重试"}
+		}
+		return http.StatusOK, map[string]any{"code": 0, "data": map[string]any{
+			"items": items, "ai_ready": ai.HasKey && ai.Model != "" && ai.BaseURL != "",
+		}}
+	}
+	if r.URL.Query().Get("stream") == "1" {
+		const catalogTimeout = 25 * time.Second
+		ctx, cancel := context.WithTimeout(r.Context(), catalogTimeout)
+		defer cancel()
+		ccStreamResponse(w, r.WithContext(ctx), 3*time.Second, configStreamMessages{
+			progress: "正在读取配置清单…",
+			timeout:  "加载配置清单超时，请重试",
+		}, func() (int, map[string]any) { return generate(ctx) })
+		return
+	}
+	status, response := generate(r.Context())
+	w.Header().Set("Cache-Control", "private, no-store")
+	h.json(w, status, response)
 }
 
 // ---------------- 对话 ----------------

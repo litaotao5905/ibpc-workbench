@@ -45,7 +45,7 @@ func TestWorkspaceCacheUsesCurrentUserAndPersists(t *testing.T) {
 	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
 	defer cancel()
 	browse := func(actor Actor, refresh bool) (storage.WorkspacePage, bool, error) {
-		return svc.BrowseCachedWorkspace(ctx, actor, "drive", "", "folder-a", "", refresh)
+		return svc.BrowseCachedWorkspace(ctx, actor, "drive", "", "folder-a", "", refresh, refresh)
 	}
 	if _, pending, err := browse(a, false); !pending || err != nil {
 		t.Fatalf("cold cache: pending=%v err=%v", pending, err)

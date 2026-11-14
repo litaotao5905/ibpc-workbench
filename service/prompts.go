@@ -90,8 +90,8 @@ func (s *WorkbenchService) promptMenus() []PromptMenu {
 					m.FieldVars = append(m.FieldVars, f.FieldName)
 				}
 			}
-		} else if c := s.store.GetListCache(d.ID); c != nil {
-			for _, f := range c.Fields {
+		} else {
+			for _, f := range s.store.GetListFields(d.ID) {
 				if f.Name != "" && !slices.Contains(m.FieldVars, f.Name) {
 					m.FieldVars = append(m.FieldVars, f.Name)
 				}
@@ -108,8 +108,8 @@ func (m PromptMenu) allowedVars() []string { return append(slices.Clone(m.FieldV
 
 // PromptMenus 本项目可发起会话的位置，带管理员模板与本人模板
 func (s *WorkbenchService) PromptMenus(actor Actor) ([]PromptMenu, error) {
-	if err := s.requireActor(actor); err != nil {
-		return nil, err
+	if actor.OpenID == "" {
+		return nil, ErrNoActor
 	}
 	mine := s.store.GetPersonalPrompts(actor.OpenID)
 	menus := s.promptMenus()
@@ -170,8 +170,8 @@ func (s *WorkbenchService) SetListPromptTemplate(id, tpl string) (*model.ListDef
 
 // ListPersonalSkills 本人在本项目上传的 Skill
 func (s *WorkbenchService) ListPersonalSkills(actor Actor) ([]model.PersonalSkill, error) {
-	if err := s.requireActor(actor); err != nil {
-		return nil, err
+	if actor.OpenID == "" {
+		return nil, ErrNoActor
 	}
 	list := s.store.GetPersonalSkills(actor.OpenID)
 	if list == nil {
