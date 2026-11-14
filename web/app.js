@@ -56,7 +56,15 @@ const state = {
   devVisibleIds: [],
   dispItems: [], // 新建会话弹窗已选条目
   listItems: [], // 各可配置清单本地缓存条目（跨清单候选）
-  topicBindPending: [], // 绑定弹窗里暂存的已选开发项 ID（点「保存」才提交）
+  topicBindPending: [], // 绑定弹窗里暂存的已选条目 ID（点「保存」才提交）
+  topicBindListId: 'dev', // 绑定弹窗当前选中的清单 ID
+  topicBindPendingByList: {}, // 绑定弹窗按清单暂存的已选条目 ID，切换清单保留联动
+  detailConvId: '', // 右侧详情当前关联的会话 ID
+  detailBindSig: '', // 右侧详情当前对应的会话绑定签名
+  detailListId: 'dev', // 右侧详情当前选中的清单 ID
+  detailRecordId: '', // 右侧详情当前选中的条目 record_id
+  detailInlineSaving: false,
+  detailInlineInitial: null, // 右侧详情内联编辑初始值 { listId, recordId, values }
   taskListReady: false,
   openBindSig: '',
   tasksSyncing: false, // 服务端正在后台刷新飞书开发清单
@@ -223,6 +231,7 @@ const el = {
   topicBindBar: document.getElementById('topicBindBar'),
   topicBindChip: document.getElementById('topicBindChip'),
   topicBindMenu: document.getElementById('topicBindMenu'),
+  topicBindListSelect: document.getElementById('topicBindListSelect'),
   topicBindCurrent: document.getElementById('topicBindCurrent'),
   btnUnbindTopic: document.getElementById('btnUnbindTopic'),
   topicBindTags: document.getElementById('topicBindTags'),
@@ -751,20 +760,35 @@ function installDelegatedHandlers() {
       if (action === 'open-dispatch') {
         openDispatchModal();
       } else if (action === 'unbind-topic') {
-        setTopicBinding([]);
+        setTopicBinding([], state.topicBindListId || DEV_LIST_ID);
       } else if (action === 'save-topic-bind') {
-        setTopicBinding(state.topicBindPending || []);
+        setTopicBinding(state.topicBindPending || [], state.topicBindListId || DEV_LIST_ID);
       } else if (action === 'rotate-dev-doc') {
         rotateDevDoc(actionEl);
       } else if (action === 'go-auth') {
         goToAuthPanel();
       }
+      return;
+    }
+    if (e.target.closest('#btnDetailInlineSave')) {
+      saveDetailInlineRecord();
+      return;
     }
   });
   document.addEventListener('change', (e) => {
     const statusSel = e.target.closest('[data-status-task]');
     if (statusSel) {
       changeTaskStatusOption(statusSel.dataset.statusTask, statusSel.value, statusSel);
+      return;
+    }
+    const detailListSel = e.target.closest('[data-detail-list]');
+    if (detailListSel) {
+      onDetailListChange(detailListSel.value);
+      return;
+    }
+    const detailItemSel = e.target.closest('[data-detail-item]');
+    if (detailItemSel) {
+      onDetailItemChange(detailItemSel.value);
       return;
     }
     const sel = e.target.closest('[data-bind-task]');
@@ -1175,6 +1199,23 @@ function bindEvents() {
   if (el.topicBindSearch) {
     el.topicBindSearch.addEventListener('input', () => renderTopicBindPicker());
   }
+  if (el.topicBindListSelect) {
+    el.topicBindListSelect.addEventListener('change', () => {
+      const nextListId = el.topicBindListSelect.value || DEV_LIST_ID;
+      state.topicBindPendingByList[state.topicBindListId || DEV_LIST_ID] = [...(state.topicBindPending || [])];
+      state.topicBindListId = nextListId;
+      state.topicBindPending = [...(state.topicBindPendingByList[nextListId] || [])];
+      if (el.topicBindSearch) el.topicBindSearch.value = '';
+      renderTopicBindPicker();
+      if (nextListId !== DEV_LIST_ID) {
+        loadListItems().then(() => {
+          if (el.topicBindMenu && !el.topicBindMenu.hidden && state.topicBindListId === nextListId) {
+            renderTopicBindPicker();
+          }
+        });
+      }
+    });
+  }
   el.btnConfirmDispatch.addEventListener('click', handleConfirmDispatch);
   if (el.dispAttachProfile) el.dispAttachProfile.addEventListener('change', syncDispatchRepoVisibility);
   document.addEventListener('click', (e) => {
@@ -1240,6 +1281,7 @@ function bindEvents() {
       const tabName = tab.dataset.tab;
       el.btnSaveAllSettings.hidden = !(tabName === 'system' || (tabName === 'projectCfg' && pc.sub === 'dev'));
       if (tabName === 'projectCfg') pcOpen();
+      if (tabName === 'auth') void loadDevDoc();
       if (tabName === 'system') void loadSystemSettings();
       if (tabName === 'members') loadMembers();
       if (tab.dataset.tab === 'ai') aiCfgLoad();
@@ -1462,6 +1504,7 @@ async function loadTasks(opts = {}) {
   try {
     const { json: raw } = await apiFetch('/api/lists/' + DEV_LIST_ID + '/data');
     if (raw.code !== 0 || !raw.data) throw new Error(raw.msg || '返回数据格式异常');
+    SRC_DETAIL.data[DEV_LIST_ID] = raw.data;
     const json = { code: 0, data: devItemsFromListData(raw.data), syncing: !!raw.data.syncing };
     const syncing = !!json.syncing;
     state.tasksSyncing = syncing;
@@ -2879,7 +2922,38 @@ function convIsBound(conv) {
 }
 
 function convBindSig(conv) {
-  return conv ? `${convTaskIds(conv).join(',')}|${convTaskCodes(conv).join(',')}` : '';
+  if (!conv) return '';
+  const srcSig = convSourceItems(conv).map(dispItemKey).join(',');
+  return `${convTaskIds(conv).join(',')}|${convTaskCodes(conv).join(',')}|${srcSig}`;
+}
+
+function convAllBoundItems(conv) {
+  if (!conv) return [];
+  const items = [];
+  const seen = new Set();
+  if (Array.isArray(conv.source_items)) {
+    conv.source_items.forEach(it => {
+      if (!it || !it.list_id || !it.record_id) return;
+      const k = dispItemKey(it);
+      if (seen.has(k)) return;
+      seen.add(k);
+      items.push({ list_id: it.list_id, record_id: it.record_id, title: it.title || '' });
+    });
+  }
+  if (!items.length) {
+    boundTasksOfConv(conv).forEach(t => {
+      const it = devItemOf(t);
+      const k = dispItemKey(it);
+      if (!seen.has(k)) { seen.add(k); items.push(it); }
+    });
+  }
+  return items;
+}
+
+function convBoundListId(conv) {
+  const items = convAllBoundItems(conv);
+  if (items.length) return items[0].list_id;
+  return (dispListOptions()[0]?.id) || DEV_LIST_ID;
 }
 
 function setConvFilter(filter) {
@@ -2900,13 +2974,22 @@ function setTopicBindMenu(open) {
   if (!el.topicBindMenu || !el.topicBindChip) return;
   const wasOpen = !el.topicBindMenu.hidden;
   if (open && !wasOpen) {
-    // 每次打开都从会话当前的绑定开始挑选
+    // 每次打开都从会话当前的绑定及对应清单开始挑选（清单与已选任务项联动）
     const conv = currentConv();
-    state.topicBindPending = conv ? boundTasksOfConv(conv).map(t => t.id) : [];
-    if (conv) {
-      convTaskIds(conv).forEach(id => { if (!state.topicBindPending.includes(id)) state.topicBindPending.push(id); });
+    const boundItems = convAllBoundItems(conv);
+    const listId = convBoundListId(conv);
+    state.topicBindListId = listId;
+    state.topicBindPendingByList = {};
+    if (boundItems.length) {
+      state.topicBindPendingByList[listId] = boundItems.map(it => it.record_id);
     }
+    state.topicBindPending = [...(state.topicBindPendingByList[listId] || [])];
     if (el.topicBindSearch) el.topicBindSearch.value = '';
+    if (listId !== DEV_LIST_ID || !(state.listItems || []).length) {
+      void loadListItems().then(() => {
+        if (el.topicBindMenu && !el.topicBindMenu.hidden) renderTopicBindPicker();
+      });
+    }
   }
   el.topicBindMenu.hidden = !open;
   el.topicBindChip.setAttribute('aria-expanded', open ? 'true' : 'false');
@@ -2916,12 +2999,20 @@ function setTopicBindMenu(open) {
   }
 }
 
-// 话题标题旁的小胶囊：平时只显示编号或「未绑定」，点开可多选开发项 / 清空绑定
+// 话题上方绑定胶囊：所有会话显示总结按钮（无关联时置灰提示）；绑定支持全部清单条目
 function renderTopicBinding() {
   const bar = el.topicBindBar;
-  if (!bar) return;
   const conv = currentConv();
-  document.getElementById('btnConversationSummary').hidden = summaryTargets(conv).length === 0;
+  const btnSummary = document.getElementById('btnConversationSummary');
+  if (btnSummary) {
+    const targets = summaryTargets(conv);
+    const hasTargets = targets.length > 0;
+    btnSummary.hidden = false;
+    btnSummary.classList.toggle('is-disabled', !hasTargets);
+    btnSummary.setAttribute('aria-disabled', hasTargets ? 'false' : 'true');
+    btnSummary.title = hasTargets ? '生成会话总结并回写多维表格' : '未关联任务项';
+  }
+  if (!bar) return;
   if (!conv) {
     renderTopicSources(null);
     bar.hidden = true;
@@ -2935,18 +3026,31 @@ function renderTopicBinding() {
     setTopicBindMenu(false);
   }
   bar.hidden = false;
-  const bound = convIsBound(conv);
+  const boundItems = convAllBoundItems(conv);
+  const srcItems = convSourceItems(conv);
+  const bound = boundItems.length > 0 || convIsBound(conv);
   const tasks = boundTasksOfConv(conv);
   const codes = convBoundCodes(conv);
-  const fullList = tasks.length
-    ? tasks.map(t => `[${taskNo(t)}] ${t.title || ''}`.trim()).join('\n')
-    : codes.join('\n');
-  const short = bound ? (bindCodesLabel(codes) || '已绑定') : '未绑定';
+  let short = '未绑定';
+  let fullList = '';
+  if (srcItems.length) {
+    const lname = listNameOf(srcItems[0].list_id);
+    short = srcItems.length === 1 ? `${lname} · ${srcItemTitle(srcItems[0])}` : `${lname} · ${srcItems.length} 项`;
+    fullList = srcItems.map(srcItemText).join('\n');
+  } else if (bound) {
+    short = bindCodesLabel(codes) || '已绑定';
+    fullList = tasks.length
+      ? tasks.map(t => `[${taskNo(t)}] ${t.title || ''}`.trim()).join('\n')
+      : codes.join('\n');
+  }
+  const totalCount = srcItems.length || codes.length || boundItems.length;
   if (el.topicBindCurrent) el.topicBindCurrent.textContent = short;
   if (el.topicBindChip) {
     el.topicBindChip.classList.toggle('is-bound', bound);
-    el.topicBindChip.title = bound ? `本话题绑定 ${codes.length || 1} 个开发项：\n${fullList}\n点击可增删或清空` : '本话题未绑定开发项。点击可绑定（可多选）';
-    el.topicBindChip.dataset.bindCount = String(codes.length);
+    el.topicBindChip.title = bound
+      ? `本话题绑定 ${totalCount || 1} 个任务项：\n${fullList}\n点击可切换清单、增删或清空`
+      : '本话题未绑定任务项。点击可选择清单并绑定（可多选）';
+    el.topicBindChip.dataset.bindCount = String(totalCount);
   }
   state.openBindSig = convBindSig(conv);
   renderTopicSources(conv);
@@ -3033,52 +3137,80 @@ function openTopicSrcItem(listId, title) {
   glRender();
 }
 
-// 绑定弹窗：已选小标签 + 搜索 + 复选框列表（选择先暂存，点「保存」才提交）
+// 绑定弹窗：清单选择 + 已选小标签 + 搜索 + 复选框列表（清单与已选条目联动，点「保存」才提交）
 function renderTopicBindPicker() {
   const conv = currentConv();
   if (!conv || !el.topicBindList) return;
+  const opts = dispListOptions();
+  let listId = state.topicBindListId || convBoundListId(conv) || DEV_LIST_ID;
+  if (!opts.some(o => o.id === listId)) opts.push({ id: listId, name: listNameOf(listId) });
+  state.topicBindListId = listId;
+  if (el.topicBindListSelect) {
+    el.topicBindListSelect.innerHTML = opts.map(o => `<option value="${escapeHTML(o.id)}">${escapeHTML(o.name)}</option>`).join('');
+    el.topicBindListSelect.value = listId;
+  }
   const pending = state.topicBindPending || [];
-  const byId = new Map((state.tasks || []).map(t => [t.id, t]));
+  state.topicBindPendingByList[listId] = [...pending];
+  const candidates = candidatesOfList(listId);
+  const byId = new Map(candidates.map(c => [c.record_id, c]));
+  const currentBoundItems = convAllBoundItems(conv);
   if (el.topicBindTags) {
-    el.topicBindTags.innerHTML = pending.length
-      ? pending.map(id => {
-          const t = byId.get(id);
-          const label = t ? taskNo(t) : id;
-          return `<span class="topic-bind-tag" title="${escapeHTML(t ? `[${taskNo(t)}] ${t.title || ''}` : id)}">${escapeHTML(label)}<button type="button" class="topic-bind-tag-x" data-bind-remove="${escapeHTML(id)}" aria-label="移除 ${escapeHTML(label)}">×</button></span>`;
-        }).join('')
-      : '<span class="topic-bind-empty">未选择开发项</span>';
+    if (pending.length) {
+      el.topicBindTags.innerHTML = pending.map(id => {
+        const c = byId.get(id) || currentBoundItems.find(it => it.list_id === listId && it.record_id === id);
+        const label = listId === DEV_LIST_ID
+          ? (c?._code || id)
+          : `${listNameOf(listId)} · ${c?.title || id}`;
+        const fullTitle = c ? `${c._code ? `[${c._code}] ` : ''}${c.title || ''}`.trim() : id;
+        return `<span class="topic-bind-tag${listId === DEV_LIST_ID ? '' : ' is-src'}" title="${escapeHTML(fullTitle)}">${escapeHTML(truncRunes(label, 28))}<button type="button" class="topic-bind-tag-x" data-bind-remove="${escapeHTML(id)}" aria-label="移除 ${escapeHTML(label)}">×</button></span>`;
+      }).join('');
+    } else if (currentBoundItems.length && currentBoundItems[0].list_id !== listId) {
+      const curListName = listNameOf(currentBoundItems[0].list_id);
+      el.topicBindTags.innerHTML = `<span class="topic-bind-empty">当前已绑定「${escapeHTML(curListName)}」(${currentBoundItems.length} 项)，在当前清单勾选并保存将切换关联</span>`;
+    } else {
+      el.topicBindTags.innerHTML = `<span class="topic-bind-empty">未选择「${escapeHTML(listNameOf(listId))}」条目</span>`;
+    }
   }
   const q = String(el.topicBindSearch ? el.topicBindSearch.value : '').trim().toLowerCase();
-  const list = (state.tasks || []).filter(t => !q
-    || String(t.code || '').toLowerCase().includes(q)
-    || String(t.title || '').toLowerCase().includes(q)
-    || String(t.module || '').toLowerCase().includes(q));
+  const qNoHash = q.replace(/^#/, '');
+  const list = candidates.filter(c => !q
+    || String(c.title || '').toLowerCase().includes(q)
+    || String(c._code || '').toLowerCase().includes(q)
+    || (c._seq && c._seq === qNoHash));
   const sel = new Set(pending);
   // 已选的排在前面，便于取消
-  list.sort((a, b) => (sel.has(b.id) ? 1 : 0) - (sel.has(a.id) ? 1 : 0));
+  list.sort((a, b) => (sel.has(b.record_id) ? 1 : 0) - (sel.has(a.record_id) ? 1 : 0));
   const scrollTop = el.topicBindList.scrollTop;
-  el.topicBindList.innerHTML = list.length
-    ? list.map(t => `
-        <label class="topic-bind-opt${sel.has(t.id) ? ' is-on' : ''}" title="${escapeHTML(`[${taskNo(t)}] ${t.title || ''}`)}">
-          <input type="checkbox" data-bind-pick="${escapeHTML(t.id)}"${sel.has(t.id) ? ' checked' : ''}>
-          <span class="topic-bind-opt-code">${escapeHTML(taskNo(t))}</span>
-          <span class="topic-bind-opt-title">${escapeHTML(t.title || '')}</span>
-        </label>`).join('')
-    : `<div class="topic-bind-empty">${q ? '没有匹配的开发项' : '开发清单为空'}</div>`;
+  const shown = list.slice(0, 120);
+  el.topicBindList.innerHTML = shown.length
+    ? shown.map(c => {
+        const titleText = `${c._code ? `[${c._code}] ` : ''}${c.title || '（无标题）'}`;
+        return `
+        <label class="topic-bind-opt${sel.has(c.record_id) ? ' is-on' : ''}" title="${escapeHTML(titleText)}">
+          <input type="checkbox" data-bind-pick="${escapeHTML(c.record_id)}"${sel.has(c.record_id) ? ' checked' : ''}>
+          ${c._code ? `<span class="topic-bind-opt-code">${escapeHTML(c._code)}</span>` : ''}
+          <span class="topic-bind-opt-title">${escapeHTML(c.title || '（无标题）')}</span>
+        </label>`;
+      }).join('') + (list.length > shown.length ? `<div class="topic-bind-empty">还有 ${list.length - shown.length} 项，请输入关键词缩小范围</div>` : '')
+    : `<div class="topic-bind-empty">${q ? '没有匹配的条目' : `「${escapeHTML(listNameOf(listId))}」暂无条目`}</div>`;
   el.topicBindList.scrollTop = scrollTop;
-  const current = convTaskIds(conv);
-  const changed = current.length !== pending.length || current.some((id, i) => id !== pending[i]);
+  const sameList = currentBoundItems.length > 0 ? currentBoundItems[0].list_id === listId : true;
+  const curIds = sameList ? currentBoundItems.map(it => it.record_id) : [];
+  const changed = sameList
+    ? (curIds.length !== pending.length || curIds.some((id, i) => id !== pending[i]))
+    : pending.length > 0;
   if (el.btnSaveTopicBind) el.btnSaveTopicBind.disabled = !changed || state.topicBindBusy;
   if (el.btnUnbindTopic) el.btnUnbindTopic.hidden = !convIsBound(conv) && pending.length === 0;
   if (el.topicBindCount) el.topicBindCount.textContent = pending.length ? `已选 ${pending.length} 项` : '';
 }
 
-function toggleTopicBindPick(taskId, on) {
+function toggleTopicBindPick(recordId, on) {
   const pending = state.topicBindPending || [];
-  const i = pending.indexOf(taskId);
-  if (on && i < 0) pending.push(taskId);
+  const i = pending.indexOf(recordId);
+  if (on && i < 0) pending.push(recordId);
   if (!on && i >= 0) pending.splice(i, 1);
   state.topicBindPending = pending;
+  state.topicBindPendingByList[state.topicBindListId || DEV_LIST_ID] = [...pending];
   renderTopicBindPicker();
 }
 
@@ -3116,14 +3248,15 @@ function syncFocusToBinding(conv) {
   persistUIState();
 }
 
-// 提交绑定（task_ids 为空 = 清空全部绑定）
-async function setTopicBinding(taskIds) {
+// 提交绑定（recordIds 为空 = 清空全部绑定；支持任意单个清单）
+async function setTopicBinding(recordIds, listId = state.topicBindListId || DEV_LIST_ID) {
   const conv = currentConv();
   if (!conv || state.topicBindBusy) return;
-  const next = [...new Set((Array.isArray(taskIds) ? taskIds : [taskIds]).map(x => String(x || '').trim()).filter(Boolean))];
-  const current = convTaskIds(conv);
+  const next = [...new Set((Array.isArray(recordIds) ? recordIds : [recordIds]).map(x => String(x || '').trim()).filter(Boolean))];
+  const targetListId = listId || DEV_LIST_ID;
+  const curItems = convAllBoundItems(conv);
   if (next.length === 0 && !convIsBound(conv)) return;
-  if (next.length && next.length === current.length && next.every((id, i) => id === current[i])) {
+  if (next.length && curItems.length === next.length && curItems.every((it, i) => it.list_id === targetListId && it.record_id === next[i])) {
     setTopicBindMenu(false);
     return;
   }
@@ -3134,7 +3267,7 @@ async function setTopicBinding(taskIds) {
   try {
     const { ok, json } = await apiFetch(`/api/conversations/${encodeURIComponent(conv.id)}/binding`, {
       method: 'POST',
-      body: JSON.stringify({ source_items: next.map(id => ({ list_id: DEV_LIST_ID, record_id: id })) }),
+      body: JSON.stringify({ source_items: next.map(id => ({ list_id: targetListId, record_id: id })) }),
     });
     if (!ok || json.code !== 0 || !json.data) {
       showToast(json.msg || '更新绑定失败', 'error');
@@ -3144,12 +3277,16 @@ async function setTopicBinding(taskIds) {
     syncFocusToBinding(updated);
     refreshLocalConversationCounts();
     filterAndRenderConversations();
-    renderTaskDetailSidebar();
+    renderTaskDetailSidebar({ force: true });
+    const updatedSrc = convSourceItems(updated);
     const codes = convBoundCodes(updated);
-    if (codes.length) {
+    if (updatedSrc.length) {
+      const names = updatedSrc.slice(0, 3).map(srcItemTitle);
+      showToast(`已关联 ${listNameOf(updatedSrc[0].list_id)}：${names.join('、')}${updatedSrc.length > 3 ? ` 等 ${updatedSrc.length} 项` : ''}`, 'success');
+    } else if (codes.length) {
       showToast(`已绑定到 ${codes.join('、')}`, 'success');
     } else {
-      showToast('已清空绑定。话题仍可发消息，不再计入任何开发项。', 'success');
+      showToast('已清空绑定。话题仍可发消息，不再计入任何任务项。', 'success');
     }
     setTopicBindMenu(false);
   } catch (err) {
@@ -3317,24 +3454,108 @@ function focusTaskOptionsHTML() {
   `;
 }
 
+function defaultDetailSelection(conv) {
+  const boundItems = convAllBoundItems(conv);
+  if (boundItems.length) {
+    const devMatch = boundItems[0].list_id === DEV_LIST_ID && state.selectedTaskId && boundItems.some(it => it.record_id === state.selectedTaskId);
+    return {
+      listId: boundItems[0].list_id,
+      recordId: devMatch ? state.selectedTaskId : boundItems[0].record_id,
+    };
+  }
+  if (state.selectedTaskId) return { listId: DEV_LIST_ID, recordId: state.selectedTaskId };
+  const firstListId = (dispListOptions()[0]?.id) || DEV_LIST_ID;
+  const firstCand = candidatesOfList(firstListId)[0];
+  return { listId: firstListId, recordId: firstCand ? firstCand.record_id : '' };
+}
+
+function ensureDetailSelection(conv) {
+  const sig = conv ? `${conv.id}|${convBindSig(conv)}` : '';
+  const opts = dispListOptions();
+  if (sig !== state.detailBindSig) {
+    state.detailConvId = conv?.id || '';
+    state.detailBindSig = sig;
+    const def = defaultDetailSelection(conv);
+    state.detailListId = def.listId;
+    state.detailRecordId = def.recordId;
+  }
+  if (!state.detailListId || (!opts.some(o => o.id === state.detailListId) && !glDef(state.detailListId))) {
+    state.detailListId = (opts[0]?.id) || DEV_LIST_ID;
+  }
+  const cands = candidatesOfList(state.detailListId);
+  if (state.detailRecordId && cands.length && !cands.some(c => c.record_id === state.detailRecordId)) {
+    const boundMatch = convAllBoundItems(conv).find(it => it.list_id === state.detailListId && cands.some(c => c.record_id === it.record_id));
+    state.detailRecordId = boundMatch ? boundMatch.record_id : cands[0].record_id;
+  } else if (!state.detailRecordId && cands.length && convAllBoundItems(conv).some(it => it.list_id === state.detailListId)) {
+    state.detailRecordId = convAllBoundItems(conv).find(it => it.list_id === state.detailListId).record_id;
+  }
+}
+
 function focusTaskSelectHTML() {
+  const conv = currentConv();
+  ensureDetailSelection(conv);
+  const opts = dispListOptions();
+  const listId = state.detailListId || DEV_LIST_ID;
+  if (!opts.some(o => o.id === listId)) opts.push({ id: listId, name: listNameOf(listId) });
+  const cands = candidatesOfList(listId);
+  const boundSet = new Set(convAllBoundItems(conv).filter(it => it.list_id === listId).map(it => it.record_id));
+  const sorted = [...cands].sort((a, b) => (boundSet.has(b.record_id) ? 1 : 0) - (boundSet.has(a.record_id) ? 1 : 0));
+  const itemOptions = sorted.length
+    ? (boundSet.size ? '' : '<option value="">请选择条目查看详情…</option>') + sorted.map(c => {
+        const prefix = boundSet.has(c.record_id) ? '★ ' : '';
+        const code = c._code ? `[${c._code}] ` : '';
+        return `<option value="${escapeHTML(c.record_id)}"${c.record_id === state.detailRecordId ? ' selected' : ''}>${escapeHTML(prefix + code + (c.title || '（无标题）'))}</option>`;
+      }).join('')
+    : '<option value="">当前清单暂无条目</option>';
   return `
-    <div class="detail-bind-wrap">
-      <label class="detail-bind-label" for="detailFocusSelect">切换聚焦至开发项</label>
-      <select id="detailFocusSelect" class="detail-bind-select" data-bind-task="1" title="切换当前查看的开发项，不改变本话题的绑定"${focusTaskCandidates().bound && focusTaskCandidates().tasks.length < 2 ? ' disabled' : ''}>
-        ${focusTaskOptionsHTML()}
-      </select>
+    <div class="detail-bind-wrap detail-focus-stack">
+      <div>
+        <label class="detail-bind-label" for="detailListSelect">选择清单</label>
+        <select id="detailListSelect" class="detail-bind-select" data-detail-list="1" title="从项目配置的清单中选择">
+          ${opts.map(o => `<option value="${escapeHTML(o.id)}"${o.id === listId ? ' selected' : ''}>${escapeHTML(o.name)}</option>`).join('')}
+        </select>
+      </div>
+      <div>
+        <label class="detail-bind-label" for="detailItemSelect">选择条目</label>
+        <select id="detailItemSelect" class="detail-bind-select" data-detail-item="1" title="选择后显示该清单条目全部显示字段"${sorted.length ? '' : ' disabled'}>
+          ${itemOptions}
+        </select>
+      </div>
     </div>`;
 }
 
 function syncFocusTaskSelect() {
-  const focus = document.getElementById('detailFocusSelect');
-  if (!focus || document.activeElement === focus) return;
-  focus.innerHTML = focusTaskOptionsHTML();
-  const { tasks, bound } = focusTaskCandidates();
-  focus.disabled = bound && tasks.length < 2;
-  focus.value = state.selectedTaskId || '';
-  if (bound && focus.selectedIndex < 0 && tasks.length) focus.value = tasks[0].id;
+  const listSel = document.getElementById('detailListSelect');
+  const itemSel = document.getElementById('detailItemSelect');
+  if (listSel && document.activeElement !== listSel) listSel.value = state.detailListId || DEV_LIST_ID;
+  if (itemSel && document.activeElement !== itemSel) itemSel.value = state.detailRecordId || '';
+}
+
+function onDetailListChange(nextListId) {
+  const listId = nextListId || DEV_LIST_ID;
+  state.detailListId = listId;
+  const conv = currentConv();
+  const boundMatch = convAllBoundItems(conv).find(it => it.list_id === listId);
+  const cands = candidatesOfList(listId);
+  if (boundMatch) state.detailRecordId = boundMatch.record_id;
+  else state.detailRecordId = cands[0]?.record_id || '';
+  renderTaskDetailSidebar({ force: true });
+  if (listId !== DEV_LIST_ID && !(state.listItems || []).some(it => it.list_id === listId)) {
+    void loadListItems().then(() => renderTaskDetailSidebar());
+  }
+}
+
+function onDetailItemChange(nextRecordId) {
+  state.detailRecordId = nextRecordId || '';
+  if (state.detailListId === DEV_LIST_ID && state.detailRecordId) {
+    const t = (state.tasks || []).find(x => x.id === state.detailRecordId);
+    if (t) {
+      state.selectedTaskId = t.id;
+      state.selectedTask = t;
+      syncChatTopTaskInfo(t);
+    }
+  }
+  renderTaskDetailSidebar({ force: true });
 }
 
 // 填充新建会话弹窗与右侧「切换聚焦」下拉（首项：不关联开发项）
@@ -3750,159 +3971,71 @@ async function selectConversation(convId, opts = {}) {
 window.selectConversation = selectConversation;
 
 // 渲染会话页面列 4: 最右侧开发项详情信息面板
-function renderTaskDetailSidebar() {
+function detailHasDirtyEdits() {
+  if (!el.detailPanelBody || !state.detailInlineInitial?.values) return false;
+  let dirty = false;
+  el.detailPanelBody.querySelectorAll('[data-detail-edit-name]').forEach(inp => {
+    const name = inp.dataset.detailEditName;
+    if (inp.value !== (state.detailInlineInitial.values[name] ?? '')) dirty = true;
+  });
+  return dirty;
+}
+
+function renderTaskDetailSidebar(opts = {}) {
   if (!el.detailPanelBody) return;
   if (WS.tab === 'workspace') renderWorkspace();
+  const curConv = currentConv();
+  const sameConv = (curConv?.id || '') === state.detailConvId;
+  const editingField = document.activeElement?.matches?.('[data-detail-edit-name]') && el.detailPanelBody.contains(document.activeElement);
+  if (!opts.force && sameConv && (editingField || detailHasDirtyEdits())) return;
 
-  const task = state.selectedTask;
-  // 会话关联了清单条目（任何清单，含开发清单）：逐条显示条目全部字段
-  const conv0 = currentConv();
-  const srcItems = Array.isArray(conv0?.source_items) ? conv0.source_items.filter(it => it && it.list_id && it.record_id) : [];
-  if (srcItems.length) {
-    el.detailPanelBody.innerHTML = focusTaskSelectHTML() + srcItemsDetailHTML(srcItems);
-    syncFocusTaskSelect();
-    return;
-  }
-  if (!task) {
-    el.detailPanelBody.innerHTML = focusTaskSelectHTML() + `
+  const selectorHTML = focusTaskSelectHTML();
+  const listId = state.detailListId || DEV_LIST_ID;
+  const recordId = state.detailRecordId || '';
+  if (!recordId) {
+    state.detailInlineInitial = null;
+    const conv = currentConv();
+    const isBound = convIsBound(conv);
+    el.detailPanelBody.innerHTML = selectorHTML + (isBound ? `
+      <div class="detail-card"><div class="text-weak">请在上方选择需要查看或编辑的条目</div></div>
+    ` : `
       <div class="detail-general-banner">
         <span class="detail-general-icon">${ICONS.spark}</span>
         <span class="detail-general-title">通用协同 / 自由问答</span>
         <p class="detail-general-desc">
-          当前处于无任务绑定的通用协同模式。消息以你本人身份发送到飞书项目群话题，可自由探讨架构设计、Go 核心代码、Git 冲突解决及技术方案。
+          当前处于无任务绑定的通用协同模式，也可在上方选择项目清单中的任意条目查看显示字段或直接编辑。
         </p>
       </div>
-    `;
+    `);
     syncFocusTaskSelect();
     return;
   }
 
-  // 进度计算
-  const progress = taskProgress(task);
-
-  // 责任人与飞书头像
-  const rawAssignee = task.assignee || '未分配';
-  const assignees = rawAssignee.split(',').map(s => s.trim()).filter(Boolean);
-  const assigneeHTML = assignees.length > 0 
-    ? assignees.map(name => {
-        let avatarUrl = '';
-        if (Array.isArray(task.assignee_users)) {
-          const match = task.assignee_users.find(u => u.name === name || name.includes(u.name));
-          if (match && match.avatar_url) avatarUrl = match.avatar_url;
-        }
-        if (!avatarUrl) avatarUrl = getUserAvatar(name);
-        return `
-          <div class="detail-person-item">
-            <span class="detail-person-role">责任人</span>
-            <div class="detail-person-value">
-              ${avatarImgHTML(avatarUrl, name, 'chat-assignee-avatar-img', 'chat-assignee-fallback')}
-              <span>${escapeHTML(name)}</span>
+  let topicsHTML = '';
+  if (listId === DEV_LIST_ID) {
+    const task = (state.tasks || []).find(t => t.id === recordId);
+    if (task) {
+      const taskConvs = convsOfTask(task);
+      const taskTopicsHTML = taskConvs.length > 0
+        ? taskConvs.map(c => `
+            <div class="detail-topic-pill ${c.id === state.selectedConvId ? 'active' : ''}" data-conv-id="${escapeHTML(c.id)}" title="${escapeHTML(convTitleOf(c))}">
+              <span class="topic-title">${escapeHTML(convTitleOf(c))}</span>
+              <span class="topic-count">${Number(c.message_count) || 0} 条</span>
             </div>
+          `).join('')
+        : '<div class="text-weak">暂未发起该项的群话题</div>';
+      topicsHTML = `
+        <div class="detail-card">
+          <div class="detail-card-title">
+            <span>关联群话题 (${taskConvs.length})</span>
+            <button class="detail-btn-copy" type="button" data-action="open-dispatch">+ 新建会话</button>
           </div>
-        `;
-      }).join('')
-    : '<div class="detail-person-item"><span class="detail-person-role">责任人</span><span class="text-weak">未分配</span></div>';
+          <div class="detail-topics-list">${taskTopicsHTML}</div>
+        </div>`;
+    }
+  }
 
-  // FS 文档链接
-  const fsDoc = getTaskFSDoc(task);
-  const fsDocHTML = (fsDoc.url && isSafeUrl(fsDoc.url))
-    ? `<a href="${escapeHTML(fsDoc.url)}" target="_blank" rel="noopener noreferrer" class="detail-fs-link" title="${escapeHTML(fsDoc.url)}">
-        ${ICONS.doc}
-        <span class="detail-fs-name">${escapeHTML(fsDoc.name || '打开 FS 规格文档')}</span>
-        ${ICONS.ext}
-       </a>`
-    : `<span class="text-weak">暂无 FS 文档链接</span>`;
-
-  // 开发机环境
-  const host = state.config?.developer?.server?.host || '未配置';
-  const branch = state.config?.developer?.git?.branch || '未配置';
-
-  // 本任务关联群话题快捷跳转列表
-  const taskConvs = convsOfTask(task);
-  const taskTopicsHTML = taskConvs.length > 0
-    ? taskConvs.map(c => `
-        <div class="detail-topic-pill ${c.id === state.selectedConvId ? 'active' : ''}" data-conv-id="${escapeHTML(c.id)}" title="${escapeHTML(convTitleOf(c))}">
-          <span class="topic-title">${escapeHTML(convTitleOf(c))}</span>
-          <span class="topic-count">${Number(c.message_count) || 0} 条</span>
-        </div>
-      `).join('')
-    : '<div class="text-weak">暂未发起该项的群话题</div>';
-
-  const descText = task.description || task.title || '暂无详细描述';
-  const prioCls = priorityClass(task.priority);
-
-  el.detailPanelBody.innerHTML = focusTaskSelectHTML() + `
-    <!-- 任务基础与编号 -->
-    <div class="detail-card">
-      <div class="detail-code-row">
-        <span class="code-pill">${escapeHTML(taskNo(task))}</span>
-        <div class="detail-inline">
-          ${task.priority ? `<span class="priority-tag ${prioCls}">${escapeHTML(task.priority)}</span>` : ''}
-          <button class="detail-btn-copy" type="button" data-copy="task-code" data-copy-label="复制编号">复制编号</button>
-        </div>
-      </div>
-      <div class="detail-task-title">${escapeHTML(task.title)}</div>
-      <div class="detail-inline">
-        <span class="chat-module-tag">${escapeHTML(task.module || '通用模块')}</span>
-        <span class="badge-status ${statusCatClass(taskStatusCategory(task))}"><i class="dot"></i>${escapeHTML(taskStatusText(task))}</span>
-      </div>
-      <!-- 进度条 -->
-      <div class="detail-progress-wrap">
-        <div class="detail-progress-header">
-          <span>开发进度</span>
-          <b>${progress}%</b>
-        </div>
-        <div class="detail-progress-bar-bg">
-          <div class="detail-progress-bar-fill" style="width: ${progress}%;"></div>
-        </div>
-      </div>
-    </div>
-
-    <!-- 研发人员 -->
-    <div class="detail-card">
-      <div class="detail-card-title">项目协同人员</div>
-      <div class="detail-person-list">
-        ${assigneeHTML}
-      </div>
-    </div>
-
-    <!-- FS 规格文档与排期 -->
-    <div class="detail-card">
-      <div class="detail-card-title">功能规格文档 (FS)</div>
-      <div>${fsDocHTML}</div>
-      <div class="detail-kv">
-        <span class="detail-k">排期</span>
-        <span>${escapeHTML(task.start_date || '-')} ~ ${escapeHTML(task.deadline || '-')}</span>
-      </div>
-    </div>
-
-    <!-- 开发环境与凭据绑定 -->
-    <div class="detail-card">
-      <div class="detail-card-title">私密开发环境绑定</div>
-      <div class="detail-kv"><span class="detail-k">主机</span><span class="mono">${escapeHTML(host)}</span></div>
-      <div class="detail-kv"><span class="detail-k">分支</span><span class="mono">${escapeHTML(branch)}</span></div>
-    </div>
-
-    <!-- 需求详细描述 -->
-    <div class="detail-card">
-      <div class="detail-card-title">
-        <span>需求与业务说明</span>
-        <button class="detail-btn-copy" type="button" data-copy="task-desc" data-copy-label="复制需求">复制需求</button>
-      </div>
-      <div class="detail-desc-box">${escapeHTML(descText)}</div>
-    </div>
-
-    <!-- 本任务群话题列表 -->
-    <div class="detail-card">
-      <div class="detail-card-title">
-        <span>关联群话题 (${taskConvs.length})</span>
-        <button class="detail-btn-copy" type="button" data-action="open-dispatch">+ 新建会话</button>
-      </div>
-      <div class="detail-topics-list">
-        ${taskTopicsHTML}
-      </div>
-    </div>
-  `;
+  el.detailPanelBody.innerHTML = selectorHTML + srcItemsDetailHTML([{ list_id: listId, record_id: recordId }]) + topicsHTML;
   syncFocusTaskSelect();
 }
 
@@ -5532,14 +5665,34 @@ function applyDispatchDefaults() {
   renderDispatchSkills();
 }
 
-// 候选：只取弹窗所选清单的条目（开发清单=全部开发项；其他=该清单本地缓存条目）
-function dispCandidates() {
-  const listId = state.dispListId || DEV_LIST_ID;
-  if (listId === DEV_LIST_ID) {
-    return (state.tasks || []).map(t => ({ list_id: DEV_LIST_ID, record_id: t.id, title: t.title || '', _code: taskNo(t), _seq: String(t.seq_no || '') }));
+// 候选：只取指定清单的条目（开发清单=全部开发项；其他=该清单本地缓存条目，兜底已拉取的清单详情缓存）
+function candidatesOfList(listId) {
+  const id = listId || DEV_LIST_ID;
+  if (id === DEV_LIST_ID) {
+    const base = (state.tasks && state.tasks.length)
+      ? state.tasks
+      : (SRC_DETAIL.data[DEV_LIST_ID] ? devItemsFromListData(SRC_DETAIL.data[DEV_LIST_ID]) : []);
+    return base.map(t => ({ list_id: DEV_LIST_ID, record_id: t.id, title: t.title || '', _code: taskNo(t), _seq: String(t.seq_no || '') }));
   }
-  return (state.listItems || []).filter(it => it.list_id === listId)
+  const fromItems = (state.listItems || []).filter(it => it.list_id === id)
     .map(it => ({ list_id: it.list_id, record_id: it.record_id, title: it.title, _code: it.seq ? '#' + it.seq : '', _seq: String(it.seq || '') }));
+  if (fromItems.length) return fromItems;
+  const cached = SRC_DETAIL.data[id];
+  if (!cached || !Array.isArray(cached.records)) return [];
+  const def = glDef(id);
+  const fields = Array.isArray(cached.fields) ? cached.fields : [];
+  const tf = glTitleField(def, fields);
+  return cached.records.map((r, i) => ({
+    list_id: id,
+    record_id: r.record_id,
+    title: String(r.fields?.[tf] || '').trim() || `${listNameOf(id)} #${i + 1}`,
+    _code: `#${i + 1}`,
+    _seq: String(i + 1),
+  }));
+}
+
+function dispCandidates() {
+  return candidatesOfList(state.dispListId || DEV_LIST_ID);
 }
 
 function renderDispPicker() {
@@ -5581,16 +5734,35 @@ function bindDispPicker() {
   const search = document.getElementById('dispPickSearch');
   const listEl = document.getElementById('dispPickList');
   const tagsEl = document.getElementById('dispPickTags');
+  const listSel = document.getElementById('dispListSelect');
+  const pickBox = search?.closest('.disp-pick');
   if (!search || !listEl) return;
-  document.getElementById('dispListSelect')?.addEventListener('change', e => {
-    state.dispListId = e.target.value || DEV_LIST_ID;
-    search.value = '';
-    setDispItems([]); // 切换清单清空已选条目，避免跨清单
-  });
   const show = () => { listEl.hidden = false; renderDispPicker(); };
+  listSel?.addEventListener('change', e => {
+    const nextListId = e.target.value || DEV_LIST_ID;
+    state.dispListId = nextListId;
+    search.value = '';
+    // 切换清单后立即展开并刷新该清单的候选项，无需再点一次搜索框
+    listEl.hidden = false;
+    setDispItems([]); // 切换清单清空已选条目，避免跨清单
+    if (nextListId !== DEV_LIST_ID) {
+      void loadListItems().then(() => {
+        if (!listEl.hidden && state.dispListId === nextListId) renderDispPicker();
+      });
+    }
+  });
   search.addEventListener('focus', show);
   search.addEventListener('input', show);
-  search.addEventListener('blur', () => setTimeout(() => { if (document.activeElement !== search) listEl.hidden = true; }, 150));
+  document.addEventListener('click', e => {
+    if (listEl.hidden || !e.target.isConnected) return;
+    if ((pickBox && pickBox.contains(e.target)) || (listSel && listSel.contains(e.target))) return;
+    listEl.hidden = true;
+  });
+  document.addEventListener('focusin', e => {
+    if (listEl.hidden) return;
+    if ((pickBox && pickBox.contains(e.target)) || (listSel && listSel.contains(e.target))) return;
+    listEl.hidden = true;
+  });
   listEl.addEventListener('mousedown', e => e.preventDefault()); // 点选时不让搜索框失焦
   listEl.addEventListener('click', e => {
     const lab = e.target.closest('.topic-bind-opt');
@@ -6626,6 +6798,10 @@ async function loadLists() {
   const dev = (state.lists || []).find(def => def.kind === 'development');
   createDev.hidden = !dev?.editable || !dev.app_token || !dev.table_id;
   if (String(state.currentView || '').startsWith('list:')) glOpen(state.currentView.slice(5));
+  if (state.currentView === 'conversations') {
+    renderTopicBinding();
+    renderTaskDetailSidebar();
+  }
   if (state.currentView === 'project-settings' && PM.tab === 'lists') pmRenderLists();
 }
 
@@ -6755,9 +6931,9 @@ function glFinishManualSync() {
   void loadListItems();
 }
 
-function glVisibleFields(d) {
+function glVisibleFields(d, listId = gl.id) {
   const fields = d?.fields || [];
-  const saved = glLoadJSON(GL_COLS_KEY + gl.id, null);
+  const saved = listId ? glLoadJSON(GL_COLS_KEY + listId, null) : null;
   if (!Array.isArray(saved)) return fields;
   const set = new Set(saved);
   return fields.filter(f => set.has(f.name));
@@ -6996,13 +7172,52 @@ function glEditFieldKind(f) {
   return 'text';
 }
 
+function glIsFieldEditable(f) {
+  if (!f || f.read_only) return false;
+  if ([1, 2, 3, 5].includes(Number(f.type))) return true;
+  return ['Text', 'Number', 'SingleSelect', 'DateTime'].includes(f.ui_type);
+}
+
 // 与后端 ListFieldEditable 保持一致：只允许文本 / 数字 / 日期 / 单选，且排除飞书侧只读字段
 function glEditableFields(data) {
-  return (data?.fields || []).filter(f => {
-    if (f.read_only) return false;
-    if ([1, 2, 3, 5].includes(Number(f.type))) return true;
-    return ['Text', 'Number', 'SingleSelect', 'DateTime'].includes(f.ui_type);
-  });
+  return (data?.fields || []).filter(glIsFieldEditable);
+}
+
+function glFieldInputHTML(f, cur, dataAttr, extraClass = '', id = '') {
+  const kind = glEditFieldKind(f);
+  const val = cur ?? '';
+  const cls = extraClass ? ` class="${escapeHTML(extraClass)}"` : '';
+  const idAttr = id ? ` id="${escapeHTML(id)}"` : '';
+  const attr = `${idAttr}${cls} ${dataAttr}="${escapeHTML(f.name)}"`;
+  if (kind === 'select') {
+    const opts = [''].concat(f.options || []);
+    if (val && !opts.includes(val)) opts.push(val);
+    return `<select${attr}>${opts.map(o => `<option value="${escapeHTML(o)}"${o === val ? ' selected' : ''}>${o ? escapeHTML(o) : '（清空）'}</option>`).join('')}</select>`;
+  }
+  if (kind === 'text') {
+    return `<textarea${attr} rows="${val.length > 40 || val.includes('\n') ? 4 : 2}">${escapeHTML(val)}</textarea>`;
+  }
+  return `<input${attr} type="${kind === 'number' ? 'number' : 'date'}"${kind === 'number' ? ' step="any"' : ''} value="${escapeHTML(val)}">`;
+}
+
+function syncAfterRecordSave(listId, updated) {
+  if (updated?.record_id) {
+    if (gl.id === listId && gl.data?.records) {
+      const index = gl.data.records.findIndex(row => row.record_id === updated.record_id);
+      if (index >= 0) gl.data.records[index] = updated;
+      else gl.data.records.unshift(updated);
+      glRender();
+    }
+    const cached = SRC_DETAIL.data[listId];
+    if (cached?.records) {
+      const idx = cached.records.findIndex(row => row.record_id === updated.record_id);
+      if (idx >= 0) cached.records[idx] = updated;
+      else cached.records.unshift(updated);
+    }
+  }
+  if (glDef(listId)?.kind === 'development' || listId === DEV_LIST_ID) void loadTasks();
+  void loadListItems();
+  void apiFetch('/api/lists/' + encodeURIComponent(listId) + '/sync', { method: 'POST' }).catch(() => {});
 }
 
 function glAttachmentFields(data) {
@@ -7045,16 +7260,7 @@ function glOpenEdit(recordId = '', definition = glDef(gl.id), data = gl.data) {
     const kind = glEditFieldKind(f);
     const cur = rec?.fields?.[f.name] ?? '';
     glEditState.initial[f.name] = cur;
-    let input;
-    if (kind === 'select') {
-      const opts = [''].concat(f.options || []);
-      if (cur && !opts.includes(cur)) opts.push(cur);
-      input = `<select data-gledit-name="${escapeHTML(f.name)}">${opts.map(o => `<option value="${escapeHTML(o)}"${o === cur ? ' selected' : ''}>${o ? escapeHTML(o) : '（清空）'}</option>`).join('')}</select>`;
-    } else if (kind === 'text') {
-      input = `<textarea data-gledit-name="${escapeHTML(f.name)}" rows="${cur.length > 40 || cur.includes('\n') ? 4 : 2}">${escapeHTML(cur)}</textarea>`;
-    } else {
-      input = `<input data-gledit-name="${escapeHTML(f.name)}" type="${kind === 'number' ? 'number' : 'date'}" ${kind === 'number' ? 'step="any"' : ''} value="${escapeHTML(cur)}">`;
-    }
+    const input = glFieldInputHTML(f, cur, 'data-gledit-name');
     return `<div class="form-group"><label>${escapeHTML(f.name)}<span class="edit-kind">${FIELD_KIND_LABEL[kind] || ''}</span></label>${input}</div>`;
   }).join('');
   document.getElementById('glEditMask').style.display = 'block';
@@ -7282,18 +7488,12 @@ async function glSaveEdit() {
     if (handleNeedAuth(status, json, '保存附件')) return;
     if (json.code !== 0) { showToast(json.msg || '保存失败', 'error'); return; }
     const updated = json.data?.record;
-    if (gl.id === listId && gl.data && updated?.record_id) {
-      const index = gl.data.records.findIndex(row => row.record_id === updated.record_id);
-      if (index >= 0) gl.data.records[index] = updated;
-      else gl.data.records.unshift(updated);
-      if (!recordId) gl.page = 1;
-      glRender();
-    }
+    if (gl.id === listId && gl.data && updated?.record_id && !recordId) gl.page = 1;
+    syncAfterRecordSave(listId, updated);
     showToast(json.msg || '已保存并同步飞书', 'success');
     glEditState.saving = false;
     glCloseEdit();
-    if (glDef(listId)?.kind === 'development') void loadTasks();
-    void loadListItems();
+    renderTaskDetailSidebar();
   } catch (error) {
     showToast(error.message, 'error');
   } finally {
@@ -7719,10 +7919,14 @@ function bindConversationSummary() {
     }
   }
 
-  document.getElementById('btnConversationSummary').addEventListener('click', () => {
+  document.getElementById('btnConversationSummary').addEventListener('click', (e) => {
+    const btn = e.currentTarget;
     const conv = currentConv();
     targets = summaryTargets(conv);
-    if (!targets.length) return;
+    if (!targets.length || btn.getAttribute('aria-disabled') === 'true') {
+      e.preventDefault();
+      return;
+    }
     convId = conv.id;
     busy = '';
     text.value = '';
@@ -8258,26 +8462,104 @@ function srcDetailData(listId) {
   });
   return null;
 }
+function detailReadonlyValueHTML(rec, f) {
+  const v = String(rec.fields?.[f.name] ?? '').trim();
+  const t = Number(f.type);
+  if (t === 15 || f.ui_type === 'Url') {
+    const href = rec.links?.[f.name] || '';
+    if (href && isSafeUrl(href)) return `<a href="${escapeHTML(href)}" target="_blank" rel="noopener noreferrer">${escapeHTML(v || href)}</a>`;
+  }
+  return v ? escapeHTML(v) : '<span class="text-weak">-</span>';
+}
+
 function srcItemsDetailHTML(items) {
+  state.detailInlineInitial = null;
   return items.map(it => {
     const data = srcDetailData(it.list_id);
+    const def = glDef(it.list_id);
     const recs = data?.records || [];
     const idx = recs.findIndex(r => r.record_id === it.record_id);
     const rec = idx >= 0 ? recs[idx] : null;
     const no = idx >= 0 ? `${listNameOf(it.list_id)} #${idx + 1}` : listNameOf(it.list_id);
+    const tf = data ? glTitleField(def, data.fields || []) : '';
+    const itemTitle = rec && tf ? String(rec.fields?.[tf] || '').trim() : '';
+    const displayTitle = itemTitle || srcItemTitle(it);
     let body;
-    if (!data) body = '<div class="text-weak">加载中…</div>';
-    else if (!rec) body = '<div class="text-weak">该条目已不在清单中（可能已删除或无权查看）</div>';
-    else body = (data.fields || []).map(f => {
-      const v = String(rec.fields?.[f.name] ?? '').trim();
-      return `<div class="detail-kv src-kv"><span class="detail-k">${escapeHTML(f.name)}</span><span class="src-v">${v ? escapeHTML(v) : '<span class="text-weak">-</span>'}</span></div>`;
-    }).join('');
+    if (!data) {
+      body = '<div class="text-weak">加载中…</div>';
+    } else if (!rec) {
+      body = '<div class="text-weak">该条目已不在清单中（可能已删除或无权查看）</div>';
+    } else {
+      const visibleFields = glVisibleFields(data, it.list_id);
+      const canEdit = !!def?.editable;
+      const initialValues = Object.create(null);
+      let editableCount = 0;
+      if (!visibleFields.length) {
+        body = '<div class="text-weak">当前清单未勾选显示字段，请在清单页「显示字段」中选择</div>';
+      } else {
+        body = visibleFields.map((f, fi) => {
+          if (canEdit && glIsFieldEditable(f)) {
+            const cur = String(rec.fields?.[f.name] ?? '');
+            initialValues[f.name] = cur;
+            editableCount++;
+            const inputId = `detailField_${fi}`;
+            return `<div class="detail-kv src-kv src-kv-editable"><label class="detail-k" for="${escapeHTML(inputId)}">${escapeHTML(f.name)}</label><div class="src-v">${glFieldInputHTML(f, cur, 'data-detail-edit-name', 'detail-inline-input', inputId)}</div></div>`;
+          }
+          return `<div class="detail-kv src-kv"><span class="detail-k">${escapeHTML(f.name)}</span><span class="src-v">${detailReadonlyValueHTML(rec, f)}</span></div>`;
+        }).join('');
+        if (canEdit && editableCount > 0) {
+          state.detailInlineInitial = { listId: it.list_id, recordId: it.record_id, values: initialValues };
+          body += `
+            <div class="detail-edit-actions">
+              <span class="detail-edit-hint">保存后回写飞书并后台同步</span>
+              <button type="button" class="btn btn-primary btn-sm" id="btnDetailInlineSave"${state.detailInlineSaving ? ' disabled' : ''}>${state.detailInlineSaving ? '保存中…' : '保存并同步飞书'}</button>
+            </div>`;
+        }
+      }
+    }
     return `<div class="detail-card src-detail-card">
-      <div class="detail-code-row"><span class="code-pill">${escapeHTML(no)}</span></div>
-      <div class="detail-task-title">${escapeHTML(srcItemTitle(it))}</div>
+      <div class="detail-code-row"><span class="code-pill">${escapeHTML(no)}</span>${def?.editable ? '<span class="proj-mgmt-item-tag">可编辑</span>' : ''}</div>
+      <div class="detail-task-title">${escapeHTML(displayTitle)}</div>
       ${body}
     </div>`;
   }).join('');
+}
+
+async function saveDetailInlineRecord() {
+  const initState = state.detailInlineInitial;
+  if (!initState || !initState.listId || !initState.recordId || state.detailInlineSaving || !el.detailPanelBody) return;
+  const { listId, recordId, values } = initState;
+  const fields = Object.create(null);
+  el.detailPanelBody.querySelectorAll('[data-detail-edit-name]').forEach(inp => {
+    const name = inp.dataset.detailEditName;
+    if (inp.value !== (values[name] ?? '')) fields[name] = inp.value;
+  });
+  if (!Object.keys(fields).length) {
+    showToast('未修改任何字段', 'info');
+    return;
+  }
+  const btn = document.getElementById('btnDetailInlineSave');
+  state.detailInlineSaving = true;
+  if (btn) { btn.disabled = true; btn.textContent = '保存中…'; }
+  try {
+    const url = '/api/lists/' + encodeURIComponent(listId) + '/records/' + encodeURIComponent(recordId);
+    const { status, json } = await apiFetch(url, { method: 'POST', timeout: 175000, body: JSON.stringify({ fields }) });
+    if (handleNeedAuth(status, json, '保存记录')) return;
+    if (json.code !== 0) {
+      showToast(json.msg || '保存失败', 'error');
+      return;
+    }
+    syncAfterRecordSave(listId, json.data?.record);
+    showToast(json.msg || '已保存并同步飞书', 'success');
+    state.detailInlineSaving = false;
+    renderTaskDetailSidebar({ force: true });
+  } catch (err) {
+    showToast(err.message || '保存失败', 'error');
+  } finally {
+    state.detailInlineSaving = false;
+    const saveBtn = document.getElementById('btnDetailInlineSave');
+    if (saveBtn) { saveBtn.disabled = false; saveBtn.textContent = '保存并同步飞书'; }
+  }
 }
 
 // ================= 个人中心 · 项目配置（问题46） =================
