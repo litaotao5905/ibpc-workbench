@@ -730,12 +730,21 @@ func (h *Handler) ccBuildProposal(ctx context.Context, r *http.Request, user *mo
 		return nil, fmt.Errorf("读取「%s」失败（%s），当前用户可能没有权限", it.Name, resp.msg())
 	}
 	var secrets []string
-	patch, _ := ccStripSensitive(ccClone(a.Patch), "", &secrets).(map[string]any)
+	patchInput := ccClone(a.Patch)
+	if it.ID == "me.dev" || it.ID == "me.projdev" {
+		if body, ok := patchInput.(map[string]any); ok {
+			ccDeveloperBody(body, "")
+		}
+	}
+	patch, _ := ccStripSensitive(patchInput, "", &secrets).(map[string]any)
 	if patch == nil {
 		patch = map[string]any{}
 	}
 	for _, f := range a.SecretFields {
 		f = strings.TrimSpace(f)
+		if (it.ID == "me.dev" || it.ID == "me.projdev") && strings.HasPrefix(f, "server.credentials.") {
+			continue
+		}
 		if f != "" && ccIsSensitive(f) {
 			secrets = append(secrets, f)
 		}

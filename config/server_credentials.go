@@ -81,6 +81,8 @@ func mergeServerCredentials(out *model.ServerProfile, old, req model.ServerProfi
 	if !passwordChanged && !keyChanged {
 		if username != "" && len(out.Credentials) > 0 {
 			out.Credentials[0].Username = username
+		} else if username != "" {
+			out.Credentials = append(out.Credentials, model.ServerCredential{ID: "ssh-1", Type: model.ServerAuthPassword, Username: username})
 		}
 	} else {
 		if passwordChanged {
@@ -107,6 +109,9 @@ func mergeLegacyCredential(out *model.ServerProfile, username, kind, value strin
 			}
 			return
 		}
+	}
+	if len(out.Credentials) >= model.MaxServerCredentials {
+		return
 	}
 	used := make(map[string]bool, len(out.Credentials))
 	for _, entry := range out.Credentials {

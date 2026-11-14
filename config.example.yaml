@@ -18,6 +18,8 @@ feishu:
   # 需在飞书开放平台为本应用开通以下「用户身份」权限并发布版本后再授权：
   #   offline_access、bitable:app、im:message、im:message.send_as_user、im:message:readonly、
   #   im:chat:read、docx:document、docs:permission.setting:write_only
+  # 更新已有私密文档需另开通用户权限：drive:drive.metadata:readonly、
+  #   docs:permission.setting:read、docs:permission.member:retrieve；只在「授权文档更新」时申请。
   # 授权后工作台在后台自动续期（每 5 分钟检查一次）；飞书规定授权满 365 天须重新授权一次。
   #
   # 飞书企业自建应用的 App ID 与 App Secret

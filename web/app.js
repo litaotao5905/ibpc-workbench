@@ -6204,7 +6204,7 @@ async function saveProjectDevDoc() {
   renderProjectDevDoc();
   try {
     const { status, json } = await apiFetch('/api/dev-doc/save', {
-      projectId: id, method: 'POST', timeout: 90000, body: JSON.stringify({url: target, confirm: Boolean(target)}),
+      projectId: id, method: 'POST', timeout: 90000, body: JSON.stringify({url, confirm: Boolean(target)}),
     });
     if (json.code !== 0) {
       if (id === pcProjectId() && json.need_dev_doc_scope) document.getElementById('pcDevDocAuthorize').hidden = false;

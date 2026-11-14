@@ -189,7 +189,7 @@ func checkBizCode(respBytes []byte, err error) error {
 func (s *DriveSecureService) appendDocContent(docToken, text string) error {
 	path := fmt.Sprintf("/open-apis/docx/v1/documents/%s/blocks/%s/children", url.PathEscape(docToken), url.PathEscape(docToken))
 
-	body := map[string]any{"children": []any{devDocTextBlock(text)}}
+	body := map[string]any{"children": devDocTextBlocks(text)}
 	return s.devDocRequest("POST", path, body, nil)
 }
 
@@ -203,9 +203,6 @@ func buildDocContent(dev *model.DeveloperProfile) string {
 【开发者】：%s (%s)
 
 【开发机】：
-- 主机 IP / 域名: %s
-- SSH 端口: %d
-- 远程工作根目录: %s
 %s
 
 【Git 代码仓】：
@@ -214,14 +211,26 @@ func buildDocContent(dev *model.DeveloperProfile) string {
 %s
 --------------------------------------------------`,
 		dev.DeveloperName, dev.EmployeeID,
-		dev.Server.Host, dev.Server.Port, dev.Server.WorkDir, formatServerCredentials(dev.Server),
+		formatServer(dev.Server),
 		formatRepos(dev),
 		formatCustomEnv(dev.CustomEnv),
 	)
 }
 
-func formatServerCredentials(server model.ServerProfile) string {
+func formatServer(server model.ServerProfile) string {
 	var b strings.Builder
+	fmt.Fprintf(&b, "- 主机 IP / 域名: %s\n- SSH 端口: %d\n", server.Host, server.Port)
+	if server.Credentials == nil {
+		// Keep the old document hash stable for profiles still using the legacy fields.
+		fmt.Fprintf(&b, "- SSH 账号: %s\n- SSH 密码: %s\n- SSH 私钥: %s\n- 远程工作根目录: %s",
+			server.Username, server.Password, server.SSHKey, server.WorkDir)
+		return b.String()
+	}
+	fmt.Fprintf(&b, "- 远程工作根目录: %s\n", server.WorkDir)
+	if len(server.Credentials) == 0 {
+		b.WriteString("（未配置登录凭据）")
+	}
+
 	for i, entry := range server.CredentialEntries() {
 		name := strings.TrimSpace(entry.Name)
 		if name == "" {
@@ -234,9 +243,6 @@ func formatServerCredentials(server model.ServerProfile) string {
 		case model.ServerAuthSSHKey:
 			fmt.Fprintf(&b, "- SSH 私钥: %s\n", entry.SSHKey)
 		}
-	}
-	if b.Len() == 0 {
-		return "（未配置登录凭据）"
 	}
 	return strings.TrimSuffix(b.String(), "\n")
 }

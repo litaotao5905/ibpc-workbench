@@ -1007,6 +1007,9 @@ func (h *Handler) handleOAuthURL(w http.ResponseWriter, r *http.Request) {
 	actor := service.ActorFromUser(userFrom(r))
 	state := h.issueOAuthState(oauthStateRecord{purpose: oauthPurposeBind, origin: origin, openID: actor.OpenID})
 	urlStr := h.svc.GenerateOAuthURL(redirectURI, state)
+	if r.URL.Query().Get("dev_doc") == "true" {
+		urlStr = h.svc.GenerateDevDocOAuthURL(redirectURI, state)
+	}
 	h.json(w, http.StatusOK, map[string]interface{}{
 		"code": 0,
 		"data": map[string]interface{}{

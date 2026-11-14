@@ -19,6 +19,9 @@ const oauthAuthorizeURL = "https://accounts.feishu.cn/open-apis/authen/v1/author
 // docx:document 创建私密文档与写入块；docs:permission.setting:write_only 关闭私密文档的链接分享。
 const OAuthScopes = "offline_access bitable:app bitable:app:readonly im:message im:message.send_as_user im:message:readonly im:chat:read docx:document docs:permission.setting:write_only"
 
+// DevDocOAuthScopes are requested only when a user enables private document updates.
+const DevDocOAuthScopes = "drive:drive.metadata:readonly docs:permission.setting:read docs:permission.member:retrieve"
+
 // oauthTokenResp /open-apis/authen/v2/oauth/token 响应：v2 字段在根级，data.* 仅作兼容兜底
 type oauthTokenResp struct {
 	Code                  int    `json:"code"`
@@ -111,6 +114,14 @@ type userInfoResp struct {
 
 // GenerateOAuthURL 生成引导用户授权的飞书网页授权登录 URL
 func (c *Client) GenerateOAuthURL(redirectURI, state string) string {
+	return c.generateOAuthURL(redirectURI, state, OAuthScopes)
+}
+
+func (c *Client) GenerateDevDocOAuthURL(redirectURI, state string) string {
+	return c.generateOAuthURL(redirectURI, state, OAuthScopes+" "+DevDocOAuthScopes)
+}
+
+func (c *Client) generateOAuthURL(redirectURI, state, scopes string) string {
 	appID := c.cfg.Snapshot().Feishu.AppID
 	if state == "" {
 		state = fmt.Sprintf("st_%d", time.Now().Unix())
@@ -120,7 +131,7 @@ func (c *Client) GenerateOAuthURL(redirectURI, state string) string {
 		url.QueryEscape(appID),
 		url.QueryEscape(redirectURI),
 		// scope 以空格分隔，按官方示例编码为 %20（而非表单编码的 +）
-		strings.ReplaceAll(url.QueryEscape(OAuthScopes), "+", "%20"),
+		strings.ReplaceAll(url.QueryEscape(scopes), "+", "%20"),
 		url.QueryEscape(state),
 	)
 }

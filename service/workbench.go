@@ -525,13 +525,16 @@ func (s *WorkbenchService) ensureDevDoc(actor Actor, task *model.Task, snap *con
 	hash := feishu.DevProfileHash(&dev)
 	mock := devDocMockMode(snap)
 
-	if rec := s.store.GetDevDoc(actor.OpenID); rec != nil && rec.Token != "" && rec.Hash == hash && rec.Mock == mock {
-		return &feishu.SecureDocResult{
-			DocToken:    rec.Token,
-			DocURL:      rec.URL,
-			Summary:     "开发机与 Git 连接信息已写入私密文档（仅本人可见，复用已有文档）",
-			ContentHash: rec.Hash,
-		}, nil
+	if rec := s.store.GetDevDoc(actor.OpenID); rec != nil && rec.Token != "" && rec.Mock == mock {
+		if rec.Hash == hash {
+			return &feishu.SecureDocResult{
+				DocToken: rec.Token, DocURL: rec.URL, ContentHash: rec.Hash,
+				Summary: "开发机与 Git 连接信息已写入私密文档（仅本人可见，复用已有文档）",
+			}, nil
+		}
+		if rec.UserSelected {
+			return nil, errors.New("开发机或 Git 配置已变化，请先到「个人中心 → 项目配置」更新私密云文档")
+		}
 	}
 
 	doc, err := s.createDevDoc(task, &dev)
@@ -1748,6 +1751,10 @@ func (s *WorkbenchService) HasPersonalAuthorization(openID string) bool {
 }
 
 // GenerateOAuthURL 生成引导用户在飞书网页端授权的 URL
+func (s *WorkbenchService) GenerateDevDocOAuthURL(redirectURI, state string) string {
+	return s.client.GenerateDevDocOAuthURL(redirectURI, state)
+}
+
 func (s *WorkbenchService) GenerateOAuthURL(redirectURI, state string) string {
 	return s.client.GenerateOAuthURL(redirectURI, state)
 }

@@ -29,7 +29,9 @@ func (h *Handler) handleSaveDevDoc(w http.ResponseWriter, r *http.Request) {
 	switch {
 	case errors.Is(err, service.ErrDevDocConfirmation), errors.Is(err, feishu.ErrDevDocURL):
 		h.error(w, http.StatusBadRequest, err.Error())
-	case errors.Is(err, feishu.ErrDevDocNotPrivate), errors.Is(err, feishu.ErrDevDocPermission):
+	case errors.Is(err, feishu.ErrDevDocPermission):
+		h.json(w, http.StatusForbidden, map[string]any{"code": 1, "msg": err.Error(), "need_dev_doc_scope": true})
+	case errors.Is(err, feishu.ErrDevDocNotPrivate):
 		h.error(w, http.StatusForbidden, err.Error())
 	case err != nil:
 		h.serviceError(w, http.StatusBadGateway, "保存私密云文档失败：", err)

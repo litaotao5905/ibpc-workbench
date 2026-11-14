@@ -140,7 +140,8 @@ func (s *DriveSecureService) UpdateDevEnvDoc(token, docURL, owner string, dev *m
 	}
 	var inserted devDocData
 	children := rootPath + "/children"
-	body := map[string]any{"index": 0, "children": []any{devDocTextBlock(content)}}
+	blocks := devDocTextBlocks(content)
+	body := map[string]any{"index": 0, "children": blocks}
 	if err := s.devDocRequest(http.MethodPost, children+query, body, &inserted); err != nil {
 		return nil, err
 	}
@@ -148,7 +149,7 @@ func (s *DriveSecureService) UpdateDevEnvDoc(token, docURL, owner string, dev *m
 		if inserted.Revision <= doc.Document.Revision {
 			return nil, errors.New("新内容已写入，无法确认版本，请检查文档并重试更新")
 		}
-		body := map[string]int{"start_index": 1, "end_index": len(root.Block.Children) + 1}
+		body := map[string]int{"start_index": len(blocks), "end_index": len(blocks) + len(root.Block.Children)}
 		path := fmt.Sprintf("%s/batch_delete?document_revision_id=%d", children, inserted.Revision)
 		if err := s.devDocRequest(http.MethodDelete, path, body, nil); err != nil {
 			return nil, fmt.Errorf("新内容已写入，但旧正文尚未移除，请重试更新：%w", err)
@@ -157,13 +158,22 @@ func (s *DriveSecureService) UpdateDevEnvDoc(token, docURL, owner string, dev *m
 	return result, nil
 }
 
-func devDocTextBlock(content string) map[string]any {
-	return map[string]any{
-		"block_type": 2,
-		"text": map[string]any{
-			"elements": []any{map[string]any{"text_run": map[string]string{"content": content}}},
-		},
+func devDocTextBlocks(content string) []map[string]any {
+	// Feishu caps a text block at 100,000 UTF-16 code units.
+	const maxRunes = 48_000
+	runes := []rune(strings.ReplaceAll(content, "\r\n", "\n"))
+	var blocks []map[string]any
+	for len(runes) > 0 {
+		n := min(len(runes), maxRunes)
+		blocks = append(blocks, map[string]any{
+			"block_type": 2,
+			"text": map[string]any{
+				"elements": []any{map[string]any{"text_run": map[string]string{"content": string(runes[:n])}}},
+			},
+		})
+		runes = runes[n:]
 	}
+	return blocks
 }
 
 // Feishu error details for document operations may contain portions of the text
