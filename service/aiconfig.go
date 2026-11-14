@@ -283,6 +283,11 @@ func (s *WorkbenchService) aiCompletion(ctx context.Context, messages any, tools
 	}
 	if tools != nil {
 		body["tools"] = tools
+		// DeepSeek thinking mode requires complete reasoning history in tool requests.
+		// Configuration chat stores only visible messages across turns.
+		if upstream, err := url.Parse(cfg.BaseURL); err == nil && strings.EqualFold(upstream.Hostname(), "api.deepseek.com") {
+			body["thinking"] = map[string]string{"type": "disabled"}
+		}
 	}
 	buf, err := json.Marshal(body)
 	if err != nil {
