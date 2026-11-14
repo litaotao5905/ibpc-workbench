@@ -472,11 +472,12 @@ func (s *WorkbenchService) resolveSourceItems(in []model.SourceItem) ([]model.So
 
 // ListItem 跨清单候选条目（新建会话弹窗「关联条目」用）
 type ListItem struct {
-	ListID   string `json:"list_id"`
-	ListName string `json:"list_name"`
-	RecordID string `json:"record_id"`
-	Title    string `json:"title"`
-	Seq      int    `json:"seq"` // 在清单缓存中的位置（1 起）
+	ListID     string `json:"list_id"`
+	ListName   string `json:"list_name"`
+	RecordID   string `json:"record_id"`
+	Title      string `json:"title"`
+	TitleField string `json:"title_field"`
+	Seq        int    `json:"seq"` // 在清单缓存中的位置（1 起）
 }
 
 // AllListItems 全部可配置清单本地缓存条目（按清单菜单顺序）
@@ -493,7 +494,7 @@ func (s *WorkbenchService) AllListItems() []ListItem {
 			if t == "" {
 				t = fmt.Sprintf("%s #%d", def.Name, i+1)
 			}
-			out = append(out, ListItem{ListID: def.ID, ListName: def.Name, RecordID: r.RecordID, Title: t, Seq: i + 1})
+			out = append(out, ListItem{ListID: def.ID, ListName: def.Name, RecordID: r.RecordID, Title: t, TitleField: tf, Seq: i + 1})
 		}
 	}
 	return out

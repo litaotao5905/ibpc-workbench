@@ -495,7 +495,8 @@ func (h *Handler) handleHealth(w http.ResponseWriter, r *http.Request) {
 func (h *Handler) safeConfigFor(u *model.WorkbenchUser) config.SafeConfigForWeb {
 	out := h.cfg.ToSafeWeb()
 	actor := service.ActorFromUser(u)
-	dev := h.svc.EffectiveDevProfile(actor.OpenID)
+	dev, source := h.svc.EffectiveDevEnvironment(actor.OpenID)
+	out.DevEnvironmentSource = source
 	if strings.TrimSpace(dev.DeveloperName) == "" {
 		dev.DeveloperName = actor.Name
 	}

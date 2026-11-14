@@ -1167,22 +1167,7 @@ function bindEvents() {
     if (e.key === 'Escape' && el.dispatchModal.style.display !== 'none') {
       closeDispatchModal();
     }
-    if (e.key === 'Escape') { setTopicBindMenu(false); setTopicSrcMenu(false); }
-  });
-  document.getElementById('topicSrcChip')?.addEventListener('click', (e) => {
-    e.stopPropagation();
-    setTopicSrcMenu(!!document.getElementById('topicSrcMenu')?.hidden);
-  });
-  document.getElementById('topicSrcSearch')?.addEventListener('input', () => renderTopicSrcList());
-  document.getElementById('topicSrcList')?.addEventListener('click', (e) => {
-    const b = e.target.closest('[data-src-list]');
-    if (b) openTopicSrcItem(b.dataset.srcList, b.dataset.srcTitle);
-  });
-  document.addEventListener('click', (e) => {
-    if (!e.target.isConnected) return;
-    const bar = document.getElementById('topicSrcBar');
-    if (!bar || bar.hidden || bar.contains(e.target)) return;
-    setTopicSrcMenu(false);
+    if (e.key === 'Escape') setTopicBindMenu(false);
   });
   if (el.topicBindChip) {
     el.topicBindChip.addEventListener('click', (e) => {
@@ -1195,6 +1180,15 @@ function bindEvents() {
     if (!e.target.isConnected) return;
     if (!el.topicBindBar || el.topicBindBar.hidden || el.topicBindBar.contains(e.target)) return;
     setTopicBindMenu(false);
+  });
+  el.topicBindList?.addEventListener('click', e => {
+    const button = e.target.closest('[data-open-bound-title]');
+    if (button) openTopicBindItem(state.topicBindListId, button.dataset.openBoundRecord, button.dataset.openBoundTitle);
+  });
+  document.getElementById('chatDevConfig')?.addEventListener('click', () => {
+    pc.projectId = state.currentProject?.id || '';
+    pc.sub = 'dev';
+    openPersonalCenter('projectCfg');
   });
   if (el.topicBindSearch) {
     el.topicBindSearch.addEventListener('input', () => renderTopicBindPicker());
@@ -1401,7 +1395,10 @@ function updateSidebarProfile(cfg) {
     const branch = cfg.developer.git?.branch || '未配置';
     el.sbHostText.textContent = host;
     el.sbBranchText.textContent = branch;
-    el.chatDevHost.textContent = host;
+    const source = cfg.dev_environment_source;
+    const status = {personal: '个人配置', public: '项目公共配置', mixed: '个人配置＋项目公共补充'}[source] || '未配置';
+    el.chatDevHost.textContent = '开发环境：' + status;
+    el.chatDevHost.closest('button').title = '查看或配置个人开发机与 Git。个人项目配置优先，未填写的开发机或仓库使用项目公共配置。当前：' + status;
   }
   const name = state.sessionUser?.name || state.userAuth?.name || cfg?.developer?.developer_name || cfg?.feishu?.my_user_name || '未设置';
   if (el.sbUserName) el.sbUserName.textContent = name;
@@ -3014,7 +3011,6 @@ function renderTopicBinding() {
   }
   if (!bar) return;
   if (!conv) {
-    renderTopicSources(null);
     bar.hidden = true;
     state.openBindSig = '';
     state.topicBindConvId = '';
@@ -3053,87 +3049,24 @@ function renderTopicBinding() {
     el.topicBindChip.dataset.bindCount = String(totalCount);
   }
   state.openBindSig = convBindSig(conv);
-  renderTopicSources(conv);
   if (el.topicBindMenu && !el.topicBindMenu.hidden) renderTopicBindPicker();
 }
 
-// 话题标题旁：可配置清单来源条目（只读）。条目可能很多（问题 44），收成一个胶囊 + 下拉浮层
 function srcItemTitle(it) {
   return it.title || (state.listItems || []).find(x => x.list_id === it.list_id && x.record_id === it.record_id)?.title || '（无标题）';
 }
-function renderTopicSources(conv) {
-  const bar = document.getElementById('topicSrcBar');
-  if (!bar) return;
-  const items = convSourceItems(conv);
-  const sig = conv ? conv.id + '|' + items.map(dispItemKey).join(',') : '';
-  if (state.topicSrcSig !== sig) {
-    state.topicSrcSig = sig;
-    setTopicSrcMenu(false);
-  }
-  bar.hidden = !items.length;
-  if (!items.length) return;
-  const first = srcItemText(items[0]);
-  const lists = [...new Set(items.map(it => it.list_id))];
-  // 多条时只显示「清单名 · N 项」，避免长标题把数量挤掉
-  document.getElementById('topicSrcCurrent').textContent = items.length === 1 ? first
-    : `${lists.length === 1 ? listNameOf(lists[0]) : '清单条目'} · ${items.length} 项`;
-  const chip = document.getElementById('topicSrcChip');
-  chip.title = `本话题关联 ${items.length} 个清单条目，点击查看：\n` + items.slice(0, 20).map(srcItemText).join('\n') + (items.length > 20 ? `\n…… 共 ${items.length} 项` : '');
-  if (!document.getElementById('topicSrcMenu').hidden) renderTopicSrcList();
-}
 
-function setTopicSrcMenu(open) {
-  const menu = document.getElementById('topicSrcMenu');
-  const chip = document.getElementById('topicSrcChip');
-  if (!menu || !chip) return;
-  const wasOpen = !menu.hidden;
-  menu.hidden = !open;
-  chip.setAttribute('aria-expanded', open ? 'true' : 'false');
-  if (open) {
-    const search = document.getElementById('topicSrcSearch');
-    if (!wasOpen && search) {
-      search.value = '';
-      if (!window.matchMedia('(max-width: 768px)').matches) search.focus();
-    }
-    renderTopicSrcList();
-  }
-}
-
-// 浮层列表：按清单分组，组内保持关联顺序；点一行跳到对应清单并按标题筛出该条
-function renderTopicSrcList() {
-  const box = document.getElementById('topicSrcList');
-  if (!box) return;
-  const items = convSourceItems(currentConv());
-  const q = String(document.getElementById('topicSrcSearch')?.value || '').trim().toLowerCase();
-  const groups = new Map();
-  items.forEach(it => {
-    const title = srcItemTitle(it);
-    const name = listNameOf(it.list_id);
-    if (q && !title.toLowerCase().includes(q) && !name.toLowerCase().includes(q)) return;
-    if (!groups.has(it.list_id)) groups.set(it.list_id, { name, rows: [] });
-    groups.get(it.list_id).rows.push({ it, title });
-  });
-  let shown = 0;
-  let html = '';
-  groups.forEach((g, listId) => {
-    shown += g.rows.length;
-    html += `<div class="topic-src-group">${escapeHTML(g.name)} · ${g.rows.length}</div>`;
-    html += g.rows.map(({ it, title }) => `<button type="button" class="topic-src-opt" role="listitem" data-src-list="${escapeHTML(listId)}" data-src-title="${escapeHTML(title)}" title="${escapeHTML(title)}\n点击打开所在清单"><span>${escapeHTML(title)}</span></button>`).join('');
-  });
-  box.innerHTML = html || `<div class="topic-bind-empty">${q ? '没有匹配的条目' : '没有关联条目'}</div>`;
-  const foot = document.getElementById('topicSrcFoot');
-  if (foot) foot.textContent = q ? `匹配 ${shown} / 共 ${items.length} 项` : `共 ${items.length} 项 · 点击条目打开所在清单`;
-}
-
-function openTopicSrcItem(listId, title) {
-  setTopicSrcMenu(false);
+function openTopicBindItem(listId, recordId, title) {
+  setTopicBindMenu(false);
   if (!glDef(listId)) { showToast('该清单已删除或无权查看', 'error'); return; }
   switchView('list:' + listId);
-  // glOpen 切换清单时会清空搜索，这里在它之后按标题筛出该条
+  // Use the title as a visible filter and the record ID to locate the exact row.
   gl.search = String(title || '').trim().toLowerCase();
+  gl.mine = false;
+  gl.collapsed?.clear();
   gl.page = 1;
-  const s = document.getElementById('glSearch');
-  if (s) s.value = title || '';
+  gl.revealRecord = recordId;
+  document.getElementById('glSearch').value = title || '';
   glRender();
 }
 
@@ -3184,13 +3117,16 @@ function renderTopicBindPicker() {
   const shown = list.slice(0, 120);
   el.topicBindList.innerHTML = shown.length
     ? shown.map(c => {
-        const titleText = `${c._code ? `[${c._code}] ` : ''}${c.title || '（无标题）'}`;
+        const titleText = `${c.title_field || '标题'}：${c.title || '（无标题）'}`;
         return `
-        <label class="topic-bind-opt${sel.has(c.record_id) ? ' is-on' : ''}" title="${escapeHTML(titleText)}">
-          <input type="checkbox" data-bind-pick="${escapeHTML(c.record_id)}"${sel.has(c.record_id) ? ' checked' : ''}>
-          ${c._code ? `<span class="topic-bind-opt-code">${escapeHTML(c._code)}</span>` : ''}
-          <span class="topic-bind-opt-title">${escapeHTML(c.title || '（无标题）')}</span>
-        </label>`;
+        <div class="topic-bind-row">
+          <label class="topic-bind-opt${sel.has(c.record_id) ? ' is-on' : ''}" title="${escapeHTML(titleText)}">
+            <input type="checkbox" data-bind-pick="${escapeHTML(c.record_id)}"${sel.has(c.record_id) ? ' checked' : ''}>
+            ${c._code ? `<span class="topic-bind-opt-code">${escapeHTML(c._code)}</span>` : ''}
+            <span class="topic-bind-opt-title">${escapeHTML(titleText)}</span>
+          </label>
+          <button class="cc-link" type="button" data-open-bound-record="${escapeHTML(c.record_id)}" data-open-bound-title="${escapeHTML(c.title || '')}" title="打开此条目所在清单">打开</button>
+        </div>`;
       }).join('') + (list.length > shown.length ? `<div class="topic-bind-empty">还有 ${list.length - shown.length} 项，请输入关键词缩小范围</div>` : '')
     : `<div class="topic-bind-empty">${q ? '没有匹配的条目' : `「${escapeHTML(listNameOf(listId))}」暂无条目`}</div>`;
   el.topicBindList.scrollTop = scrollTop;
@@ -3360,6 +3296,9 @@ function selectTask(taskId, opts = {}) {
 
 // 同步顶部对话栏任务信息 (极简置顶 bar，避免重叠挤压)
 function syncChatTopTaskInfo(task) {
+  document.getElementById('chatAssigneeMeta').title = task
+    ? '会话协同人员：关联开发项的负责人'
+    : '会话协同人员范围：当前项目协同群的全体研发成员';
   if (task) {
     if (el.chatTaskCode) {
       el.chatTaskCode.textContent = taskNo(task) || '-';
@@ -3924,7 +3863,7 @@ async function selectConversation(convId, opts = {}) {
     if (el.chatConvTitle) {
       if (!state.titleEditing) {
         el.chatConvTitle.textContent = convTitleOf(conv);
-        el.chatConvTitle.title = '点击修改标题';
+        el.chatConvTitle.title = convTitleOf(conv) + '（点击修改）';
       }
     }
 
@@ -5125,7 +5064,7 @@ function installWorkspaceHandlers() {
 // ---- 会话标题自定义（点击标题进入编辑，≤20 字，回车/失焦保存，Esc 取消）----
 function startTitleEdit() {
   const conv = currentConv();
-  if (!conv || !el.chatConvTitle) return;
+  if (!conv || !el.chatConvTitle || state.titleEditing) return;
   state.titleEditing = true;
   const h = el.chatConvTitle;
   const input = document.createElement('input');
@@ -5161,8 +5100,8 @@ function startTitleEdit() {
         showToast('修改标题失败: ' + err.message, 'error');
       }
     }
-    h.textContent = convTitleOf(conv);
-    h.title = '点击修改标题';
+    h.textContent = convTitleOf(currentConv());
+    h.title = h.textContent + '（点击修改）';
     filterAndRenderConversations();
   };
   input.addEventListener('keydown', (ev) => {
@@ -5672,10 +5611,10 @@ function candidatesOfList(listId) {
     const base = (state.tasks && state.tasks.length)
       ? state.tasks
       : (SRC_DETAIL.data[DEV_LIST_ID] ? devItemsFromListData(SRC_DETAIL.data[DEV_LIST_ID]) : []);
-    return base.map(t => ({ list_id: DEV_LIST_ID, record_id: t.id, title: t.title || '', _code: taskNo(t), _seq: String(t.seq_no || '') }));
+    return base.map(t => ({ list_id: DEV_LIST_ID, record_id: t.id, title: t.title || '', title_field: fieldMappingCfg().title || '标题', _code: taskNo(t), _seq: String(t.seq_no || '') }));
   }
   const fromItems = (state.listItems || []).filter(it => it.list_id === id)
-    .map(it => ({ list_id: it.list_id, record_id: it.record_id, title: it.title, _code: it.seq ? '#' + it.seq : '', _seq: String(it.seq || '') }));
+    .map(it => ({ list_id: it.list_id, record_id: it.record_id, title: it.title, title_field: it.title_field || glDef(id)?.title_field, _code: it.seq ? '#' + it.seq : '', _seq: String(it.seq || '') }));
   if (fromItems.length) return fromItems;
   const cached = SRC_DETAIL.data[id];
   if (!cached || !Array.isArray(cached.records)) return [];
@@ -5686,6 +5625,7 @@ function candidatesOfList(listId) {
     list_id: id,
     record_id: r.record_id,
     title: String(r.fields?.[tf] || '').trim() || `${listNameOf(id)} #${i + 1}`,
+    title_field: tf,
     _code: `#${i + 1}`,
     _seq: String(i + 1),
   }));
@@ -8136,7 +8076,7 @@ function renderProjectSelector() {
 
 // 项目管理：左侧项目列表（系统管理员看全部，项目管理员看自己管理的），右侧按页签维护所选项目。
 // 编辑中的项目 = PM.selectedId；新建时 PM.creating=true，只开放「基本信息」页签。
-const PM = { selectedId: '', creating: false, tab: 'basic', users: null, chats: null };
+const PM = { selectedId: '', creating: false, tab: 'basic', users: null, chats: null, chatsLoading: false, chatsError: '' };
 const PM_REOPEN_KEY = 'ibpc.projmgmt.reopen';
 
 function pmProjects() { return (state.projects || []).filter(p => p.can_manage); }
@@ -8181,12 +8121,16 @@ function pmRenderBasic() {
   document.getElementById('projFName').value = PM.creating ? '' : (p?.name || '');
   document.getElementById('projFDesc').value = PM.creating ? '' : (p?.description || '');
   document.getElementById('projFCancel').hidden = !PM.creating;
-  const sel = document.getElementById('projFGroup');
+  const picker = document.getElementById('projGroupPicker');
+  const groupInput = document.getElementById('projGroupSearch');
+  groupInput.value = '';
+  groupInput.dataset.selectedId = '';
+  setProjectLookupOpen(groupInput, false);
   const fixed = document.getElementById('projFGroupFixed');
   const hint = document.getElementById('projFGroupHint');
   const bound = !PM.creating && p?.group_chat_id;
   const canBind = PM.creating || (!bound && pmIsSystemAdmin());
-  sel.hidden = !canBind;
+  picker.hidden = !canBind;
   fixed.hidden = canBind;
   if (!canBind) {
     fixed.textContent = bound ? (p.group_name || p.group_chat_id) : '未关联（由系统管理员关联）';
@@ -8197,21 +8141,95 @@ function pmRenderBasic() {
   void pmLoadChats();
 }
 
-async function pmLoadChats() {
-  const sel = document.getElementById('projFGroup');
-  if (!PM.chats) {
-    sel.innerHTML = '<option value="">正在读取你所在的飞书群…</option>';
-    try {
-      const { json } = await apiFetch('/api/feishu/chats', { timeout: 30000 });
-      if (json.code !== 0) throw new Error(json.msg || '读取失败');
-      PM.chats = json.data || [];
-    } catch (e) {
-      sel.innerHTML = `<option value="">读取飞书群失败：${escapeHTML(e.message)}</option>`;
+function projectLookupBox(input) {
+  return document.getElementById(input.getAttribute('aria-controls'));
+}
+
+function setProjectLookupOpen(input, open) {
+  projectLookupBox(input).hidden = !open;
+  input.setAttribute('aria-expanded', String(open));
+}
+
+function renderProjectLookup(input, options, emptyText) {
+  if (input.getAttribute('aria-expanded') !== 'true') return;
+  const query = input.value.trim().toLocaleLowerCase();
+  const matches = options.filter(o => !query || o.label.toLocaleLowerCase().includes(query) || o.id.toLocaleLowerCase().includes(query));
+  projectLookupBox(input).innerHTML = matches.length
+    ? matches.map(o => `<button type="button" data-lookup-id="${escapeHTML(o.id)}" data-lookup-label="${escapeHTML(o.label)}"${o.disabled ? ' disabled' : ''}>${escapeHTML(o.label)}</button>`).join('')
+    : `<div class="ws-hint" role="status">${escapeHTML(emptyText)}</div>`;
+}
+
+function bindProjectLookup(input, render, onFocus) {
+  const wrap = input.closest('.pm-lookup');
+  const box = projectLookupBox(input);
+  const filter = () => {
+    setProjectLookupOpen(input, true);
+    render();
+  };
+  input.addEventListener('focus', () => {
+    if (!input.dataset.selectedId) filter();
+    onFocus?.();
+  });
+  input.addEventListener('input', () => {
+    input.dataset.selectedId = '';
+    filter();
+  });
+  box.addEventListener('click', event => {
+    const choice = event.target.closest('[data-lookup-id]');
+    if (!choice || choice.disabled) return;
+    input.value = choice.dataset.lookupLabel;
+    input.dataset.selectedId = choice.dataset.lookupId;
+    setProjectLookupOpen(input, false);
+    input.focus();
+  });
+  wrap.addEventListener('focusout', event => {
+    if (!wrap.contains(event.relatedTarget)) setProjectLookupOpen(input, false);
+  });
+  wrap.addEventListener('keydown', event => {
+    if (event.key === 'Escape' && !box.hidden) {
+      input.focus();
+      setProjectLookupOpen(input, false);
+      event.preventDefault();
       return;
     }
+    if (event.key !== 'ArrowDown' && event.key !== 'ArrowUp') return;
+    if (box.hidden) filter();
+    const buttons = [...box.querySelectorAll('button:not(:disabled)')];
+    if (!buttons.length) return;
+    const index = buttons.indexOf(document.activeElement);
+    const next = event.key === 'ArrowDown' ? (index + 1) % buttons.length
+      : index <= 0 ? buttons.length - 1 : index - 1;
+    buttons[next].focus();
+    event.preventDefault();
+  });
+}
+
+function pmRenderChatOptions() {
+  const input = document.getElementById('projGroupSearch');
+  const choices = (PM.chats || []).map(c => ({
+    id: c.chat_id,
+    label: (c.name || c.chat_id) + (c.used_by ? `（已关联「${c.used_by}」）` : ''),
+    disabled: !!c.used_by,
+  }));
+  const message = PM.chatsLoading ? '正在读取飞书群…' : PM.chatsError || '未找到匹配的飞书群';
+  renderProjectLookup(input, choices, message);
+}
+
+async function pmLoadChats() {
+  if (PM.chats || PM.chatsLoading) return;
+  PM.chatsLoading = true;
+  PM.chatsError = '';
+  pmRenderChatOptions();
+  try {
+    const { json } = await apiFetch('/api/feishu/chats', { timeout: 30000 });
+    if (json.code !== 0) throw new Error(json.msg || '读取失败');
+    PM.chats = json.data || [];
+  } catch (error) {
+    PM.chatsError = '读取飞书群失败，请重新点击搜索框重试：' + error.message;
+  } finally {
+    PM.chatsLoading = false;
+    pmRenderChatOptions();
   }
-  sel.innerHTML = '<option value="">请选择协同群（机器人须在群内）</option>' + PM.chats.map(c =>
-    `<option value="${escapeHTML(c.chat_id)}"${c.used_by ? ' disabled' : ''}>${escapeHTML(c.name || c.chat_id)}${c.used_by ? `（已关联「${escapeHTML(c.used_by)}」）` : ''}</option>`).join('');
 }
 
 // 保存项目：沿用当前字段，只覆盖 patch 里的内容（后端会按权限忽略不可改的部分）
@@ -8241,10 +8259,11 @@ async function pmSubmitBasic(e) {
   const name = document.getElementById('projFName').value.trim();
   if (!name) { showToast('项目名称不能为空', 'info'); return; }
   const patch = { name, description: document.getElementById('projFDesc').value.trim() };
-  const sel = document.getElementById('projFGroup');
-  if (!sel.hidden) {
-    const chat = (PM.chats || []).find(c => c.chat_id === sel.value);
-    if (PM.creating && !chat) { showToast('请选择要关联的飞书协同群', 'info'); return; }
+  const picker = document.getElementById('projGroupPicker');
+  if (!picker.hidden) {
+    const groupInput = document.getElementById('projGroupSearch');
+    const chat = (PM.chats || []).find(c => c.chat_id === groupInput.dataset.selectedId && !c.used_by);
+    if ((PM.creating || groupInput.value.trim()) && !chat) { showToast('请选择要关联的飞书协同群', 'info'); return; }
     if (chat) {
       if (!confirm(`关联飞书群「${chat.name}」？关联后不可修改。`)) return;
       patch.group_chat_id = chat.chat_id;
@@ -8258,14 +8277,31 @@ async function pmLoadUsers() {
   if (PM.users) return PM.users;
   try {
     const { json } = await apiFetch('/api/project-users');
-    PM.users = json.code === 0 ? (json.data || []) : [];
-  } catch (e) { PM.users = []; }
+    if (json.code !== 0) throw new Error(json.msg || '读取失败');
+    PM.users = json.data || [];
+  } catch (e) { PM.users = null; }
   return PM.users;
 }
 
 function pmUserName(openId) {
   const u = (PM.users || []).find(x => x.open_id === openId);
   return u?.name || '';
+}
+
+function pmMemberOptions() {
+  const p = pmProject();
+  const ids = new Set([...(p?.admin_ids || []), ...(p?.member_ids || [])]);
+  return (PM.users || []).filter(user => !ids.has(user.open_id)).map(user => ({
+    id: user.open_id,
+    label: user.name ? `${user.name}（${user.open_id}）` : user.open_id,
+  }));
+}
+
+function pmRenderMemberOptions() {
+  const input = document.getElementById('projMemberSearch');
+  const message = !PM.users ? '工作台账号加载失败，请重新点击搜索框重试'
+    : input.value.trim() ? '未找到该人员，请先让管理员添加人员' : '暂无可添加的工作台账号';
+  renderProjectLookup(input, pmMemberOptions(), message);
 }
 
 async function pmRenderMembers() {
@@ -8284,8 +8320,7 @@ async function pmRenderMembers() {
   if (!admin) document.getElementById('projMemberRole').value = 'member';
   const admins = p.admin_ids || [];
   const ids = [...admins, ...(p.member_ids || []).filter(id => !admins.includes(id))];
-  document.getElementById('projMemberCandidates').innerHTML = (PM.users || []).filter(u => !ids.includes(u.open_id))
-    .map(u => `<option value="${escapeHTML(u.name ? `${u.name}（${u.open_id}）` : u.open_id)}"></option>`).join('');
+  pmRenderMemberOptions();
   if (!ids.length) { box.innerHTML = '<div class="ws-hint">还没有成员</div>'; return; }
   box.innerHTML = `<table class="member-table"><thead><tr><th>姓名</th><th>Open ID</th><th>角色</th><th>操作</th></tr></thead><tbody>
     ${ids.map(id => {
@@ -8309,14 +8344,24 @@ async function pmAddMember(e) {
   e.preventDefault();
   const p = pmProject();
   if (!p) return;
-  const raw = document.getElementById('projMemberSearch').value.trim();
-  const m = raw.match(/ou_[0-9a-zA-Z]+/);
-  const user = (PM.users || []).find(u => (m && u.open_id === m[0]) || u.name === raw);
-  if (!user) { showToast('请从下拉中选择工作台已开通的账号', 'info'); return; }
+  const input = document.getElementById('projMemberSearch');
+  const raw = input.value.trim();
+  const matches = (PM.users || []).filter(u => input.dataset.selectedId
+    ? u.open_id === input.dataset.selectedId
+    : u.open_id === raw || u.name === raw);
+  const user = matches.length === 1 ? matches[0] : null;
+  if (!user) {
+    setProjectLookupOpen(input, true);
+    pmRenderMemberOptions();
+    if (matches.length > 1) showToast('找到多个同名账号，请从候选中点选', 'info');
+    return;
+  }
   if ((p.member_ids || []).includes(user.open_id) || (p.admin_ids || []).includes(user.open_id)) { showToast('该账号已在项目中', 'info'); return; }
   const role = document.getElementById('projMemberRole').value;
   if (await pmSaveProject(pmMemberLists(p, user.open_id, role), `已添加 ${user.name || user.open_id}`)) {
-    document.getElementById('projMemberSearch').value = '';
+    input.value = '';
+    input.dataset.selectedId = '';
+    setProjectLookupOpen(input, false);
   }
 }
 
@@ -8406,6 +8451,14 @@ function bindProjectHandlers() {
     if (b && !b.disabled) pmShowTab(b.dataset.ptab);
   });
   document.getElementById('projPaneBasic')?.addEventListener('submit', pmSubmitBasic);
+  const memberSearch = document.getElementById('projMemberSearch');
+  bindProjectLookup(memberSearch, pmRenderMemberOptions, async () => {
+    if (!PM.users) {
+      await pmLoadUsers();
+      pmRenderMemberOptions();
+    }
+  });
+  bindProjectLookup(document.getElementById('projGroupSearch'), pmRenderChatOptions, pmLoadChats);
   document.getElementById('projMemberAddForm')?.addEventListener('submit', pmAddMember);
   const memberTable = document.getElementById('projMemberTable');
   memberTable?.addEventListener('change', pmMemberTableAction);

@@ -1,4 +1,4 @@
-// Synthetic workbench regression check for issues 60-63. No production data touched.
+// Synthetic workbench regression for issues 60–63, 65–67 and 69–70.
 const assert = require('node:assert/strict');
 const http = require('node:http');
 const fs = require('node:fs');
@@ -47,6 +47,7 @@ const staticServer = http.createServer((req, res) => {
       localStorage.setItem('ibpc.glist.cols.list_changelog', JSON.stringify(['名称', '说明', '状态']));
     });
     const page = await context.newPage();
+    const projectWrites = [];
     const errors = [];
     page.on('pageerror', err => errors.push(`pageerror: ${err.message}`));
     page.on('console', msg => {
@@ -136,6 +137,10 @@ const staticServer = http.createServer((req, res) => {
       const ok = (data, extra = {}) => route.fulfill({ contentType: 'application/json', body: JSON.stringify({ code: 0, data, ...extra }) });
 
       if (p === '/api/auth/me') return ok({ open_id: 'ou_test', name: '测试开发', role: 'admin' });
+      if (p === '/api/projects' && req.method() === 'POST') {
+        projectWrites.push(req.postDataJSON());
+        return ok({ id: 'test_new' });
+      }
       if (p === '/api/projects') return ok([{ id: 'default', name: '百胜 iBPC', description: '项目主工作台描述文案', can_manage: true, repo_url: 'https://git.example.com/repo.git', server_host: '10.0.0.1' }]);
       if (p === '/api/config') return ok({ server: { mock: true }, developer: { developer_name: '测试开发', server: { host: '10.0.0.1' }, git: { branch: 'main' } }, bitable: { enabled: true }, feishu: {} });
       if (p === '/api/feishu/auth/status') return ok({ is_authorized: true, need_reauth: false, user_name: '测试开发' });
@@ -191,8 +196,16 @@ const staticServer = http.createServer((req, res) => {
         syncCalls.push(syncMatch[1]);
         return ok(listData[syncMatch[1]] || {});
       }
-      if (p === '/api/project-users') return ok([]);
-      if (p === '/api/feishu/chats') return ok([]);
+      if (p === '/api/project-users') return ok([
+        { open_id: 'ou_member_test_1', name: '王测试' },
+        { open_id: 'ou_member_test_2', name: '王测试' },
+        { open_id: 'ou_other_member', name: '其他人员' },
+      ]);
+      if (p === '/api/feishu/chats') return ok([
+        { chat_id: 'oc_search_match', name: '泰和项目协同群' },
+        { chat_id: 'oc_search_used', name: '泰和已绑定群', used_by: '其他项目' },
+        { chat_id: 'oc_other', name: '其他研发群' },
+      ]);
       if (p === '/api/projects/global-links') return ok({ links: [] });
       return ok({});
     });
@@ -209,11 +222,10 @@ const staticServer = http.createServer((req, res) => {
       const lower = document.querySelector('.chat-conv-meta-bar').getBoundingClientRect();
       const bindBar = document.getElementById('topicBindBar').getBoundingClientRect();
       const title = document.getElementById('chatConvTitle').getBoundingClientRect();
-      const inUpper = document.querySelector('.chat-task-switcher-bar').contains(document.getElementById('topicBindBar'))
-        && document.querySelector('.chat-task-switcher-bar').contains(document.getElementById('topicSrcBar'));
+      const inUpper = document.querySelector('.chat-task-switcher-bar').contains(document.getElementById('topicBindBar'));
       return { upper, lower, bindBar, title, inUpper };
     });
-    assert.equal(layoutBoxes.inUpper, true, 'topicBindBar and topicSrcBar must live inside upper .chat-task-switcher-bar');
+    assert.equal(layoutBoxes.inUpper, true, 'topicBindBar must live inside upper .chat-task-switcher-bar');
     assert.ok(layoutBoxes.bindBar.top < layoutBoxes.lower.top, 'topicBindBar must sit visually above lower meta bar');
     assert.ok(layoutBoxes.title.width > 200, 'chat title should have wide space');
 
@@ -246,7 +258,8 @@ const staticServer = http.createServer((req, res) => {
 
     await page.selectOption('#topicBindListSelect', 'list_changelog');
     const clOptionsText = await page.textContent('#topicBindList');
-    assert.match(clOptionsText, /交互规范 V2/);
+    assert.match(clOptionsText, /名称：交互规范 V2/);
+    assert.equal(await page.locator('#topicSrcBar').count(), 0);
     await page.click('#topicBindList .topic-bind-opt:first-child input');
     await page.click('#btnSaveTopicBind');
     await page.waitForFunction(() => !document.getElementById('btnConversationSummary').classList.contains('is-disabled'));
@@ -328,6 +341,48 @@ const staticServer = http.createServer((req, res) => {
     assert.equal(pmLayout.domOrderOk, true, 'projMgmtTabs should precede proj-mgmt-title-wrap in DOM');
     assert.ok(pmLayout.tabsX < pmLayout.titleX, `tabsX (${pmLayout.tabsX}) should be left of titleX (${pmLayout.titleX})`);
 
+    // Issues 65–66: filtered member and group candidates submit the selected ID.
+    await page.click('#projMgmtTabs [data-ptab="members"]');
+    const member = page.locator('#projMemberSearch');
+    await member.fill('找不到');
+    await page.getByText('未找到该人员，请先让管理员添加人员', { exact: true }).waitFor();
+    await member.fill('ou_member_test_2');
+    await page.locator('#projMemberCandidates button[data-lookup-id="ou_member_test_2"]').click();
+    await page.click('#projMemberAddForm button[type="submit"]');
+    await page.waitForFunction(() => !document.querySelector('#projMemberSearch').value);
+    assert.deepEqual(projectWrites[0].member_ids, ['ou_member_test_2']);
+
+    await page.click('#btnProjAdminAdd');
+    await page.fill('#projFName', '测试项目');
+    await page.fill('#projGroupSearch', '泰和');
+    assert.equal(await page.locator('#projGroupCandidates button').count(), 2);
+    assert.equal(await page.locator('#projGroupCandidates [data-lookup-id="oc_search_used"]').isDisabled(), true);
+    await page.locator('#projGroupCandidates [data-lookup-id="oc_search_match"]').click();
+    await page.click('#projFSave');
+    await page.waitForFunction(() => document.querySelector('#projMgmtTitle').textContent !== '新建项目');
+    assert.equal(projectWrites[1].group_chat_id, 'oc_search_match');
+
+    // Issues 67, 69, 70: one binding panel, full title width, personal settings shortcut.
+    await page.click('.nav-item[data-view="conversations"]');
+    await page.click('[data-conv-id="conv_bound_dev"]');
+    const chatTitle = page.locator('#chatConvTitle');
+    const titleWidth = (await chatTitle.boundingBox()).width;
+    assert.match(await chatTitle.getAttribute('title'), /验证会话顶部区域宽松度与标题展示空间/);
+    await chatTitle.click();
+    const editWidth = (await chatTitle.locator('input').boundingBox()).width;
+    assert.ok(Math.abs(editWidth - titleWidth) <= 2);
+    await chatTitle.locator('input').press('Escape');
+    await page.click('#topicBindChip');
+    await page.locator('#topicBindList [data-open-bound-record="cl_1"]').click();
+    await page.waitForSelector('#glBody [data-rec="cl_1"]');
+    assert.equal(await page.inputValue('#glSearch'), '交互规范 V2');
+    await page.click('.nav-item[data-view="conversations"]');
+    await page.click('[data-conv-id="conv_general"]');
+    assert.match(await page.getAttribute('#chatAssigneeMeta', 'title'), /会话协同人员范围/);
+    assert.match(await page.textContent('#chatDevHost'), /开发环境：未配置/);
+    await page.click('#chatDevConfig');
+    await page.waitForSelector('#settingsPaneProjectCfg #pcSubDev.active #cfgServerHost', { state: 'visible' });
+
     // Mobile viewport check (390x844)
     await page.setViewportSize({ width: 390, height: 844 });
     await page.click('.nav-item[data-view="conversations"]');
@@ -338,7 +393,7 @@ const staticServer = http.createServer((req, res) => {
     assert.ok(overflow <= 2, `mobile header horizontal overflow too large: ${overflow}px`);
 
     assert.deepEqual(errors, [], `unexpected runtime errors: ${errors.join('; ')}`);
-    console.log('ALL REGRESSION CHECKS PASSED (issues 60-63)');
+    console.log('PASS: workbench conversation and project management regression (60–63, 65–67, 69–70)');
   } finally {
     await browser.close();
     staticServer.close();

@@ -126,13 +126,22 @@ func TestProjectScopesAccountsProfilesAndBusinessData(t *testing.T) {
 	if w := do(mux, http.MethodPut, "/api/personal-config", `{"server":{"host":"default.local","ssh_key":"global-key"}}`, manager); w.Code != http.StatusOK {
 		t.Fatalf("save personal defaults: %d %s", w.Code, w.Body.String())
 	}
+	if w := projectRequest(http.MethodGet, "/api/config", "", manager); getPath(t, w, "data", "dev_environment_source") != "public" {
+		t.Fatalf("public project profile source: %s", w.Body.String())
+	}
+	if w := projectRequest(http.MethodPut, "/api/project-profile", `{"server":{"host":"override.local"}}`, manager); w.Code != http.StatusOK {
+		t.Fatalf("save project host override: %s", w.Body.String())
+	}
+	if w := projectRequest(http.MethodGet, "/api/config", "", manager); getPath(t, w, "data", "dev_environment_source") != "mixed" {
+		t.Fatalf("mixed project profile source: %s", w.Body.String())
+	}
 	if w := projectRequest(http.MethodPut, "/api/project-profile",
 		`{"developer_name":"甲项目开发者","server":{"host":"override.local","ssh_key":"project-key"},"repos":[{"repo_url":"https://git.example/proj","token":"project-token"}]}`, manager); w.Code != http.StatusOK ||
 		bytes.Contains(w.Body.Bytes(), []byte("project-key")) || bytes.Contains(w.Body.Bytes(), []byte("project-token")) {
 		t.Fatalf("save project override with masking: %d %s", w.Code, w.Body.String())
 	}
 	if w := projectRequest(http.MethodGet, "/api/config", "", manager); getPath(t, w, "data", "developer", "server", "host") != "override.local" ||
-		getPath(t, w, "data", "developer", "developer_name") != "甲项目开发者" || getPath(t, w, "data", "feishu", "app_secret") != "" {
+		getPath(t, w, "data", "developer", "developer_name") != "甲项目开发者" || getPath(t, w, "data", "dev_environment_source") != "personal" || getPath(t, w, "data", "feishu", "app_secret") != "" {
 		t.Fatalf("project effective configuration: %d %s", w.Code, w.Body.String())
 	}
 	if w := do(mux, http.MethodGet, "/api/config", "", manager); getPath(t, w, "data", "developer", "server", "host") != "default.local" ||

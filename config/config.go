@@ -524,10 +524,11 @@ func writeFileAtomic(path string, data []byte, perm os.FileMode) error {
 
 // SafeConfigForWeb 返回给前端查看的安全配置（敏感密码/Token脱敏）
 type SafeConfigForWeb struct {
-	Server    ServerConfig           `json:"server"`
-	Feishu    FeishuConfig           `json:"feishu"`
-	Bitable   BitableConfig          `json:"bitable"`
-	Developer model.DeveloperProfile `json:"developer"`
+	Server               ServerConfig           `json:"server"`
+	Feishu               FeishuConfig           `json:"feishu"`
+	Bitable              BitableConfig          `json:"bitable"`
+	Developer            model.DeveloperProfile `json:"developer"`
+	DevEnvironmentSource string                 `json:"dev_environment_source,omitempty"`
 }
 
 func maskSecret(s string) string {
@@ -679,6 +680,7 @@ func (c SafeConfigForWeb) ForMember() SafeConfigForWeb {
 	out.Bitable.TableID = c.Bitable.TableID
 	out.Bitable.FieldMapping = c.Bitable.FieldMapping
 	out.Developer = c.Developer
+	out.DevEnvironmentSource = c.DevEnvironmentSource
 	return out
 }
 

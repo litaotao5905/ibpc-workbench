@@ -74,6 +74,12 @@ func (s *WorkbenchService) SaveProjectDevProfile(actor Actor, req model.Develope
 }
 
 func (s *WorkbenchService) effectiveDevProfile(openID string) model.DeveloperProfile {
+	dev, _ := s.EffectiveDevEnvironment(openID)
+	return dev
+}
+
+// EffectiveDevEnvironment resolves the profile and identifies which settings supply the host and repositories.
+func (s *WorkbenchService) EffectiveDevEnvironment(openID string) (model.DeveloperProfile, string) {
 	var dev model.DeveloperProfile
 	if s.projectID == "" {
 		dev = s.GetDevProfile(openID)
@@ -94,18 +100,29 @@ func (s *WorkbenchService) effectiveDevProfile(openID string) model.DeveloperPro
 			dev.ParentField = project.ParentField
 		}
 	}
-	if dev.Server.Host == "" {
-		if p := s.GetProject(s.projectID); p != nil {
+	personal := strings.TrimSpace(dev.Server.Host) != "" || len(dev.Repos) > 0
+	public := false
+	if p := s.GetProject(s.projectID); p != nil {
+		if strings.TrimSpace(dev.Server.Host) == "" && strings.TrimSpace(p.ServerHost) != "" {
 			dev.Server.Host = p.ServerHost
+			public = true
 		}
-	}
-	if len(dev.Repos) == 0 {
-		if p := s.GetProject(s.projectID); p != nil && p.RepoURL != "" {
+		if len(dev.Repos) == 0 && strings.TrimSpace(p.RepoURL) != "" {
 			dev.Repos = []model.GitProfile{{ID: "project", Name: p.Name, RepoURL: p.RepoURL, Default: true}}
 			dev.NormalizeRepos()
+			public = true
 		}
 	}
-	return dev
+	switch {
+	case personal && public:
+		return dev, "mixed"
+	case personal:
+		return dev, "personal"
+	case public:
+		return dev, "public"
+	default:
+		return dev, ""
+	}
 }
 
 func (s *WorkbenchService) EffectiveDevProfile(openID string) model.DeveloperProfile {

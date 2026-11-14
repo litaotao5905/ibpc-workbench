@@ -6,8 +6,8 @@
   <meta name="format-detection" content="telephone=no">
   <meta name="theme-color" content="#3370FF">
   <title>iBPC 开发工作台 - 百胜集团人才发展与蓝筹数字化系统</title>
-  <link rel="stylesheet" href="/style.css?v=20261114q63a">
-  <link rel="stylesheet" href="/mobile.css?v=20261114q63a">
+  <link rel="stylesheet" href="/style.css?v=20261114q72">
+  <link rel="stylesheet" href="/mobile.css?v=20261114q72">
   <link rel="icon" type="image/png" sizes="32x32" href="/favicon-yumchina.png?v=20261102yum">
   <link rel="icon" type="image/png" sizes="64x64" href="/icons/icon-64.png?v=20261102yum">
   <link rel="icon" type="image/png" sizes="192x192" href="/icons/icon-192.png?v=20261102yum">
@@ -335,17 +335,6 @@
                       </div>
                     </div>
                   </div>
-                  <div class="topic-bind topic-src" id="topicSrcBar" hidden>
-                    <button type="button" class="topic-bind-chip is-bound topic-src-chip" id="topicSrcChip" aria-haspopup="dialog" aria-expanded="false" title="本话题关联的清单条目">
-                      <span id="topicSrcCurrent"></span>
-                      <svg width="12" height="12" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" aria-hidden="true"><polyline points="6 9 12 15 18 9"></polyline></svg>
-                    </button>
-                    <div class="topic-bind-menu topic-src-menu" id="topicSrcMenu" hidden role="dialog" aria-label="本话题关联的清单条目">
-                      <input type="search" class="topic-bind-search" id="topicSrcSearch" placeholder="搜索条目" autocomplete="off" aria-label="搜索关联条目">
-                      <div class="topic-bind-list topic-src-list" id="topicSrcList" role="list"></div>
-                      <div class="topic-src-foot" id="topicSrcFoot"></div>
-                    </div>
-                  </div>
                 </div>
                 <div class="chat-top-actions">
                   <span class="chat-sync-indicator" id="chatAutoSyncIndicator" title="每 5 秒自动同步最新会话消息与未读状态">
@@ -370,14 +359,14 @@
                   <span class="chat-module-tag" id="chatTaskModule">我的蓝筹</span>
                 </div>
                 <div class="chat-meta-row">
-                  <span class="chat-meta-item" title="任务责任人">
+                  <span class="chat-meta-item" id="chatAssigneeMeta" title="会话协同人员范围">
                     <svg class="i" width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round"><path d="M20 21v-2a4 4 0 0 0-4-4H8a4 4 0 0 0-4 4v2"></path><circle cx="12" cy="7" r="4"></circle></svg>
                     <span id="chatTaskAssignee">陶雨</span>
                   </span>
-                  <span class="chat-meta-item dev-secure-pill" title="开发机与 Git 连接信息只写入你本人的私密云文档（仅本人可见），群聊中不出现">
+                  <button type="button" class="chat-meta-item dev-secure-pill" id="chatDevConfig" title="查看本项目的个人开发机与 Git 配置">
                     <svg class="i" width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round"><rect x="3" y="11" width="18" height="11" rx="2"></rect><path d="M7 11V7a5 5 0 0 1 10 0v4"></path></svg>
-                    <b id="chatDevHost">10.211.55.10</b>
-                  </span>
+                    <b id="chatDevHost">开发环境：加载中</b>
+                  </button>
                 </div>
               </div>
             </header>
@@ -840,8 +829,11 @@
                     <div class="form-group"><label for="projFName">项目名称</label><input type="text" id="projFName" maxlength="30" placeholder="例：肯德基企微商城" /></div>
                     <div class="form-group"><label for="projFDesc">项目描述</label><input type="text" id="projFDesc" placeholder="简要描述该项目范围与背景" /></div>
                     <div class="form-group span-2">
-                      <label for="projFGroup">飞书协同群 <span class="label-sub" id="projFGroupHint">未关联前可绑定一次，关联后不可修改；一个群只能关联一个项目</span></label>
-                      <select id="projFGroup" class="form-select"></select>
+                      <label for="projGroupSearch">飞书协同群 <span class="label-sub" id="projFGroupHint">未关联前可绑定一次，关联后不可修改；一个群只能关联一个项目</span></label>
+                      <div class="pm-lookup" id="projGroupPicker">
+                        <input type="search" id="projGroupSearch" placeholder="搜索飞书协同群（机器人须在群内）" autocomplete="off" aria-controls="projGroupCandidates" aria-expanded="false" />
+                        <div id="projGroupCandidates" class="pm-candidates" hidden></div>
+                      </div>
                       <div class="proj-group-fixed" id="projFGroupFixed" hidden></div>
                     </div>
                   </div>
@@ -854,8 +846,10 @@
                 <div class="ppane" id="projPaneMembers" data-ptab="members">
                   <p class="section-intro" id="projMembersIntro"></p>
                   <form class="proj-member-add" id="projMemberAddForm" autocomplete="off">
-                    <input type="text" id="projMemberSearch" list="projMemberCandidates" placeholder="输入姓名或 open_id 选择工作台账号" />
-                    <datalist id="projMemberCandidates"></datalist>
+                    <div class="pm-lookup">
+                      <input type="search" id="projMemberSearch" placeholder="输入姓名或 open_id 选择工作台账号" aria-label="搜索工作台账号" aria-controls="projMemberCandidates" aria-expanded="false" />
+                      <div id="projMemberCandidates" class="pm-candidates" hidden></div>
+                    </div>
                     <select id="projMemberRole" class="form-select">
                       <option value="member">成员</option>
                       <option value="admin">项目管理员</option>
@@ -1063,8 +1057,8 @@
   </div>
 
   <script src="/file-preview.js"></script>
-  <script src="/app.js?v=20261114q63a"></script>
-  <script src="/mobile.js?v=20261114q63a"></script>
+  <script src="/app.js?v=20261114q72"></script>
+  <script src="/mobile.js?v=20261114q72"></script>
   <dialog id="pcAdminPromptDialog" class="pc-admin-dialog">
     <form method="dialog" id="pcAdminPromptForm">
       <h3 id="pcAdminPromptTitle">默认提示词</h3>
