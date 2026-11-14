@@ -59,11 +59,11 @@ const server = http.createServer((req,res)=>{
   await page.getByText('中文配置已读取，修改仍需确认。',{exact:true}).waitFor();
   assert(await page.locator('[data-cc-apply]').isDisabled());assert.equal(applies,0);
   await page.locator('[data-cc-confirm2]').check();assert(await page.locator('[data-cc-apply]').isEnabled());assert.equal(applies,0);
-  await send('gateway');await page.locator('.cc-err').last().filter({hasText:'网关暂时无法完成请求'}).waitFor();
+  await send('gateway');await page.locator('#ccMsgs .cc-err').last().filter({hasText:'网关暂时无法完成请求'}).waitFor();
   assert(!await page.locator('#ccMsgs').textContent().then(t=>t.includes('<html>')));
-  await send('broken');await page.locator('.cc-err').last().filter({hasText:'连接中断'}).waitFor();
-  await send('json');await page.locator('.cc-err').last().filter({hasText:'请输入配置问题'}).waitFor();
-  await send('model-error');await page.locator('.cc-err').last().filter({hasText:'模型暂不可用'}).waitFor();
+  await send('broken');await page.locator('#ccMsgs .cc-err').last().filter({hasText:'连接中断'}).waitFor();
+  await send('json');await page.locator('#ccMsgs .cc-err').last().filter({hasText:'请输入配置问题'}).waitFor();
+  await send('model-error');await page.locator('#ccMsgs .cc-err').last().filter({hasText:'模型暂不可用'}).waitFor();
   assert.equal(await page.locator('[data-cc-prop]').count(),2);assert.equal(applies,0);
   await send('success');await page.waitForFunction(()=>document.querySelectorAll('#ccMsgs .cc-msg-ai .md-body').length===6 && !document.querySelector('.cc-typing'));
   assert.equal(await page.getByText('中文配置已读取，修改仍需确认。',{exact:true}).count(),2);
