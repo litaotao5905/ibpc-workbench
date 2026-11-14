@@ -1,4 +1,4 @@
-// Synthetic workbench regression for issues 60–63, 65–67 and 69–70.
+// Synthetic workbench regression for issues 60–67 and 69–70.
 const assert = require('node:assert/strict');
 const http = require('node:http');
 const fs = require('node:fs');
@@ -48,13 +48,19 @@ const staticServer = http.createServer((req, res) => {
     });
     const page = await context.newPage();
     const projectWrites = [];
+    const privateDocWrites = [];
+    const dialogs = [];
+    let rejectDocUpdate = false;
+    let personalProfile = {server: {host: 'test.example.invalid', port: 22}, repos: []};
     const errors = [];
     page.on('pageerror', err => errors.push(`pageerror: ${err.message}`));
     page.on('console', msg => {
       if (msg.type() === 'error') errors.push(`console.error: ${msg.text()}`);
     });
     page.on('dialog', async d => {
-      await d.accept();
+      dialogs.push(d.message());
+      if (rejectDocUpdate && d.message().includes('确定更新文档吗')) await d.dismiss();
+      else await d.accept();
     });
 
     const lists = [
@@ -173,6 +179,20 @@ const staticServer = http.createServer((req, res) => {
           return { list_id: it.list_id, record_id: it.record_id, title: rec?.fields?.[tf] || it.record_id };
         });
         return ok(conv, { msg: '已更新关联' });
+      }
+      if (p === '/api/project-profile' && req.method() === 'PUT') {
+        personalProfile = req.postDataJSON();
+        personalProfile.server.credentials = personalProfile.server.credentials.map((entry, index) => ({
+          ...entry, id: 'test-' + index, [entry.type]: '******',
+        }));
+        return ok(personalProfile);
+      }
+      if (p === '/api/project-profile') return ok(personalProfile);
+      if (p === '/api/dev-doc/save' && req.method() === 'POST') {
+        const body = req.postDataJSON();
+        privateDocWrites.push(body);
+        devDoc = { exists: true, url: body.url || devDoc.url || 'https://feishu.cn/docx/generatedDemo', from_history: false };
+        return ok(devDoc, { msg: body.confirm ? '已更新私密云文档' : '已生成私密云文档' });
       }
       if (p === '/api/dev-doc') return ok(devDoc);
       if (p === '/api/dev-doc/rotate' && req.method() === 'POST') {
@@ -383,6 +403,38 @@ const staticServer = http.createServer((req, res) => {
     await page.click('#chatDevConfig');
     await page.waitForSelector('#settingsPaneProjectCfg #pcSubDev.active #cfgServerHost', { state: 'visible' });
 
+    // Issue 64: save two different credentials, then create or update a private document.
+    devDoc = {exists: false, url: ''};
+    await page.evaluate(() => loadProjectDevDoc());
+    await page.getByRole('button', {name: '生成文档', exact: true}).waitFor();
+    await page.locator('#cfgAddCredential').click();
+    let card = page.locator('#cfgCredentials .server-credential').last();
+    await card.locator('[data-credential="username"]').fill('test-password-user');
+    await card.locator('[data-credential="password"]').fill('fictional-password');
+    await page.locator('#cfgAddCredential').click();
+    card = page.locator('#cfgCredentials .server-credential').last();
+    await card.locator('[data-credential="type"]').selectOption('ssh_key');
+    await card.locator('[data-credential="username"]').fill('test-key-user');
+    await card.locator('[data-credential="ssh_key"]').fill('fictional-key');
+    await page.locator('#pcDevDocSave').click();
+    assert.equal(privateDocWrites.length, 0, 'save the project profile before generating a doc');
+    await page.locator('#btnSaveAllSettings').click();
+    await page.waitForSelector('#cfgCredentials [data-credential-id="test-1"]');
+    assert.deepEqual(personalProfile.server.credentials.map(x => x.type), ['password', 'ssh_key']);
+    assert.equal(await page.locator('#cfgCredentials [data-credential-id="test-1"] [data-credential="ssh_key"]').inputValue(), '');
+    await page.locator('#pcDevDocSave').click();
+    await page.waitForSelector('#pcDevDocStatus a[href$="/generatedDemo"]');
+    assert.deepEqual(privateDocWrites[0], {url: '', confirm: false});
+    rejectDocUpdate = true;
+    await page.locator('#pcDevDocSave').click();
+    assert.match(dialogs.at(-1), /确定更新文档吗/);
+    assert.equal(privateDocWrites.length, 1);
+    rejectDocUpdate = false;
+    await page.locator('#pcDevDocURL').fill('https://feishu.cn/docx/customDemo');
+    await page.locator('#pcDevDocSave').click();
+    await page.waitForSelector('#pcDevDocStatus a[href$="/customDemo"]');
+    assert.deepEqual(privateDocWrites[1], {url: 'https://feishu.cn/docx/customDemo', confirm: true});
+
     // Mobile viewport check (390x844)
     await page.setViewportSize({ width: 390, height: 844 });
     await page.click('.nav-item[data-view="conversations"]');
@@ -393,7 +445,7 @@ const staticServer = http.createServer((req, res) => {
     assert.ok(overflow <= 2, `mobile header horizontal overflow too large: ${overflow}px`);
 
     assert.deepEqual(errors, [], `unexpected runtime errors: ${errors.join('; ')}`);
-    console.log('PASS: workbench conversation and project management regression (60–63, 65–67, 69–70)');
+    console.log('PASS: workbench conversation and project management regression (60–67, 69–70)');
   } finally {
     await browser.close();
     staticServer.close();
