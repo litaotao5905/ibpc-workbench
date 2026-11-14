@@ -1017,12 +1017,14 @@ func (h *Handler) ccRunTool(ctx context.Context, r *http.Request, user *model.Wo
 	return errJSON(fmt.Errorf("未知工具 %s", name))
 }
 
+type ccChatRequest struct {
+	Messages  []ccChatMsg `json:"messages"`
+	ProjectID string      `json:"project_id"`
+}
+
 func (h *Handler) ccHandleChat(w http.ResponseWriter, r *http.Request, user *model.WorkbenchUser) {
 	_ = http.NewResponseController(w).SetWriteDeadline(time.Now().Add(ccChatWriteLimit + 15*time.Second))
-	var req struct {
-		Messages  []ccChatMsg `json:"messages"`
-		ProjectID string      `json:"project_id"`
-	}
+	var req ccChatRequest
 	if err := json.NewDecoder(r.Body).Decode(&req); err != nil {
 		h.error(w, http.StatusBadRequest, "参数解析失败")
 		return
@@ -1036,6 +1038,17 @@ func (h *Handler) ccHandleChat(w http.ResponseWriter, r *http.Request, user *mod
 	}
 	ctx, cancel := context.WithTimeout(r.Context(), ccChatWriteLimit)
 	defer cancel()
+
+	generate := func() (int, map[string]any) { return h.ccGenerateChat(ctx, r, user, req) }
+	if r.URL.Query().Get("stream") == "1" {
+		ccStreamChat(w, r.WithContext(ctx), 5*time.Second, generate)
+		return
+	}
+	status, response := generate()
+	h.json(w, status, response)
+}
+
+func (h *Handler) ccGenerateChat(ctx context.Context, r *http.Request, user *model.WorkbenchUser, req ccChatRequest) (int, map[string]any) {
 	projectID := strings.TrimSpace(req.ProjectID)
 	catalog := h.ccCatalog(ctx, r, projectID)
 	msgs := []map[string]any{{"role": "system", "content": h.ccSystemPrompt(user, projectID, catalog)}}
@@ -1058,8 +1071,7 @@ func (h *Handler) ccHandleChat(w http.ResponseWriter, r *http.Request, user *mod
 			if errors.Is(err, service.ErrAINotConfigured) {
 				status, msg = http.StatusBadRequest, "AI 模型尚未配置，请系统管理员先在「系统配置 → AI 能力」里配置"
 			}
-			h.json(w, status, map[string]any{"code": 1, "msg": msg, "data": map[string]any{"proposals": proposals}})
-			return
+			return status, map[string]any{"code": 1, "msg": msg, "data": map[string]any{"proposals": proposals}}
 		}
 		if len(out.ToolCalls) == 0 {
 			reply = strings.TrimSpace(out.Content)
@@ -1078,7 +1090,7 @@ func (h *Handler) ccHandleChat(w http.ResponseWriter, r *http.Request, user *mod
 	if reply == "" && len(proposals) > 0 {
 		reply = "已生成修改提议，请在下方卡片确认。"
 	}
-	h.json(w, http.StatusOK, map[string]any{"code": 0, "data": map[string]any{"reply": reply, "proposals": proposals}})
+	return http.StatusOK, map[string]any{"code": 0, "data": map[string]any{"reply": reply, "proposals": proposals}}
 }
 
 // ---------------- 确认写入 ----------------

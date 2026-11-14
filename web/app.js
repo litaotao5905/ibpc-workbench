@@ -8746,7 +8746,7 @@ function ccRenderMsgs() {
     // 已处理的卡片保持结果状态
     CC.msgs.forEach(m => (m.proposals || []).forEach(p => { if (p._done) ccMarkCard(p.id, p._done, p._ok); }));
   }
-  if (CC.busy) box.insertAdjacentHTML('beforeend', '<div class="cc-msg cc-msg-ai"><div class="cc-bubble cc-typing">正在思考…</div></div>');
+  if (CC.busy) box.insertAdjacentHTML('beforeend', '<div class="cc-msg cc-msg-ai"><div class="cc-bubble cc-typing" role="status">正在思考…</div></div>');
   box.scrollTop = box.scrollHeight;
   document.getElementById('ccSuggest').innerHTML = CC.msgs.length ? '' : CC_SUGGESTIONS.map(s => `<button type="button" class="cc-chip" data-cc-suggest="${escapeHTML(s)}">${escapeHTML(s)}</button>`).join('');
 }
@@ -8766,6 +8766,58 @@ function ccMarkCard(id, text, ok) {
   r.textContent = text;
 }
 
+// Read progress while the AI performs multiple tool rounds, keeping proxy connections active.
+async function ccRequestChat(body) {
+  const controller = new AbortController();
+  const timer = setTimeout(() => controller.abort(), 200000);
+  const headers = {'Content-Type': 'application/json', Accept: 'application/x-ndjson'};
+  if (state.currentProject?.id && state.currentProject.id !== 'default') headers['X-Workbench-Project'] = state.currentProject.id;
+  const disconnected = '配置助手连接中断，请重试。配置仍需确认后才会生效。';
+  try {
+    const res = await fetch('/api/config-center/chat?stream=1', {method: 'POST', headers, body: JSON.stringify(body), signal: controller.signal});
+    const type = res.headers.get('Content-Type') || '';
+    if (type.includes('application/json')) {
+      const json = await res.json();
+      if (res.status === 401 && json.need_login) window.location.replace('/login');
+      return json;
+    }
+    if (!res.ok || !type.includes('application/x-ndjson') || !res.body) {
+      throw new Error(res.status === 502 || res.status === 504 ? '配置助手网关暂时无法完成请求，请重试。配置仍需确认后才会生效。' : disconnected);
+    }
+    const reader = res.body.getReader();
+    const decoder = new TextDecoder();
+    let pending = '';
+    try {
+      while (true) {
+        const {value, done} = await reader.read();
+        pending += decoder.decode(value, {stream: !done});
+        if (pending.length > 2 * 1024 * 1024) throw new Error(disconnected);
+        let newline;
+        while ((newline = pending.indexOf('\n')) >= 0) {
+          const line = pending.slice(0, newline).trim();
+          pending = pending.slice(newline + 1);
+          if (!line) continue;
+          let event;
+          try { event = JSON.parse(line); } catch (_) { throw new Error(disconnected); }
+          if (event.type === 'result' && event.response && typeof event.response.code === 'number') return event.response;
+          if (event.type === 'progress') {
+            const status = document.querySelector('#ccMsgs .cc-typing');
+            if (status) status.textContent = event.message || '正在处理…';
+          }
+        }
+        if (done) throw new Error(disconnected);
+      }
+    } finally {
+      await reader.cancel().catch(() => {});
+      reader.releaseLock();
+    }
+  } catch (error) {
+    if (error.name === 'AbortError') throw new Error('配置助手处理超时，请重试。配置仍需确认后才会生效。');
+    if (error instanceof TypeError) throw new Error(disconnected);
+    throw error;
+  } finally { clearTimeout(timer); }
+}
+
 async function ccSend(text) {
   text = String(text || '').trim();
   if (!text || CC.busy) return;
@@ -8778,7 +8830,7 @@ async function ccSend(text) {
     return { role: m.role, content: (m.content || '') + (notes.length ? `\n\n[提议状态] ${notes.join('；')}` : '') };
   });
   try {
-    const { json } = await apiFetch('/api/config-center/chat', { method: 'POST', timeout: 200000, body: JSON.stringify({ messages: history, project_id: ccProjectId() }) });
+    const json = await ccRequestChat({messages: history, project_id: ccProjectId()});
     if (json.code !== 0) {
       CC.msgs.push({ role: 'assistant', content: '', error: json.msg || '请求失败', proposals: json.data?.proposals || [] });
     } else {
