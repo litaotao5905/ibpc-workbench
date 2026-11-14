@@ -64,18 +64,19 @@ const png = Buffer.from('iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAACklEQVR
   const thumb=page.locator('#glBody .cell-thumb').first();
   await thumb.waitFor();await page.waitForFunction(()=>document.querySelector('#glBody .cell-thumb')?.naturalWidth>0);
   assert.match(await thumb.getAttribute('src'),/^\/api\/media-proxy\?/);
-  await thumb.click();await page.waitForFunction(()=>document.querySelector('#imgViewerImg')?.naturalWidth>0);
+  await thumb.click();await page.waitForFunction(()=>document.querySelector('.img-viewer:not([hidden]) .img-viewer-img')?.naturalWidth>0);
   await page.keyboard.press('Escape');
   await page.locator('#glBtnCreate').click();
   const modal=page.locator('#glEditDrawer');await modal.waitFor({state:'visible'});
   const left=await modal.locator('.ai-form-conversation').boundingBox(),right=await modal.locator('.ai-form-fields').boundingBox();
   assert(left.x+left.width<=right.x+2);
   await page.locator('#glAssistFiles').setInputFiles({name:'browser.png',mimeType:'image/png',buffer:png});
-  assert.equal(await modal.locator('.ai-form-fields #glAssistPreviews img').count(),1);
-  await modal.locator('#glAssistPreviews img').click();await page.waitForFunction(()=>document.querySelector('#imgViewerImg')?.naturalWidth>0);await page.keyboard.press('Escape');
+  assert.equal(await modal.locator('#glAssistPendingPreviews img').count(),1);
+  await modal.locator('#glAssistPendingPreviews img').click();await page.waitForFunction(()=>document.querySelector('.img-viewer:not([hidden]) .img-viewer-img')?.naturalWidth>0);await page.keyboard.press('Escape');
   await page.locator('#glAssistText').fill('截图红框里标题为空白');await page.locator('#glAssistRun').click();
   await page.waitForFunction(()=>document.querySelector('[data-gledit-name="问题描述"]')?.value==='截图中的项目名称为空白');
   assert.equal(await modal.locator('[data-gledit-name="处理意见"]').inputValue(),'');
+  assert.equal(await modal.locator('.ai-form-fields #glAssistPreviews img').count(),1);
   await page.locator('#glAssistText').fill('刷新后仍然如此');await page.locator('#glAssistRun').click();
   await page.waitForFunction(()=>document.querySelector('[data-gledit-name="问题描述"]')?.value==='刷新后项目名称仍为空白');
   await page.screenshot({path:process.env.IBPC_SCREENSHOT || '/tmp/ibpc-51-form.png'});
@@ -87,7 +88,7 @@ const png = Buffer.from('iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAACklEQVR
   assert.equal(syncs,1);assert.equal(await page.locator('#glSearch').inputValue(),'');
   assert.match(await page.locator('#glSyncMeta').textContent(),/上次同步/);
   // Exercise the same summary UI using a synthetic selected conversation.
-  await page.evaluate(()=>{state.allConversations=[{id:'c1',source_list_id:'regression',source_record_id:'rec1',title:'总结验收'}];state.selectedConvId='c1';document.querySelector('#btnConversationSummary').click();});
+  await page.evaluate(()=>{state.allConversations=[{id:'c1',source_items:[{list_id:'regression',record_id:'rec1',title:'已有记录1'}],title:'总结验收'}];state.selectedConvId='c1';document.querySelector('#btnConversationSummary').click();});
   const summary=page.locator('#conversationSummaryDialog');await summary.waitFor({state:'visible'});
   await page.waitForFunction(()=>document.querySelector('#conversationSummaryText').value==='原因已定位，修复已验证。');
   await page.locator('#conversationSummaryInstructions').fill('只保留结论');await page.locator('#conversationSummaryRefine').click();
