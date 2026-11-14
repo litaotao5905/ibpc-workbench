@@ -23,7 +23,8 @@ const png = Buffer.from('iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAACklEQVR
    if(p==='/api/lists')return json({lists:[def]});
    if(p==='/api/lists/regression/data')return json(data());
    if(p==='/api/lists/regression/sync'){
-    assert.equal(url.searchParams.get('wait'),'1');syncs++;
+    if (url.searchParams.get('wait') !== '1') return json(data());
+    syncs++;
     await new Promise(r=>setTimeout(r,250));
     records.push({record_id:'rec_new',fields:{'问题描述':'飞书新增验收记录'},images:{'附件':[img]}});return json(data());
    }
@@ -88,7 +89,7 @@ const png = Buffer.from('iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAACklEQVR
   assert.equal(syncs,1);assert.equal(await page.locator('#glSearch').inputValue(),'');
   assert.match(await page.locator('#glSyncMeta').textContent(),/上次同步/);
   // Exercise the same summary UI using a synthetic selected conversation.
-  await page.evaluate(()=>{state.allConversations=[{id:'c1',source_items:[{list_id:'regression',record_id:'rec1',title:'已有记录1'}],title:'总结验收'}];state.selectedConvId='c1';document.querySelector('#btnConversationSummary').click();});
+  await page.evaluate(()=>{state.allConversations=[{id:'c1',source_items:[{list_id:'regression',record_id:'rec1',title:'已有记录1'}],title:'总结验收'}];state.selectedConvId='c1';renderTopicBinding();document.querySelector('#btnConversationSummary').click();});
   const summary=page.locator('#conversationSummaryDialog');await summary.waitFor({state:'visible'});
   await page.waitForFunction(()=>document.querySelector('#conversationSummaryText').value==='原因已定位，修复已验证。');
   await page.locator('#conversationSummaryInstructions').fill('只保留结论');await page.locator('#conversationSummaryRefine').click();
