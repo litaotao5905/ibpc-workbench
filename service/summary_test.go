@@ -179,3 +179,106 @@ func TestConversationSummaryAppendsLatestRemoteText(t *testing.T) {
 		t.Fatalf("result=%q reads=%d writes=%d", current, reads, writes)
 	}
 }
+
+func TestConversationSummaryRetriesIncompleteModelOutput(t *testing.T) {
+	for _, finish := range []string{"length", "stop"} {
+		t.Run(finish, func(t *testing.T) {
+			svc, store := newMockService(t)
+			if err := store.AddConversation(&model.Conversation{ID: "short-reply"}); err != nil {
+				t.Fatal(err)
+			}
+			facts := "登录失败，升级会话校验后成员确认恢复正常。"
+			if err := store.AddMessage(&model.Message{ID: "m1", ConversationID: "short-reply", Content: facts}); err != nil {
+				t.Fatal(err)
+			}
+			var calls atomic.Int32
+			var incomplete atomic.Bool
+			remote := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+				var request struct{ Messages []ChatMessage }
+				if err := json.NewDecoder(r.Body).Decode(&request); err != nil || len(request.Messages) != 2 ||
+					!strings.Contains(request.Messages[1].Content, facts) {
+					t.Error("missing conversation facts in summary request")
+				}
+				if calls.Add(1) == 1 || incomplete.Load() {
+					_ = json.NewEncoder(w).Encode(map[string]any{"choices": []any{map[string]any{
+						"message": map[string]string{"content": "问题/"}, "finish_reason": finish,
+					}}})
+					return
+				}
+				_, _ = w.Write([]byte(`{"choices":[{"message":{"content":"会话校验升级后，登录已恢复正常。"},"finish_reason":"stop"}]}`))
+			}))
+			defer remote.Close()
+			if _, err := store.SaveAIConfig(model.AIConfig{BaseURL: remote.URL, APIKey: "test", Model: "test"}); err != nil {
+				t.Fatal(err)
+			}
+			result, err := svc.GenerateConversationSummary(context.Background(), testAdmin, "short-reply")
+			if err != nil || calls.Load() != 2 || !strings.Contains(result, "恢复正常") {
+				t.Fatalf("summary = %q, attempts = %d, error = %v", result, calls.Load(), err)
+			}
+			incomplete.Store(true)
+			if result, err := svc.GenerateConversationSummary(context.Background(), testAdmin, "short-reply"); result != "" || !errors.Is(err, ErrSummaryIncomplete) {
+				t.Fatalf("partial response accepted: %q, %v", result, err)
+			}
+		})
+	}
+}
+
+func TestConversationSummaryReadsAllPagesForThreadOnlyConversation(t *testing.T) {
+	svc, store, cfg := newMockServiceWithCfg(t)
+	cfg.Server.Mock = false
+	if err := store.AddConversation(&model.Conversation{ID: "paged-summary", ThreadID: "omt_summary"}); err != nil {
+		t.Fatal(err)
+	}
+	if err := store.SaveUserAuth(&model.FeishuUserAuth{OpenID: testAdmin.OpenID, AccessToken: "mock-owner", ExpiresAt: time.Now().Add(time.Hour)}); err != nil {
+		t.Fatal(err)
+	}
+	const early = "夜间同步因连接超时而失败。"
+	const latest = "增加重试后夜间同步已成功。"
+	var pages atomic.Int32
+	remote := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		switch r.URL.Path {
+		case "/open-apis/im/v1/messages":
+			if r.Header.Get("Authorization") != "Bearer mock-owner" || r.URL.Query().Get("container_id") != "omt_summary" {
+				t.Error("thread history must use the viewer's identity")
+			}
+			pages.Add(1)
+			text, id, createdAt, token := latest, "om_latest", "1700000001000", "next"
+			more := r.URL.Query().Get("page_token") == ""
+			if !more {
+				text, id, createdAt, token = early, "om_early", "1700000000000", ""
+			}
+			msg, _ := json.Marshal(map[string]string{"text": text})
+			_ = json.NewEncoder(w).Encode(map[string]any{"code": 0, "data": map[string]any{
+				"has_more": more, "page_token": token, "items": []any{
+					map[string]any{"message_id": id, "msg_type": "text", "create_time": createdAt,
+						"sender": map[string]string{"id": "ou_summary", "sender_type": "user"},
+						"body":   map[string]string{"content": string(msg)}},
+				},
+			}})
+		case "/chat/completions":
+			var request struct{ Messages []ChatMessage }
+			if err := json.NewDecoder(r.Body).Decode(&request); err != nil || len(request.Messages) != 2 {
+				t.Error("missing transcript")
+				w.WriteHeader(http.StatusBadRequest)
+				return
+			}
+			text := request.Messages[1].Content
+			first, last := strings.Index(text, early), strings.Index(text, latest)
+			if first < 0 || last <= first {
+				t.Error("summary did not receive both pages in chronological order")
+			}
+			_, _ = w.Write([]byte(`{"choices":[{"message":{"content":"夜间同步曾因超时失败，增加重试后已成功。"},"finish_reason":"stop"}]}`))
+		default:
+			http.NotFound(w, r)
+		}
+	}))
+	defer remote.Close()
+	cfg.Feishu.BaseURL = remote.URL
+	if _, err := store.SaveAIConfig(model.AIConfig{BaseURL: remote.URL, APIKey: "test", Model: "test"}); err != nil {
+		t.Fatal(err)
+	}
+	summary, err := svc.GenerateConversationSummary(context.Background(), testAdmin, "paged-summary")
+	if err != nil || !strings.Contains(summary, "已成功") || pages.Load() != 2 {
+		t.Fatalf("summary = %q, pages = %d, error = %v", summary, pages.Load(), err)
+	}
+}

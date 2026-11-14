@@ -351,7 +351,7 @@ func isLocalRead(r *http.Request) bool {
 	default:
 		// 清单详情/数据（/api/lists/<id>、/api/lists/<id>/data）只读缓存；POST 的 /sync 走不到这里。
 		if strings.HasPrefix(r.URL.Path, "/api/lists/") {
-			return true
+			return !strings.Contains(r.URL.Path, "/record-link/")
 		}
 		return isCachedMessageRead(r)
 	}

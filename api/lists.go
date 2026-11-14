@@ -70,6 +70,25 @@ func (h *Handler) handleListByID(w http.ResponseWriter, r *http.Request) {
 		h.error(w, http.StatusNotFound, "清单不存在")
 		return
 	}
+	// A navigation request obtains a record-specific link under the viewer's own identity.
+	if recordID, found := strings.CutPrefix(action, "record-link/"); found {
+		if r.Method != http.MethodGet {
+			h.error(w, http.StatusMethodNotAllowed, "Method not allowed")
+			return
+		}
+		if !strings.HasPrefix(recordID, "rec") || strings.Contains(recordID, "/") {
+			h.error(w, http.StatusBadRequest, "记录编号无效")
+			return
+		}
+		link, err := h.svc.ListRecordShareURL(id, recordID)
+		if err != nil {
+			h.serviceError(w, http.StatusBadGateway, "无法打开飞书记录：", err)
+			return
+		}
+		w.Header().Set("Cache-Control", "private, no-store")
+		http.Redirect(w, r, link, http.StatusFound)
+		return
+	}
 	// /api/lists/{id}/records/{recordId}：修改清单里一条记录并回写多维表格
 	if strings.HasPrefix(action, "records/") {
 		if r.Method != http.MethodPost {

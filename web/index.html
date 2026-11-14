@@ -6,8 +6,8 @@
   <meta name="format-detection" content="telephone=no">
   <meta name="theme-color" content="#3370FF">
   <title>iBPC 开发工作台 - 百胜集团人才发展与蓝筹数字化系统</title>
-  <link rel="stylesheet" href="/style.css?v=20261114q72">
-  <link rel="stylesheet" href="/mobile.css?v=20261114q72">
+  <link rel="stylesheet" href="/style.css?v=20261115q74">
+  <link rel="stylesheet" href="/mobile.css?v=20261115q74">
   <link rel="icon" type="image/png" sizes="32x32" href="/favicon-yumchina.png?v=20261102yum">
   <link rel="icon" type="image/png" sizes="64x64" href="/icons/icon-64.png?v=20261102yum">
   <link rel="icon" type="image/png" sizes="192x192" href="/icons/icon-192.png?v=20261102yum">
@@ -445,11 +445,16 @@
               </div>
               <div class="form-group">
                 <label for="conversationSummaryText">总结正文（最多 150 字）</label>
-                <textarea id="conversationSummaryText" rows="8" required></textarea>
+                <div class="summary-editor">
+                  <textarea id="conversationSummaryText" rows="8" aria-describedby="conversationSummaryStatus conversationSummaryCount" required></textarea>
+                  <div class="summary-editor-footer">
+                    <span id="conversationSummaryStatus" role="status" aria-live="polite"></span>
+                    <span id="conversationSummaryCount">0 / 150 字</span>
+                  </div>
+                </div>
               </div>
             </section>
           </div>
-          <p id="conversationSummaryStatus" role="status" aria-live="polite"></p>
           <div class="gl-form-actions">
             <button type="button" class="btn btn-secondary btn-sm" id="conversationSummaryClose">关闭</button>
             <button type="button" class="btn btn-secondary btn-sm" id="conversationSummaryGenerate">重新生成</button>
@@ -1078,8 +1083,8 @@
   </div>
 
   <script src="/file-preview.js"></script>
-  <script src="/app.js?v=20261114q72"></script>
-  <script src="/mobile.js?v=20261114q72"></script>
+  <script src="/app.js?v=20261115q74"></script>
+  <script src="/mobile.js?v=20261115q74"></script>
   <dialog id="pcAdminPromptDialog" class="pc-admin-dialog">
     <form method="dialog" id="pcAdminPromptForm">
       <h3 id="pcAdminPromptTitle">默认提示词</h3>

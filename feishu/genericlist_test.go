@@ -1,6 +1,7 @@
 package feishu
 
 import (
+	"encoding/json"
 	"net/http"
 	"net/http/httptest"
 	"sync/atomic"
@@ -123,5 +124,44 @@ func TestFetchGenericTableIncremental(t *testing.T) {
 	gotRev, changed, _, reused, err := b.FetchGenericTableIncremental("app1", "tbl1", "", cache)
 	if err != nil || gotRev != 12 || changed || len(reused) != 1 || reused[0].Fields["标题"] != "本地缓存标识" {
 		t.Fatalf("相同 last_modified_time 应复用缓存记录: rev=%d changed=%v recs=%+v err=%v", gotRev, changed, reused, err)
+	}
+}
+
+func TestGenericButtonLinks(t *testing.T) {
+	remote := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		switch r.URL.Path {
+		case "/open-apis/bitable/v1/apps/app1/tables/tbl1/fields":
+			_, _ = w.Write([]byte(`{"code":0,"data":{"items":[{"field_name":"开始处理","type":3001,"ui_type":"Button"},{"field_name":"打开文档","type":0,"ui_type":"Button"}]}}`))
+		case "/open-apis/bitable/v1/apps/app1/tables/tbl1/records/batch_get":
+			var body struct {
+				RecordIDs []string `json:"record_ids"`
+				WithURL   bool     `json:"with_shared_url"`
+			}
+			if r.Method != http.MethodPost || r.Header.Get("Authorization") == "" ||
+				json.NewDecoder(r.Body).Decode(&body) != nil || len(body.RecordIDs) != 1 || body.RecordIDs[0] != "rec1" || !body.WithURL {
+				t.Error("expected an authenticated lookup for one record")
+			}
+			_, _ = w.Write([]byte(`{"code":0,"data":{"records":[{"record_id":"rec1","shared_url":"https://team.feishu.cn/record/TestLink"}]}}`))
+		default:
+			http.NotFound(w, r)
+		}
+	}))
+	defer remote.Close()
+	cfg := newTestConfig(remote.URL)
+	b := NewBitableService(newUserAuthedClient(cfg), cfg)
+	fields, err := b.FetchGenericFields("app1", "tbl1")
+	if err != nil || len(fields) != 2 || !fields[0].ReadOnly || !fields[1].ReadOnly {
+		t.Fatalf("button schema = %+v, %v", fields, err)
+	}
+	item := genericListRecord(bitableRecordItem{RecordID: "rec1", Fields: map[string]any{
+		"开始处理": map[string]any{"action": "workflow", "url": "https://example.com/webhook"},
+		"打开文档": map[string]any{"action": "open_url", "url": "https://example.com/docs"},
+	}}, genericFieldTypes(fields))
+	if len(item.Fields) != 0 || item.Links["开始处理"] != "" || item.Links["打开文档"] != "https://example.com/docs" {
+		t.Fatalf("button display values = %+v", item)
+	}
+	got, err := b.RecordShareURL("app1", "tbl1", "rec1")
+	if err != nil || got != "https://team.feishu.cn/record/TestLink" {
+		t.Fatalf("record link = %s, %v", got, err)
 	}
 }

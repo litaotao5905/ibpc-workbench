@@ -9,10 +9,10 @@ const png = Buffer.from('iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAACklEQVR
   const errors=[];page.on('pageerror',e=>errors.push(e.message));
   const base=process.env.IBPC_URL || 'http://127.0.0.1:18154';
   if(process.env.IBPC_SESSION) await page.context().addCookies([{name:'ibpc_session',value:process.env.IBPC_SESSION,url:base}]);
-  const fields=[{name:'问题描述',type:1},{name:'处理意见',type:1},{name:'优先级',type:3,options:['P1','P2']},{name:'附件',type:17}];
+  const fields=[{name:'问题描述',type:1},{name:'处理意见',type:1},{name:'优先级',type:3,options:['P1','P2']},{name:'附件',type:17},{name:'开始处理',type:3001,ui_type:'Button'},{name:'打开文档',type:3001,ui_type:'Button'}];
   const def={id:'regression',name:'回归问题清单',editable:true,allow_dispatch:true,app_token:'baseTest',table_id:'tblTest'};
   const img={name:'image.png',url:'https://open.feishu.cn/open-apis/drive/v1/medias/testimage/download'};
-  let records=Array.from({length:50},(_,i)=>({record_id:'rec'+i,fields:{'问题描述':'已有记录'+i},images:{'附件':[img]}}));
+  let records=Array.from({length:50},(_,i)=>({record_id:'rec'+i,fields:{'问题描述':'已有记录'+i,'开始处理':'BUTTON_SEARCH_ONLY'},links:{'打开文档':'https://example.com/docs'},images:{'附件':[img]}}));
   let syncs=0,assists=0,saves=0,summaries=0;
   const data=()=>({list:def,fields,records,last_synced_at:new Date().toISOString(),last_error:'',syncing:false});
   await page.route('**/api/**',async route=>{
@@ -44,6 +44,7 @@ const png = Buffer.from('iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAACklEQVR
    if(p==='/api/media-proxy') {assert.equal(url.searchParams.get('url'),img.url);return route.fulfill({contentType:'image/png',body:png});}
    if(p==='/api/conversations/c1/summary'){
     summaries++;const b=req.postDataJSON();
+    await new Promise(resolve => setTimeout(resolve, 250));
     if(summaries===2)assert.match(b.instructions,/只保留结论/);
     assert.equal(b.action,'generate');return json({summary:summaries===1?'原因已定位，修复已验证。':'修复已验证。'});
    }
@@ -62,6 +63,22 @@ const png = Buffer.from('iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAACklEQVR
   await page.waitForFunction(()=>document.querySelector('#sbProjectSelect')?.value==='second');
   assert.equal(await sel.locator('option:checked').textContent(),'第二项目');
   await page.getByRole('button',{name:'回归问题清单',exact:true}).click();
+  // Button columns are opt-in, narrow, and excluded from text search and sorting.
+  assert.equal(await page.locator('#glHead th.gl-button-column').count(), 0);
+  await page.locator('#glBtnCols').click();
+  await page.locator('#glColPick [data-gl-col="开始处理"]').check();
+  await page.locator('#glColPick [data-gl-col="打开文档"]').check();
+  await page.locator('#glBtnCols').click();
+  const buttonHeaders = page.locator('#glHead th.gl-button-column');
+  assert.equal(await buttonHeaders.count(), 2);
+  assert.equal(await buttonHeaders.first().getAttribute('data-gl-sort'), null);
+  assert((await buttonHeaders.first().boundingBox()).width < 150);
+  const openRecord = page.locator('#glBody tr[data-rec="rec0"] a[aria-label="开始处理（前往飞书）"]');
+  assert.match(await openRecord.getAttribute('href'), /record-link\/rec0\?project_id=second$/);
+  assert.equal(await page.locator('#glBody tr[data-rec="rec0"] a[title="打开按钮链接"]').getAttribute('href'), 'https://example.com/docs');
+  await page.locator('#glSearch').fill('BUTTON_SEARCH_ONLY');
+  await page.getByText('没有匹配的记录', {exact:true}).waitFor();
+  await page.locator('#glSearch').fill('');
   const thumb=page.locator('#glBody .cell-thumb').first();
   await thumb.waitFor();await page.waitForFunction(()=>document.querySelector('#glBody .cell-thumb')?.naturalWidth>0);
   assert.match(await thumb.getAttribute('src'),/^\/api\/media-proxy\?/);
@@ -91,7 +108,12 @@ const png = Buffer.from('iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAACklEQVR
   // Exercise the same summary UI using a synthetic selected conversation.
   await page.evaluate(()=>{state.allConversations=[{id:'c1',source_items:[{list_id:'regression',record_id:'rec1',title:'已有记录1'}],title:'总结验收'}];state.selectedConvId='c1';renderTopicBinding();document.querySelector('#btnConversationSummary').click();});
   const summary=page.locator('#conversationSummaryDialog');await summary.waitFor({state:'visible'});
+  const editor = summary.locator('.summary-editor');
+  await editor.getByRole('status').filter({hasText:'正在读取话题消息并生成总结'}).waitFor();
+  assert.equal(await editor.locator('#conversationSummaryText').getAttribute('aria-busy'), 'true');
   await page.waitForFunction(()=>document.querySelector('#conversationSummaryText').value==='原因已定位，修复已验证。');
+  assert.equal(await editor.locator('#conversationSummaryCount').textContent(), `${Array.from('原因已定位，修复已验证。').length} / 150 字`);
+  assert.equal(await editor.getByRole('status').textContent(), '');
   await page.locator('#conversationSummaryInstructions').fill('只保留结论');await page.locator('#conversationSummaryRefine').click();
   await page.waitForFunction(()=>document.querySelector('#conversationSummaryText').value==='修复已验证。');
   assert.equal(await page.locator('#conversationSummaryField option').count(),3); // default + two writable text fields
@@ -99,6 +121,6 @@ const png = Buffer.from('iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAACklEQVR
   await page.setViewportSize({width:390,height:844});await page.locator('#glBtnCreate').click();
   const small=await modal.boundingBox();assert(small.x>=0 && small.x+small.width<=391);
   assert.deepEqual(errors,[]);
-  console.log('PASS: project names/switch; authenticated thumbnails/enlarge; two-panel desktop/mobile; image AI followup; attachment save; 50+ record sync/page navigation; summary refinement');
+  console.log('PASS: project names/switch; authenticated thumbnails/enlarge; two-panel desktop/mobile; image AI followup; attachment save; 50+ record sync/page navigation; summary refinement and inline progress; Feishu button column display and navigation');
  } finally {await browser.close();}
 })().catch(e=>{console.error(e);process.exitCode=1;});

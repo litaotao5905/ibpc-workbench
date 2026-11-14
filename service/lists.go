@@ -90,6 +90,15 @@ func (s *WorkbenchService) ListData(id string) (*model.ListCache, bool, error) {
 	return s.store.GetListCache(id), running, nil
 }
 
+// ListRecordShareURL queries the link with the active user's Feishu permissions.
+func (s *WorkbenchService) ListRecordShareURL(listID, recordID string) (string, error) {
+	def := s.GetListDef(listID)
+	if def == nil {
+		return "", ErrListNotFound
+	}
+	return s.bitableService.RecordShareURL(def.AppToken, def.TableID, recordID)
+}
+
 // ErrListNotFound 清单不存在
 var ErrListNotFound = errors.New("清单不存在")
 
@@ -557,7 +566,7 @@ var ErrListNotEditable = errors.New("该清单未开启编辑")
 // ListFieldEditable 清单字段能否在页面编辑：文本 / 数字 / 日期 / 单选，且不是多维表格里的只读字段
 // （创建时间、创建人、公式等由飞书生成，写不进去）。
 func ListFieldEditable(f model.ListField) bool {
-	if f.ReadOnly {
+	if f.ReadOnly || f.Type == 3001 || f.UIType == "Button" {
 		return false
 	}
 	switch f.Type {

@@ -61,6 +61,7 @@ func (m ChatMessage) MarshalJSON() ([]byte, error) {
 type AIChatOptions struct {
 	Temperature *float64
 	MaxTokens   int
+	NoThinking  bool // Disable provider reasoning when the visible response has a small token budget.
 	// Config 临时配置（测试连接用未保存的值）；nil 用已保存配置
 	Config *model.AIConfig
 }
@@ -252,8 +253,9 @@ type AIToolCall struct {
 
 // AIAssistantMessage 模型回复：文字与工具调用（二者可同时出现）
 type AIAssistantMessage struct {
-	Content   string       `json:"content"`
-	ToolCalls []AIToolCall `json:"tool_calls,omitempty"`
+	Content      string       `json:"content"`
+	FinishReason string       `json:"-"`
+	ToolCalls    []AIToolCall `json:"tool_calls,omitempty"`
 }
 
 // AIChatWithTools 带工具的对话调用。messages 为原样透传的消息数组（可含 assistant 的 tool_calls 与 role=tool 的结果）。
@@ -283,8 +285,10 @@ func (s *WorkbenchService) aiCompletion(ctx context.Context, messages any, tools
 	}
 	if tools != nil {
 		body["tools"] = tools
-		// DeepSeek thinking mode requires complete reasoning history in tool requests.
-		// Configuration chat stores only visible messages across turns.
+	}
+	// DeepSeek shares the completion budget between reasoning and visible output.
+	// Tool chat also stores only visible messages across turns.
+	if opts.NoThinking || tools != nil {
 		if upstream, err := url.Parse(cfg.BaseURL); err == nil && strings.EqualFold(upstream.Hostname(), "api.deepseek.com") {
 			body["thinking"] = map[string]string{"type": "disabled"}
 		}
@@ -309,7 +313,8 @@ func (s *WorkbenchService) aiCompletion(ctx context.Context, messages any, tools
 	raw, _ := io.ReadAll(io.LimitReader(resp.Body, 4<<20))
 	var out struct {
 		Choices []struct {
-			Message AIAssistantMessage `json:"message"`
+			Message      AIAssistantMessage `json:"message"`
+			FinishReason string             `json:"finish_reason"`
 		} `json:"choices"`
 		Error *struct {
 			Message string `json:"message"`
@@ -333,5 +338,7 @@ func (s *WorkbenchService) aiCompletion(ctx context.Context, messages any, tools
 	if len(out.Choices) == 0 {
 		return none, resp.StatusCode, errors.New("返回内容中没有 choices")
 	}
-	return out.Choices[0].Message, resp.StatusCode, nil
+	choice := out.Choices[0]
+	choice.Message.FinishReason = choice.FinishReason
+	return choice.Message, resp.StatusCode, nil
 }

@@ -41,7 +41,7 @@ func (h *Handler) projectRoute(pattern string, fn func(*Handler, http.ResponseWr
 	return func(w http.ResponseWriter, r *http.Request) {
 		id := strings.TrimSpace(r.Header.Get("X-Workbench-Project"))
 		if id == "" && r.Method == http.MethodGet &&
-			(pattern == "/api/media-proxy" || (pattern == "/api/conversations/" && strings.Contains(r.URL.Path, "/resources/"))) {
+			(pattern == "/api/media-proxy" || (pattern == "/api/lists/" && strings.Contains(r.URL.Path, "/record-link/")) || (pattern == "/api/conversations/" && strings.Contains(r.URL.Path, "/resources/"))) {
 			id = strings.TrimSpace(r.URL.Query().Get("project_id"))
 		}
 		if id == "" {

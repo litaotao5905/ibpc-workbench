@@ -7069,17 +7069,38 @@ function glFinishManualSync() {
   void loadListItems();
 }
 
+function glIsButtonField(f) {
+  return Number(f?.type) === 3001 || f?.ui_type === 'Button';
+}
+
+function glButtonLinkHTML(record, field, listId) {
+  const name = escapeHTML(field.name);
+  const direct = record.links?.[field.name] || '';
+  if (/^https?:\/\//i.test(direct) && isSafeUrl(direct)) {
+    return `<a class="gl-field-button" href="${escapeHTML(direct)}" target="_blank" rel="noopener noreferrer" title="打开按钮链接">${name}</a>`;
+  }
+  if (!listId || !record.record_id) return `<span class="gl-field-button">${name}</span>`;
+  const query = new URLSearchParams({project_id: state.currentProject?.id || 'default'});
+  const href = `/api/lists/${encodeURIComponent(listId)}/record-link/${encodeURIComponent(record.record_id)}?${query}`;
+  return `<a class="gl-field-button" href="${escapeHTML(href)}" target="_blank" rel="noopener noreferrer" title="前往飞书记录执行${name}" aria-label="${name}（前往飞书）">${name} ↗</a>`;
+}
+
 function glVisibleFields(d, listId = gl.id) {
   const fields = d?.fields || [];
   const saved = listId ? glLoadJSON(GL_COLS_KEY + listId, null) : null;
-  if (!Array.isArray(saved)) return fields;
-  const set = new Set(saved);
-  return fields.filter(f => set.has(f.name));
+  if (Array.isArray(saved?.fields)) {
+    const names = new Set(saved.fields);
+    return fields.filter(f => names.has(f.name));
+  }
+  // Older preferences included all button columns when saving unrelated choices.
+  const oldNames = Array.isArray(saved) ? new Set(saved) : null;
+  return fields.filter(f => !glIsButtonField(f) && (!oldNames || oldNames.has(f.name)));
 }
 
 // 列宽按飞书字段类型给建议的最小/最大宽度：内容短的不浪费横向空间，长文本最多到上限后省略号
 // （鼠标悬停有 title 全文），否则字段一多每列都被平均挤压、日期都折行。
 function glFieldColStyle(f) {
+  if (glIsButtonField(f)) return 'width:1%;min-width:64px';
   const t = Number(f && f.type);
   let min = 140, max = 320;
   switch (t) {
@@ -7106,6 +7127,9 @@ function glTitleField(def, fields) {
 
 // glCellHTML 「可配置清单」单元格：超链接渲染成可点击链接、附件里的图片渲染成缩略图（点击放大），其余仍是文本
 function glCellHTML(r, f) {
+  if (glIsButtonField(f)) {
+    return { cls: 'gl-cell gl-button-column', tip: '', html: glButtonLinkHTML(r, f, gl.id) };
+  }
   const v = r.fields?.[f.name] ?? '';
   const t = Number(f.type);
   if (t === 15 || f.ui_type === 'Url') {
@@ -7169,10 +7193,14 @@ function glRender(opts = {}) {
   const myName = getFilterName();
   const isMine = (r) => !!myName && String(r.fields?.[assignee] || '').split(/[,，、\s]+/).includes(myName);
   if (assignee && gl.mine) rows = rows.filter(({ r }) => isMine(r));
-  if (q) rows = rows.filter(({ r }) => Object.values(r.fields || {}).some(v => String(v).toLowerCase().includes(q)));
+  if (q) {
+    const buttons = new Set((d.fields || []).filter(glIsButtonField).map(f => f.name));
+    rows = rows.filter(({ r }) => Object.entries(r.fields || {}).some(([name, value]) =>
+      !buttons.has(name) && String(value).toLowerCase().includes(q)));
+  }
   const tree = glBuildTree(def, d.records || [], rows);
   if (tree) rows = tree;
-  if (!tree && sort && fields.some(f => f.name === sort.name)) {
+  if (!tree && sort && fields.some(f => f.name === sort.name && !glIsButtonField(f))) {
     const sign = sort.dir === 'desc' ? -1 : 1;
     rows.sort((a, b) => {
       const va = a.r.fields?.[sort.name] ?? '', vb = b.r.fields?.[sort.name] ?? '';
@@ -7199,6 +7227,7 @@ function glRender(opts = {}) {
   const glTableEl = document.getElementById('glTable');
   if (glTableEl) glTableEl.classList.toggle('no-dispatch', !dispatch);
   head.innerHTML = `<tr>${dispatch ? `<th class="th-sel"><input type="checkbox" id="glSelAll" title="全选当前筛选结果"${allOn ? ' checked' : ''}></th>` : ''}<th class="gl-seq">#</th>${fields.map(f => {
+    if (glIsButtonField(f)) return `<th class="gl-button-column" style="${glFieldColStyle(f)}">${escapeHTML(f.name)}</th>`;
     const on = sort && sort.name === f.name;
     const arrow = on ? (sort.dir === 'asc' ? ' ▲' : ' ▼') : '';
     return `<th class="th-sortable${on ? ' is-sorted' : ''}" data-gl-sort="${escapeHTML(f.name)}" title="点击排序" style="${glFieldColStyle(f)}">${escapeHTML(f.name)}${arrow}</th>`;
@@ -7263,7 +7292,7 @@ function glRenderColPick() {
   const fields = gl.data?.fields || [];
   const vis = new Set(glVisibleFields(gl.data).map(f => f.name));
   box.innerHTML = fields.length
-    ? fields.map(f => `<label><input type="checkbox" data-gl-col="${escapeHTML(f.name)}"${vis.has(f.name) ? ' checked' : ''}> ${escapeHTML(f.name)}</label>`).join('') + '<button type="button" class="btn btn-secondary btn-sm" data-gl-col-reset>恢复全部</button>'
+    ? fields.map(f => `<label><input type="checkbox" data-gl-col="${escapeHTML(f.name)}"${vis.has(f.name) ? ' checked' : ''}> ${escapeHTML(f.name)}</label>`).join('') + '<button type="button" class="btn btn-secondary btn-sm" data-gl-col-reset>恢复默认</button>'
     : '<div class="gl-empty">同步后才有字段</div>';
 }
 
@@ -7311,7 +7340,7 @@ function glEditFieldKind(f) {
 }
 
 function glIsFieldEditable(f) {
-  if (!f || f.read_only) return false;
+  if (!f || f.read_only || glIsButtonField(f)) return false;
   if ([1, 2, 3, 5].includes(Number(f.type))) return true;
   return ['Text', 'Number', 'SingleSelect', 'DateTime'].includes(f.ui_type);
 }
@@ -7856,7 +7885,7 @@ function bindGenericLists() {
   });
   pick?.addEventListener('change', () => {
     const names = Array.from(pick.querySelectorAll('[data-gl-col]:checked')).map(i => i.dataset.glCol);
-    glSaveJSON(GL_COLS_KEY + gl.id, names);
+    glSaveJSON(GL_COLS_KEY + gl.id, {fields: names});
     glRender();
   });
   document.addEventListener('click', () => { if (pick) pick.hidden = true; });
@@ -7993,6 +8022,7 @@ function bindConversationSummary() {
   const fieldSelect = document.getElementById('conversationSummaryField');
   const text = document.getElementById('conversationSummaryText');
   const status = document.getElementById('conversationSummaryStatus');
+  const countLabel = document.getElementById('conversationSummaryCount');
   const generate = document.getElementById('conversationSummaryGenerate');
   const apply = document.getElementById('conversationSummaryApply');
   let request = 0;
@@ -8006,7 +8036,11 @@ function bindConversationSummary() {
     document.getElementById('conversationSummaryRefine').disabled = !!busy;
     fieldSelect.disabled = busy === 'apply';
     apply.disabled = !!busy || count === 0 || count > 150;
-    text.disabled = !!busy;
+    text.readOnly = !!busy;
+    text.setAttribute('aria-busy', String(busy === 'generate'));
+    countLabel.textContent = count + ' / 150 字';
+    countLabel.hidden = busy === 'generate';
+    countLabel.classList.toggle('is-invalid', count > 150);
     target.disabled = busy === 'apply';
     document.getElementById('conversationSummaryClose').disabled = busy === 'apply';
     text.setCustomValidity(count > 150 ? '总结正文最多 150 字' : '');
@@ -8040,7 +8074,7 @@ function bindConversationSummary() {
         text.value = json.data.summary;
         aiFormChat('conversationSummaryChat', 'assistant', text.value);
         document.getElementById('conversationSummaryInstructions').value = '';
-        status.textContent = Array.from(text.value).length + ' / 150 字';
+        status.textContent = '';
       } else {
         dialog.close();
         showToast('会话总结已写入多维表格', 'success');
@@ -8067,6 +8101,7 @@ function bindConversationSummary() {
     }
     convId = conv.id;
     busy = '';
+    status.textContent = '';
     text.value = '';
     document.getElementById('conversationSummaryInstructions').value = '';
     document.getElementById('conversationSummaryChat').replaceChildren();
@@ -8092,10 +8127,7 @@ function bindConversationSummary() {
   });
   generate.addEventListener('click', () => void submit('generate'));
   document.getElementById('conversationSummaryRefine').addEventListener('click', () => void submit('generate'));
-  text.addEventListener('input', () => {
-    status.textContent = Array.from(text.value.trim()).length + ' / 150 字';
-    update();
-  });
+  text.addEventListener('input', update);
   form.addEventListener('submit', (e) => {
     e.preventDefault();
     void submit('apply');
@@ -8713,7 +8745,8 @@ function srcDetailData(listId) {
   });
   return null;
 }
-function detailReadonlyValueHTML(rec, f) {
+function detailReadonlyValueHTML(rec, f, listId) {
+  if (glIsButtonField(f)) return glButtonLinkHTML(rec, f, listId);
   const v = String(rec.fields?.[f.name] ?? '').trim();
   const t = Number(f.type);
   if (t === 15 || f.ui_type === 'Url') {
@@ -8756,7 +8789,7 @@ function srcItemsDetailHTML(items) {
             const inputId = `detailField_${fi}`;
             return `<div class="detail-kv src-kv src-kv-editable"><label class="detail-k" for="${escapeHTML(inputId)}">${escapeHTML(f.name)}</label><div class="src-v">${glFieldInputHTML(f, cur, 'data-detail-edit-name', 'detail-inline-input', inputId)}</div></div>`;
           }
-          return `<div class="detail-kv src-kv"><span class="detail-k">${escapeHTML(f.name)}</span><span class="src-v">${detailReadonlyValueHTML(rec, f)}</span></div>`;
+          return `<div class="detail-kv src-kv"><span class="detail-k">${escapeHTML(f.name)}</span><span class="src-v">${detailReadonlyValueHTML(rec, f, it.list_id)}</span></div>`;
         }).join('');
         if (canEdit && editableCount > 0) {
           state.detailInlineInitial = { listId: it.list_id, recordId: it.record_id, values: initialValues };

@@ -72,7 +72,7 @@ func (b *BitableService) ResolveWikiNode(node string) (string, error) {
 }
 
 // readOnlyFieldTypes 公式、查找引用、创建/修改时间与人、自动编号
-var readOnlyFieldTypes = map[int]bool{19: true, 20: true, 1001: true, 1002: true, 1003: true, 1004: true, 1005: true}
+var readOnlyFieldTypes = map[int]bool{19: true, 20: true, 1001: true, 1002: true, 1003: true, 1004: true, 1005: true, 3001: true}
 
 // FetchGenericFields reads the field definitions of a configured list.
 func (b *BitableService) FetchGenericFields(appToken, tableID string) ([]model.ListField, error) {
@@ -84,7 +84,7 @@ func (b *BitableService) FetchGenericFields(appToken, tableID string) ([]model.L
 	for _, d := range defs {
 		fields = append(fields, model.ListField{
 			Name: d.FieldName, Type: d.Type, UIType: d.UIType, Primary: d.IsPrimary,
-			ReadOnly: readOnlyFieldTypes[d.Type], Options: d.optionNames(),
+			ReadOnly: readOnlyFieldTypes[d.Type] || d.UIType == "Button", Options: d.optionNames(),
 		})
 	}
 	return fields, nil
@@ -194,6 +194,9 @@ func genericFieldTypes(fields []model.ListField) map[string]int {
 	types := make(map[string]int, len(fields))
 	for _, field := range fields {
 		types[field.Name] = field.Type
+		if field.UIType == "Button" {
+			types[field.Name] = 3001
+		}
 	}
 	return types
 }
@@ -219,12 +222,18 @@ func cellLinkIDs(v interface{}) []string {
 func genericListRecord(it bitableRecordItem, types map[string]int) model.ListRecord {
 	rec := model.ListRecord{RecordID: it.RecordID, LastModifiedTime: it.LastModifiedTime, Fields: map[string]string{}}
 	for k, v := range it.Fields {
-		if s := FormatCellValue(v, types[k]); s != "" {
-			rec.Fields[k] = s
+		if types[k] != 3001 {
+			if s := FormatCellValue(v, types[k]); s != "" {
+				rec.Fields[k] = s
+			}
 		}
 		switch types[k] {
-		case 15: // 超链接：页面渲染成可点击链接
-			if link := cellHyperlink(v); link != "" {
+		case 15, 3001: // 只有接口明确返回链接时，才在页面上直接打开
+			link := cellHyperlink(v)
+			if types[k] == 3001 {
+				link = buttonCellLink(v)
+			}
+			if link != "" {
 				if rec.Links == nil {
 					rec.Links = map[string]string{}
 				}
@@ -247,6 +256,67 @@ func genericListRecord(it bitableRecordItem, types map[string]int) model.ListRec
 		}
 	}
 	return rec
+}
+
+// A button value can expose a resolved URL. An automation/action configuration
+// without an explicit URL is left to Feishu so its configured effects still run.
+func buttonCellLink(value any) string {
+	switch v := value.(type) {
+	case map[string]any:
+		action, _ := v["action"].(string)
+		if action != "" && action != "open_url" && action != "open_link" {
+			return ""
+		}
+		for _, key := range []string{"link", "url"} {
+			if raw, ok := v[key].(string); ok && isHTTPURL(raw) {
+				return strings.TrimSpace(raw)
+			}
+		}
+		return buttonCellLink(v["value"])
+	case []any:
+		if len(v) == 1 {
+			return buttonCellLink(v[0])
+		}
+	}
+	return ""
+}
+
+func (b *BitableService) RecordShareURL(appToken, tableID, recordID string) (string, error) {
+	path := fmt.Sprintf("/open-apis/bitable/v1/apps/%s/tables/%s/records/batch_get",
+		url.PathEscape(appToken), url.PathEscape(tableID))
+	body := map[string]any{"record_ids": []string{recordID}, "with_shared_url": true}
+	raw, err := b.client.DoUserRequest("POST", path, body)
+	if err != nil {
+		return "", requestErr("飞书记录链接", err)
+	}
+	var response struct {
+		Code int `json:"code"`
+		Data struct {
+			Records []struct {
+				RecordID string `json:"record_id"`
+				URL      string `json:"shared_url"`
+			} `json:"records"`
+		} `json:"data"`
+	}
+	if err := json.Unmarshal(raw, &response); err != nil {
+		return "", err
+	}
+	for _, record := range response.Data.Records {
+		if response.Code == 0 && record.RecordID == recordID && IsFeishuRecordURL(record.URL) {
+			return record.URL, nil
+		}
+	}
+	return "", fmt.Errorf("飞书未返回可访问的记录链接（错误码 %d）", response.Code)
+}
+
+func IsFeishuRecordURL(raw string) bool {
+	u, err := url.Parse(raw)
+	if err != nil || u.Scheme != "https" || u.User != nil || u.Port() != "" || !strings.HasPrefix(u.Path, "/record/") {
+		return false
+	}
+	host := strings.ToLower(u.Hostname())
+	return host == "feishu.cn" || strings.HasSuffix(host, ".feishu.cn") ||
+		host == "larksuite.com" || strings.HasSuffix(host, ".larksuite.com")
 }
 
 // cellHyperlink 取超链接字段的地址：正常值是 {link,text}；公式/查找引用外层还有 {type,value}。
