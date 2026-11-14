@@ -103,22 +103,31 @@ func (s *WorkbenchService) GenerateConversationSummary(ctx context.Context, acto
 		facts += "\n用户的整理要求与待改稿（只能调整表达，不能改变会话事实）：\n" + guidance
 	}
 	prompt := summaryPrompt
+	input := facts
 	budget := 1024
-	for attempt := 0; attempt < 2; attempt++ {
+	for attempt := 0; attempt < 3; attempt++ {
 		out, _, err := s.aiCompletion(ctx, []ChatMessage{
 			{Role: "system", Content: prompt},
-			{Role: "user", Content: facts},
+			{Role: "user", Content: input},
 		}, nil, AIChatOptions{MaxTokens: budget, NoThinking: true})
 		if err != nil {
 			return "", err
 		}
 		reply := strings.TrimSpace(out.Content)
+		count := utf8.RuneCountInString(reply)
 		switch {
 		case !isCompleteSummary(out.FinishReason, reply):
-			prompt = summaryPrompt + "\n上一轮未返回完整内容。请重新阅读消息，用 1 到 3 句完整的话写出确切的处理事实。"
+			log.Printf("会话总结生成不完整：第 %d 次，结束原因=%q，正文=%d 字", attempt+1, out.FinishReason, count)
+			if attempt == 1 && budget == 2048 {
+				return "", ErrSummaryIncomplete
+			}
+			prompt = summaryPrompt + "\n用 1 到 3 句完整的话写出确切的处理事实，正文控制在 80 至 110 字。"
+			input = facts
 			budget = 2048
-		case utf8.RuneCountInString(reply) > 150:
-			prompt = summaryPrompt + "\n这次请压缩背景，控制在 100 至 140 字，保留明确的处理结果。"
+		case count > 150:
+			log.Printf("会话总结生成超长：第 %d 次，正文=%d 字", attempt+1, count)
+			prompt = summaryPrompt + "\n压缩下方初稿，正文控制在 80 至 110 字，只保留主要问题、处理办法和最近结果。"
+			input = "待压缩初稿：\n" + reply
 		default:
 			return reply, nil
 		}

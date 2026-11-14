@@ -51,6 +51,8 @@ func TestConversationSummaryGenerate(t *testing.T) {
 				t.Errorf("unexpected transcript: %q", transcript)
 			}
 			result = strings.Repeat("长", 151)
+		} else if !strings.Contains(input.Messages[1].Content, strings.Repeat("长", 151)) {
+			t.Error("overlong draft must be compressed without replaying the full conversation")
 		}
 		_ = json.NewEncoder(w).Encode(map[string]any{"choices": []any{map[string]any{"message": ChatMessage{Content: result}}}})
 	}))
