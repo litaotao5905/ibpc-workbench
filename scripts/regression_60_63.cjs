@@ -375,6 +375,7 @@ const staticServer = http.createServer((req, res) => {
     await page.click('#btnProjAdminAdd');
     await page.fill('#projFName', '测试项目');
     await page.fill('#projGroupSearch', '泰和');
+    await page.locator('#projGroupCandidates [data-lookup-id="oc_search_match"]').waitFor();
     assert.equal(await page.locator('#projGroupCandidates button').count(), 2);
     assert.equal(await page.locator('#projGroupCandidates [data-lookup-id="oc_search_used"]').isDisabled(), true);
     await page.locator('#projGroupCandidates [data-lookup-id="oc_search_match"]').click();
