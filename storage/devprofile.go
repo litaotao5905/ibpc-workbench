@@ -23,6 +23,7 @@ func cloneDevProfile(p *model.DeveloperProfile) *model.DeveloperProfile {
 	cp := *p
 	cp.CustomEnv = maps.Clone(p.CustomEnv)
 	cp.Repos = slices.Clone(p.Repos)
+	cp.Server.Credentials = slices.Clone(p.Server.Credentials)
 	return &cp
 }
 

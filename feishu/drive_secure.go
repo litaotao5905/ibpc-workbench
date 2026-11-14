@@ -189,43 +189,8 @@ func checkBizCode(respBytes []byte, err error) error {
 func (s *DriveSecureService) appendDocContent(docToken, text string) error {
 	path := fmt.Sprintf("/open-apis/docx/v1/documents/%s/blocks/%s/children", url.PathEscape(docToken), url.PathEscape(docToken))
 
-	lines := strings.Split(strings.ReplaceAll(text, "\r\n", "\n"), "\n")
-	children := make([]map[string]interface{}, 0, len(lines))
-	for _, line := range lines {
-		// 空行不生成空 text_run（飞书可能拒绝空内容），段落间距由多个 block 体现
-		if strings.TrimSpace(line) == "" {
-			continue
-		}
-		children = append(children, map[string]interface{}{
-			"block_type": 2, // Text block
-			"text": map[string]interface{}{
-				"elements": []map[string]interface{}{
-					{
-						"text_run": map[string]interface{}{
-							"content": line,
-						},
-					},
-				},
-			},
-		})
-	}
-
-	// 单次创建子块数量有上限（50），分批写入
-	const batchSize = 50
-	for start := 0; start < len(children); start += batchSize {
-		end := start + batchSize
-		if end > len(children) {
-			end = len(children)
-		}
-		body := map[string]interface{}{
-			"children": children[start:end],
-		}
-		respBytes, err := s.client.DoUserRequest("POST", path, body)
-		if cErr := checkBizCode(respBytes, err); cErr != nil {
-			return cErr
-		}
-	}
-	return nil
+	body := map[string]any{"children": []any{devDocTextBlock(text)}}
+	return s.devDocRequest("POST", path, body, nil)
 }
 
 // buildDocContent 私密文档正文：仅包含开发者本人的开发机与 Git 连接信息，不含任何任务信息（输出须确定，供 ContentHash 比较）
@@ -240,10 +205,8 @@ func buildDocContent(dev *model.DeveloperProfile) string {
 【开发机】：
 - 主机 IP / 域名: %s
 - SSH 端口: %d
-- SSH 账号: %s
-- SSH 密码: %s
-- SSH 私钥: %s
 - 远程工作根目录: %s
+%s
 
 【Git 代码仓】：
 %s
@@ -251,10 +214,31 @@ func buildDocContent(dev *model.DeveloperProfile) string {
 %s
 --------------------------------------------------`,
 		dev.DeveloperName, dev.EmployeeID,
-		dev.Server.Host, dev.Server.Port, dev.Server.Username, dev.Server.Password, dev.Server.SSHKey, dev.Server.WorkDir,
+		dev.Server.Host, dev.Server.Port, dev.Server.WorkDir, formatServerCredentials(dev.Server),
 		formatRepos(dev),
 		formatCustomEnv(dev.CustomEnv),
 	)
+}
+
+func formatServerCredentials(server model.ServerProfile) string {
+	var b strings.Builder
+	for i, entry := range server.CredentialEntries() {
+		name := strings.TrimSpace(entry.Name)
+		if name == "" {
+			name = fmt.Sprintf("登录方式 %d", i+1)
+		}
+		fmt.Fprintf(&b, "%s\n- SSH 账号: %s\n", name, entry.Username)
+		switch entry.Type {
+		case model.ServerAuthPassword:
+			fmt.Fprintf(&b, "- SSH 密码: %s\n", entry.Password)
+		case model.ServerAuthSSHKey:
+			fmt.Fprintf(&b, "- SSH 私钥: %s\n", entry.SSHKey)
+		}
+	}
+	if b.Len() == 0 {
+		return "（未配置登录凭据）"
+	}
+	return strings.TrimSuffix(b.String(), "\n")
 }
 
 // formatRepos 私密文档里的仓库清单：多个仓库逐个列出，标出默认仓库与名称（群话题里只会提到名称）

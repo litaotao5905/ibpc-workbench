@@ -165,7 +165,7 @@ var ccItems = []*ccItem{
 		Desc:   "本人默认开发机（SSH）与 Git 仓库，发起会话时可附带给呆呆鸟",
 		Fields: "developer_name、employee_id；server：host、port、username、password（敏感）、ssh_key（敏感）、work_dir；repos：仓库数组，每项 id、name、default、repo_url、username、token（敏感）、branch（改仓库时整组提交，保留原 id）。",
 		Get:    "/api/personal-config", DataPath: []string{"data"},
-		Update:   &ccOp{Method: http.MethodPut, Path: "/api/personal-config"},
+		Update:   &ccOp{Method: http.MethodPut, Path: "/api/personal-config", Body: ccDeveloperBody},
 		Settings: "personal:projectCfg",
 		Status: func(v any) (string, string) {
 			m, _ := v.(map[string]any)
@@ -182,7 +182,7 @@ var ccItems = []*ccItem{
 		Desc:   "本人在当前项目的个人开发机（SSH）与 Git 仓库",
 		Fields: "结构同「默认开发机与 Git」。",
 		Get:    "/api/project-profile", DataPath: []string{"data"},
-		Update:   &ccOp{Method: http.MethodPut, Path: "/api/project-profile"},
+		Update:   &ccOp{Method: http.MethodPut, Path: "/api/project-profile", Body: ccDeveloperBody},
 		Settings: "personal:projectCfg",
 		Status: func(v any) (string, string) {
 			m, _ := v.(map[string]any)
@@ -224,6 +224,14 @@ var ccItems = []*ccItem{
 		Settings: "personal:projectCfg",
 		Status:   countStatus("个 Skill"),
 	},
+}
+
+// SSH 登录方式列表由本人在个人中心维护。配置助手的旧字段仍能更新相应登录方式。
+func ccDeveloperBody(body map[string]any, _ string) map[string]any {
+	if server, ok := body["server"].(map[string]any); ok {
+		delete(server, "credentials")
+	}
+	return body
 }
 
 func ccItemByID(id string) *ccItem {

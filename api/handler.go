@@ -205,6 +205,7 @@ func (h *Handler) RegisterRoutes(mux *http.ServeMux) {
 
 		// 本人私密开发信息云文档（开发机 / Git 连接信息，仅本人可见）
 		{"/api/dev-doc", (*Handler).handleDevDoc, false},
+		{"/api/dev-doc/save", (*Handler).handleSaveDevDoc, false},
 		{"/api/dev-doc/rotate", (*Handler).handleRotateDevDoc, false},
 	}
 	for _, rt := range routes {
@@ -475,7 +476,7 @@ func (h *Handler) serviceError(w http.ResponseWriter, status int, prefix string,
 		// 话题在飞书里已不存在 / 个人授权与登录人不一致：请求本身没问题，但当前状态下做不了
 		h.error(w, http.StatusConflict, err.Error())
 		return
-	case errors.Is(err, service.ErrDevProfileEmpty), errors.Is(err, service.ErrNoActor), errors.Is(err, service.ErrCrossListItems):
+	case errors.Is(err, service.ErrDevProfileEmpty), errors.Is(err, service.ErrNoActor), errors.Is(err, service.ErrCrossListItems), errors.Is(err, model.ErrServerCredentials):
 		h.error(w, http.StatusBadRequest, err.Error())
 		return
 	}

@@ -2956,3 +2956,15 @@ button.dev-secure-pill:hover { background: var(--bg-hover); }
 .pm-candidates button:focus, .pm-candidates button:hover { background: var(--bg-hover); }
 .pm-candidates button:disabled { opacity: .55; cursor: default; }
 .pm-candidates .ws-hint { padding: 8px 12px; }
+.server-credential {
+  min-width: 0;
+  padding: 12px;
+  border: 1px solid var(--border);
+  border-radius: var(--radius-sm, 6px);
+}
+.server-credential legend { padding: 0 5px; color: var(--text-2); }
+.server-credential .form-group[hidden] { display: none; }
+.server-credential button { margin-top: 8px; }
+#pcDevDocSection .dev-doc-card { margin-top: 10px; flex-wrap: wrap; }
+#pcDevDocSection .dev-doc-main { overflow-wrap: anywhere; }
+#pcDevDocAuthorize[hidden] { display: none; }

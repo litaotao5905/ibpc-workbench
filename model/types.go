@@ -31,12 +31,13 @@ type BitableField struct {
 
 // ServerProfile 个人专属开发机配置
 type ServerProfile struct {
-	Host     string `yaml:"host" json:"host"`         // 主机IP或内网域名
-	Port     int    `yaml:"port" json:"port"`         // SSH端口 (默认 22)
-	Username string `yaml:"username" json:"username"` // SSH 登录用户名
-	Password string `yaml:"password" json:"password"` // 登录密码 (仅通过私密云文档授权呆呆鸟)
-	SSHKey   string `yaml:"ssh_key" json:"ssh_key"`   // 私钥路径或内容
-	WorkDir  string `yaml:"work_dir" json:"work_dir"` // 远程工作根目录
+	Host        string             `yaml:"host" json:"host"`                         // 主机IP或内网域名
+	Port        int                `yaml:"port" json:"port"`                         // SSH端口 (默认 22)
+	Username    string             `yaml:"username" json:"username"`                 // SSH 登录用户名
+	Password    string             `yaml:"password" json:"password"`                 // 登录密码 (仅通过私密云文档授权呆呆鸟)
+	SSHKey      string             `yaml:"ssh_key" json:"ssh_key"`                   // 私钥路径或内容
+	Credentials []ServerCredential `yaml:"credentials,omitempty" json:"credentials"` // nil 表示旧版单账号配置
+	WorkDir     string             `yaml:"work_dir" json:"work_dir"`                 // 远程工作根目录
 }
 
 // GitProfile 个人代码仓账号与鉴权配置（一个仓库一份）
@@ -359,12 +360,13 @@ type SendMessageReq struct {
 
 // DevDocRecord 已创建的个人开发机/Git 凭据私密云文档（仅开发者本人可见），凭据未变化时复用同一份文档
 type DevDocRecord struct {
-	Token       string    `json:"token"`                   // 云文档 Token
-	URL         string    `json:"url"`                     // 云文档链接
-	Hash        string    `json:"hash"`                    // 生成文档时开发者凭据内容摘要（feishu.DevProfileHash），变化才新建
-	OwnerOpenID string    `json:"owner_open_id,omitempty"` // 创建时的授权用户 Open ID，换人授权后不复用
-	Mock        bool      `json:"mock,omitempty"`          // 是否为离线/mock 模式生成的模拟文档（与真实模式互不复用）
-	CreatedAt   time.Time `json:"created_at"`              // 创建时间
+	Token        string    `json:"token"`                   // 云文档 Token
+	URL          string    `json:"url"`                     // 云文档链接
+	Hash         string    `json:"hash"`                    // 生成文档时开发者凭据内容摘要（feishu.DevProfileHash），变化才新建
+	OwnerOpenID  string    `json:"owner_open_id,omitempty"` // 创建时的授权用户 Open ID，换人授权后不复用
+	Mock         bool      `json:"mock,omitempty"`          // 是否为离线/mock 模式生成的模拟文档（与真实模式互不复用）
+	UserSelected bool      `json:"user_selected,omitempty"` // 用户选定的文档不得被自动替换或删除
+	CreatedAt    time.Time `json:"created_at"`              // 创建时间
 }
 
 // UpdateTaskStatusReq 修改开发任务状态请求体

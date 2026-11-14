@@ -71,6 +71,7 @@ type WorkbenchService struct {
 
 	// createDevDoc 创建个人凭据私密云文档（默认 driveSecure.CreateEncryptedDevEnvDoc；测试可替换以避免依赖真实飞书）
 	createDevDoc func(task *model.Task, dev *model.DeveloperProfile) (*feishu.SecureDocResult, error)
+	updateDevDoc func(token, url, owner string, dev *model.DeveloperProfile) (*feishu.SecureDocResult, error)
 	// deleteDevDoc 删除旧的私密云文档（默认 driveSecure.DeleteDoc；测试可替换）
 	deleteDevDoc func(token string) error
 	// devDocMu 串行化「检查复用/新建/保存」凭据文档，避免并发发起时重复新建
@@ -206,6 +207,7 @@ func newWorkbenchService(cfg *config.AppConfig, store, accounts *storage.Store, 
 		driveSecure:    driveSecureSvc,
 		simulator:      sim,
 		createDevDoc:   driveSecureSvc.CreateEncryptedDevEnvDoc,
+		updateDevDoc:   driveSecureSvc.UpdateDevEnvDoc,
 		deleteDevDoc:   driveSecureSvc.DeleteDoc,
 		threadLastRun:  make(map[string]time.Time),
 		threadRunning:  make(map[string]bool),
@@ -615,7 +617,7 @@ func (s *WorkbenchService) RotateDevDoc(openID string) (warning string, err erro
 	if err := s.store.SaveDevDoc(openID, rec); err != nil {
 		return "", err
 	}
-	if old == nil || old.Token == "" || old.Token == rec.Token || old.Mock || s.deleteDevDoc == nil {
+	if old == nil || old.Token == "" || old.Token == rec.Token || old.Mock || old.UserSelected || s.deleteDevDoc == nil {
 		return "", nil
 	}
 	if delErr := s.deleteDevDoc(old.Token); delErr != nil {

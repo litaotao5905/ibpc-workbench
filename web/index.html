@@ -574,7 +574,7 @@
 
               <section class="form-section">
                 <h4 class="form-section-title">个人开发机</h4>
-                <small class="form-hint dev-doc-hint">连接信息只写入你本人的私密云文档，不会出现在群聊中；文档链接在「飞书个人授权」页签的「私密云文档」中维护。</small>
+                <small class="form-hint dev-doc-hint">连接信息保存在个人配置中，可写入下方的私密云文档。</small>
                 <div class="form-grid-2">
                   <div class="form-group">
                     <label for="cfgServerHost">开发机 IP / 域名</label>
@@ -584,20 +584,16 @@
                     <label for="cfgServerPort">SSH 端口</label>
                     <input type="number" id="cfgServerPort" placeholder="22" />
                   </div>
-                  <div class="form-group">
-                    <label for="cfgServerUsername">SSH 登录账号</label>
-                    <input type="text" id="cfgServerUsername" placeholder="例如: work 或 root" />
-                  </div>
-                  <div class="form-group">
-                    <label for="cfgServerPassword">SSH 登录密码</label>
-                    <input type="password" id="cfgServerPassword" placeholder="保持不变请留空" />
-                  </div>
-                  <div class="form-group"><label for="cfgServerSSHKey">SSH 私钥</label><textarea id="cfgServerSSHKey" rows="2" autocomplete="off" placeholder="保持不变请留空"></textarea></div>
                   <div class="form-group span-2">
                     <label for="cfgServerWorkDir">远程工作目录</label>
                     <input type="text" id="cfgServerWorkDir" placeholder="例如: /home/work/workspace/ibpc-project" />
                   </div>
                 </div>
+                <div class="form-section-head">
+                  <h4 class="form-section-title">SSH 登录凭据</h4>
+                  <button type="button" class="btn btn-sm btn-secondary" id="cfgAddCredential">添加凭据</button>
+                </div>
+                <div class="repo-list" id="cfgCredentials"></div>
               </section>
 
               <section class="form-section">
@@ -607,6 +603,23 @@
                 </div>
                 <small class="form-hint">可配置多个仓库，其中一个为默认。新建会话时可勾选本次涉及的仓库，群话题里只出现仓库名称，地址与凭据只写入私密云文档。</small>
                 <div class="repo-list" id="cfgRepoList"></div>
+              </section>
+
+              <section class="form-section" id="pcDevDocSection">
+                <h4 class="form-section-title">私密云文档</h4>
+                <div class="form-group">
+                  <label for="pcDevDocURL">指定已有飞书文档</label>
+                  <input type="url" id="pcDevDocURL" placeholder="https://你的组织.feishu.cn/docx/..." autocomplete="off" />
+                  <small class="form-hint">留空时使用当前文档，首次操作会生成新文档。指定文档须由你本人拥有、关闭链接分享且无协作者。</small>
+                </div>
+                <div class="dev-doc-card">
+                  <div class="dev-doc-main">
+                    <span class="dev-doc-label">本项目文档</span>
+                    <span class="dev-doc-status" id="pcDevDocStatus" role="status">正在查询…</span>
+                  </div>
+                  <button type="button" class="btn btn-sm btn-secondary" id="pcDevDocSave" disabled>生成文档</button>
+                  <button type="button" class="btn btn-sm btn-secondary" id="pcDevDocAuthorize" hidden>授权文档更新</button>
+                </div>
               </section>
             </div>
                   </div>

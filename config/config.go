@@ -563,6 +563,7 @@ func (c *AppConfig) ToSafeWeb() SafeConfigForWeb {
 func MaskDeveloperProfile(dev model.DeveloperProfile) model.DeveloperProfile {
 	dev.Server.Password = maskSecret(dev.Server.Password)
 	dev.Server.SSHKey = maskSecret(dev.Server.SSHKey)
+	dev.Server.Credentials = maskServerCredentials(dev.Server.Credentials)
 	dev.Git.Token = maskSecret(dev.Git.Token)
 	if dev.Repos != nil {
 		repos := make([]model.GitProfile, len(dev.Repos))
@@ -598,14 +599,8 @@ func MergeDeveloperProfile(old, req model.DeveloperProfile) model.DeveloperProfi
 	if req.Server.Port > 0 {
 		out.Server.Port = req.Server.Port
 	}
-	setIfNonEmpty(&out.Server.Username, req.Server.Username)
 	setIfNonEmpty(&out.Server.WorkDir, req.Server.WorkDir)
-	if !isUnchangedSecret(req.Server.Password) {
-		out.Server.Password = req.Server.Password
-	}
-	if !isUnchangedSecret(req.Server.SSHKey) {
-		out.Server.SSHKey = req.Server.SSHKey
-	}
+	mergeServerCredentials(&out.Server, old.Server, req.Server)
 
 	out.Repos = append([]model.GitProfile(nil), old.Repos...)
 	out.NormalizeRepos() // 旧版单仓库先迁移成列表

@@ -25,6 +25,9 @@ func (s *WorkbenchService) SaveDevProfile(actor Actor, req model.DeveloperProfil
 	if actor.OpenID == "" {
 		return model.DeveloperProfile{}, ErrNoActor
 	}
+	if err := model.ValidateServerCredentials(req.Server.Credentials); err != nil {
+		return model.DeveloperProfile{}, err
+	}
 	merged := config.MergeDeveloperProfile(s.GetDevProfile(actor.OpenID), req)
 	merged.FeishuOpenID = actor.OpenID // 画像只属于它的主人，不接受页面提交的归属
 	if strings.TrimSpace(merged.DeveloperName) == "" {
@@ -57,6 +60,9 @@ func (s *WorkbenchService) SaveProjectDevProfile(actor Actor, req model.Develope
 			_ = s.store.SaveProjectDevProfile(actor.OpenID, nil)
 		}
 		return saved, err
+	}
+	if err := model.ValidateServerCredentials(req.Server.Credentials); err != nil {
+		return model.DeveloperProfile{}, err
 	}
 	old := s.GetProjectDevProfile(actor.OpenID)
 	next := config.MergeDeveloperProfile(old, req)

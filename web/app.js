@@ -266,8 +266,6 @@ const el = {
   btnSaveAllSettings: document.getElementById('btnSaveAllSettings'),
   cfgServerHost: document.getElementById('cfgServerHost'),
   cfgServerPort: document.getElementById('cfgServerPort'),
-  cfgServerUsername: document.getElementById('cfgServerUsername'),
-  cfgServerPassword: document.getElementById('cfgServerPassword'),
   cfgServerWorkDir: document.getElementById('cfgServerWorkDir'),
   cfgRepoList: document.getElementById('cfgRepoList'),
   dispRepoGroup: document.getElementById('dispRepoGroup'),
@@ -6065,13 +6063,177 @@ async function loadPersonalSettings() {
   return loadProjectProfile();
 }
 
+function legacyServerCredentials(server) {
+  if (Array.isArray(server.credentials)) return server.credentials;
+  const entries = [];
+  if (server.password || (server.username && !server.ssh_key)) {
+    entries.push({id: 'legacy-password', type: 'password', username: server.username, password: server.password});
+  }
+  if (server.ssh_key) {
+    entries.push({id: 'legacy-key', type: 'ssh_key', username: server.username, ssh_key: server.ssh_key});
+  }
+  return entries;
+}
+
+function renderServerCredentials(server) {
+  const list = document.getElementById('cfgCredentials');
+  list.replaceChildren();
+  legacyServerCredentials(server).forEach(addServerCredential);
+}
+
+function addServerCredential(entry = {}) {
+  const list = document.getElementById('cfgCredentials');
+  if (list.children.length >= 20) {
+    showToast('最多添加 20 项 SSH 登录凭据', 'info');
+    return;
+  }
+  const card = document.createElement('fieldset');
+  card.className = 'server-credential';
+  card.dataset.credentialId = entry.id || '';
+  card.innerHTML = `
+    <legend>登录凭据</legend>
+    <div class="form-grid-2">
+      <label class="form-group">名称<input type="text" data-credential="name" maxlength="80" placeholder="例如：日常开发" /></label>
+      <label class="form-group">登录账号<input type="text" data-credential="username" maxlength="120" autocomplete="off" /></label>
+      <label class="form-group">授权方式<select class="form-select" data-credential="type">
+        <option value="password">账号密码</option><option value="ssh_key">SSH 私钥</option>
+      </select></label>
+      <label class="form-group" data-credential-secret="password">密码<input type="password" data-credential="password" autocomplete="new-password" /></label>
+      <label class="form-group" data-credential-secret="ssh_key" hidden>SSH 私钥<textarea rows="3" data-credential="ssh_key" autocomplete="off" spellcheck="false"></textarea></label>
+    </div>
+    <button type="button" class="btn btn-sm btn-secondary" data-credential-remove>移除此凭据</button>`;
+  const field = key => card.querySelector('[data-credential="' + key + '"]');
+  field('name').value = entry.name || '';
+  field('username').value = entry.username || '';
+  field('type').value = entry.type || 'password';
+  for (const type of ['password', 'ssh_key']) {
+    field(type).placeholder = entry[type] ? '已保存，留空保持原值' : (type === 'password' ? '输入登录密码' : '输入 SSH 私钥');
+  }
+  const toggleSecret = () => {
+    for (const label of card.querySelectorAll('[data-credential-secret]')) {
+      label.hidden = label.dataset.credentialSecret !== field('type').value;
+    }
+  };
+  field('type').addEventListener('change', toggleSecret);
+  card.querySelector('[data-credential-remove]').addEventListener('click', () => card.remove());
+  toggleSecret();
+  list.appendChild(card);
+}
+
+function collectProjectProfile() {
+  const repos = collectRepoEditor();
+  if (!repos) return null;
+  const val = id => settingsInput(id)?.value.trim() || '';
+  const credentials = Array.from(document.querySelectorAll('#cfgCredentials [data-credential-id]'), card => {
+    const value = key => card.querySelector('[data-credential="' + key + '"]').value;
+    const type = value('type');
+    return {
+      id: card.dataset.credentialId, name: value('name').trim(), type,
+      username: value('username').trim(), [type]: value(type),
+    };
+  });
+  return {
+    developer_name: val('cfgCurrentUser'), parent_field: val('cfgParentField') || PARENT_FIELD_DEFAULT,
+    server: {host: val('cfgServerHost'), port: Number(val('cfgServerPort')) || 22, work_dir: val('cfgServerWorkDir'), credentials},
+    repos,
+  };
+}
+
+function bindProjectCredentials() {
+  document.getElementById('cfgAddCredential').addEventListener('click', () => {
+    addServerCredential();
+    document.querySelector('#cfgCredentials .server-credential:last-child [data-credential="name"]')?.focus();
+  });
+  document.getElementById('pcDevDocURL').addEventListener('input', renderProjectDevDoc);
+  document.getElementById('pcDevDocSave').addEventListener('click', () => void saveProjectDevDoc());
+  document.getElementById('pcDevDocAuthorize').addEventListener('click', e => void startFeishuOAuth(e.currentTarget, true));
+}
+
+async function loadProjectDevDoc() {
+  const id = pcProjectId();
+  const input = document.getElementById('pcDevDocURL');
+  input.value = '';
+  pc.doc = null;
+  document.getElementById('pcDevDocAuthorize').hidden = true;
+  renderProjectDevDoc();
+  if (!id) return;
+  try {
+    const { json } = await apiFetch('/api/dev-doc', {projectId: id});
+    if (id !== pcProjectId()) return;
+    if (json.code !== 0) throw new Error(json.msg || '读取文档状态失败');
+    pc.doc = json.data || {exists: false};
+    renderProjectDevDoc();
+  } catch (err) {
+    if (id === pcProjectId()) document.getElementById('pcDevDocStatus').textContent = err.message;
+  }
+}
+
+function renderProjectDevDoc() {
+  const status = document.getElementById('pcDevDocStatus');
+  const input = document.getElementById('pcDevDocURL');
+  const save = document.getElementById('pcDevDocSave');
+  const current = pc.doc?.exists && !pc.doc.from_history;
+  const update = current || input.value.trim();
+  save.textContent = pc.docBusy ? '正在写入…' : (update ? '更新文档' : '生成文档');
+  save.disabled = pc.docBusy || !pc.doc;
+  input.disabled = pc.docBusy;
+  if (current && pc.doc.url && isSafeUrl(pc.doc.url)) {
+    const link = document.createElement('a');
+    link.href = pc.doc.url;
+    link.target = '_blank';
+    link.rel = 'noopener noreferrer';
+    link.textContent = shortDocUrl(pc.doc.url);
+    status.replaceChildren(link);
+  } else {
+    status.textContent = pc.doc ? '尚未生成' : (pcProjectId() ? '正在查询…' : '请选择项目');
+  }
+}
+
+async function saveProjectDevDoc() {
+  const id = pcProjectId();
+  if (!id || !pc.doc || pc.docBusy) return;
+  const profile = collectProjectProfile();
+  if (pc.profileId !== id || !profile || JSON.stringify(profile) !== pc.savedProfile) {
+    showToast('请先保存本项目的开发机与 Git 配置', 'info');
+    return;
+  }
+  const url = document.getElementById('pcDevDocURL').value.trim();
+  const target = url || (pc.doc.exists && !pc.doc.from_history ? pc.doc.url : '');
+  if (target && !confirm('确定更新文档吗？\n\n将使用本项目已保存的开发机与 Git 配置替换目标文档的正文。')) return;
+  pc.docBusy = true;
+  renderProjectDevDoc();
+  try {
+    const { status, json } = await apiFetch('/api/dev-doc/save', {
+      projectId: id, method: 'POST', timeout: 90000, body: JSON.stringify({url: target, confirm: Boolean(target)}),
+    });
+    if (json.code !== 0) {
+      if (id === pcProjectId() && json.need_dev_doc_scope) document.getElementById('pcDevDocAuthorize').hidden = false;
+      if (!handleNeedAuth(status, json, '保存私密云文档')) showToast(json.msg || '保存私密云文档失败', 'error');
+      return;
+    }
+    if (id === pcProjectId()) {
+      pc.doc = json.data;
+      document.getElementById('pcDevDocURL').value = '';
+      document.getElementById('pcDevDocAuthorize').hidden = true;
+    }
+    if (id === state.currentProject?.id) {
+      state.devDoc = json.data;
+      renderDevDocStatus();
+    }
+    showToast(json.msg || '私密云文档已保存', 'success');
+  } catch (err) {
+    showToast(err.message, 'error');
+  } finally {
+    pc.docBusy = false;
+    renderProjectDevDoc();
+  }
+}
+
 function fillPersonalSettings(profile) {
   const server = profile?.server || {};
   el.cfgServerHost.value = server.host || '';
   el.cfgServerPort.value = server.port || 22;
-  el.cfgServerUsername.value = server.username || '';
-  el.cfgServerPassword.value = '';
-  settingsInput('cfgServerSSHKey').value = '';
+  renderServerCredentials(server);
   el.cfgServerWorkDir.value = server.work_dir || '';
   el.cfgCurrentUser.value = profile?.developer_name || state.sessionUser?.name || '';
   if (el.cfgParentField) el.cfgParentField.value = profile?.parent_field || PARENT_FIELD_DEFAULT;
@@ -6080,11 +6242,17 @@ function fillPersonalSettings(profile) {
 
 async function loadProjectProfile() {
   const id = pcProjectId();
+  pc.profileId = '';
+  el.btnSaveAllSettings.disabled = true;
   if (!id) { fillPersonalSettings({}); return; }
   try {
     const { json } = await apiFetch('/api/project-profile', { projectId: id });
-    if (json.code !== 0 || id !== pcProjectId()) return;
+    if (id !== pcProjectId()) return;
+    if (json.code !== 0) throw new Error(json.msg || '读取个人配置失败');
     fillPersonalSettings(json.data || {});
+    pc.profileId = id;
+    pc.savedProfile = JSON.stringify(collectProjectProfile());
+    el.btnSaveAllSettings.disabled = false;
   } catch (err) { showToast(err.message, 'error'); }
 }
 
@@ -6111,13 +6279,10 @@ async function saveAllSettings() {
   let endpoint, payload;
   switch (tab) {
     case 'projectProfile': {
-      const repos = collectRepoEditor();
-      if (!repos) return;
+      if (pc.profileId !== projectId) return;
       endpoint = 'project-profile';
-      payload = { developer_name: val('cfgCurrentUser'), parent_field: val('cfgParentField') || PARENT_FIELD_DEFAULT,
-        server: { host: val('cfgServerHost'), port: Number(val('cfgServerPort')) || 22,
-          username: val('cfgServerUsername'), password: val('cfgServerPassword'),
-          ssh_key: val('cfgServerSSHKey'), work_dir: val('cfgServerWorkDir') }, repos };
+      payload = collectProjectProfile();
+      if (!payload) return;
       break;
     }
     case 'system':
@@ -6131,7 +6296,10 @@ async function saveAllSettings() {
   try {
     const { json } = await apiFetch('/api/' + endpoint, { method: 'PUT', body: JSON.stringify(payload), ...(projectId !== undefined ? { projectId } : {}) });
     if (json.code !== 0) throw new Error(json.msg || '保存失败');
-    if (tab === 'projectProfile') fillPersonalSettings(json.data || {});
+    if (tab === 'projectProfile' && projectId === pcProjectId()) {
+      fillPersonalSettings(json.data || {});
+      pc.savedProfile = JSON.stringify(collectProjectProfile());
+    }
     if (projectId !== undefined) pcRenderDevHint();
     if (tab === 'system') await loadSystemSettings();
     await loadConfig();
@@ -6140,7 +6308,7 @@ async function saveAllSettings() {
   } catch (err) {
     showToast(err.message, 'error');
   } finally {
-    el.btnSaveAllSettings.disabled = false;
+    el.btnSaveAllSettings.disabled = tab === 'projectProfile' && pc.profileId !== pcProjectId();
   }
 }
 
@@ -6470,7 +6638,7 @@ async function onFeishuOAuthMessage(event) {
 }
 
 // 唤起飞书 OAuth2 授权窗口
-async function startFeishuOAuth(btn) {
+async function startFeishuOAuth(btn, forDevDoc = false) {
   const button = btn instanceof HTMLElement ? btn : el.btnStartOAuth;
   button.disabled = true;
   const originalText = button.innerHTML;
@@ -6478,7 +6646,9 @@ async function startFeishuOAuth(btn) {
 
   try {
     // 回调地址由服务端按配置固定（须与飞书开放平台登记的重定向 URL 逐字一致），前端不再按 origin 拼装
-    const { json } = await apiFetch('/api/feishu/oauth/url?origin=' + encodeURIComponent(window.location.origin));
+    const query = new URLSearchParams({ origin: window.location.origin });
+    if (forDevDoc) query.set('dev_doc', 'true');
+    const { json } = await apiFetch('/api/feishu/oauth/url?' + query);
     if (json.code === 0 && json.data?.url && isSafeUrl(json.data.url)) {
       const authUrl = json.data.url;
       const callbackOrigin = new URL(json.data.redirect_uri).origin;
@@ -8648,7 +8818,7 @@ async function saveDetailInlineRecord() {
 // 发起会话时提示词优先级：我的提示词 > 管理员提示词（菜单管理）> 系统默认；变量只能引用该菜单已同步的字段与系统变量。
 const GENERAL_MENU_ID = '_general';
 const PROMPT_VAR_RE = /\{([^{}\r\n]{1,60})\}/g;
-const pc = { projectId: '', sub: 'dev', menus: [], skills: [], menuId: '', bound: false };
+const pc = { projectId: '', sub: 'dev', menus: [], skills: [], menuId: '', bound: false, profileId: '', savedProfile: '', doc: null, docBusy: false };
 state.myPrompts = { projectId: null, menus: [], skills: [] };
 
 function pcProjects() { return state.projects || []; }
@@ -8704,7 +8874,7 @@ function pcSwitchSub(sub) {
 async function pcLoadDev() {
   pcRenderCopySelect();
   pcRenderDevHint();
-  await loadProjectProfile();
+  await Promise.all([loadProjectProfile(), loadProjectDevDoc()]);
 }
 
 function pcRenderDevHint() {
@@ -9027,6 +9197,7 @@ function selectedDispatchSkillIds() {
 function pcBind() {
   if (pc.bound) return;
   pc.bound = true;
+  bindProjectCredentials();
   document.getElementById('pcProjList')?.addEventListener('click', e => {
     const b = e.target.closest('[data-pc-proj]');
     if (b) pcSelectProject(b.dataset.pcProj);
