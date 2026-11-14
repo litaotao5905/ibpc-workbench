@@ -100,8 +100,9 @@ func (f bitableFieldItem) optionIDs() map[string]string {
 }
 
 type bitableRecordItem struct {
-	RecordID string                 `json:"record_id"`
-	Fields   map[string]interface{} `json:"fields"`
+	RecordID         string                 `json:"record_id"`
+	LastModifiedTime int64                  `json:"last_modified_time"`
+	Fields           map[string]interface{} `json:"fields"`
 }
 
 // bitablePageEnvelope 多维表格列表接口通用分页响应
@@ -156,6 +157,20 @@ func (b *BitableService) fetchAllPages(basePath string, q url.Values, what strin
 	return fmt.Errorf("%s翻页超过 %d 页上限，已中止", what, maxBitablePages)
 }
 
+// FetchTableRevision 查询数据表当前 revision；用于同步前快速判断表结构或记录是否发生过变更。
+func (b *BitableService) FetchTableRevision(appToken, tableID string) (int64, error) {
+	tables, err := b.listTables(appToken)
+	if err != nil {
+		return 0, err
+	}
+	for _, t := range tables {
+		if t.TableID == tableID {
+			return t.Revision, nil
+		}
+	}
+	return 0, nil
+}
+
 // listTables 翻页拉取多维表格下全部可见数据表
 func (b *BitableService) listTables(appToken string) ([]model.BitableTableInfo, error) {
 	var tables []model.BitableTableInfo
@@ -181,6 +196,7 @@ func (b *BitableService) listRecords(appToken, tableID, viewID, what string) ([]
 	var records []bitableRecordItem
 	q := url.Values{}
 	q.Set("page_size", "500")
+	q.Set("automatic_fields", "true")
 	if viewID != "" {
 		q.Set("view_id", viewID)
 	}

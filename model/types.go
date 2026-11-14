@@ -406,8 +406,9 @@ type ManualTokenReq struct {
 
 // BitableTableInfo 多维表格数据表基本信息
 type BitableTableInfo struct {
-	TableID string `json:"table_id"`
-	Name    string `json:"name"`
+	TableID  string `json:"table_id"`
+	Name     string `json:"name"`
+	Revision int64  `json:"revision,omitempty"`
 }
 
 // NormalizeBinding 把旧版开发项绑定（TaskID/TaskCode/TaskIDs/TaskCodes）迁移进 SourceItems（list_id="dev"），

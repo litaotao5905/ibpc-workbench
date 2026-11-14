@@ -1272,7 +1272,7 @@ function bindEvents() {
 }
 
 // 视图切换控制器。chromeOnly 只改高亮和页面，不拉数据（刷新恢复时用，避免和 init 抢一次会话列表）。
-const glEditState = { listId: '', recordId: '', initial: {}, clientToken: '', saving: false, generation: 0, files: [], history: [] };
+const glEditState = { listId: '', recordId: '', initial: {}, clientToken: '', saving: false, generation: 0, pendingFiles: [], files: [], history: [] };
 
 function switchView(viewName, opts = {}) {
   if (viewName === 'tasks') viewName = 'list:' + DEV_LIST_ID; // 开发清单已并入通用清单
@@ -2391,42 +2391,31 @@ function bindPager() {
 
 // ---------- 图片放大查看 ----------
 function openImgViewer(url, name) {
-  const box = document.getElementById('imgViewer');
-  const img = document.getElementById('imgViewerImg');
-  if (!box || !img || !url) return;
-  img.src = url;
-  img.alt = name || '图片';
-  const cap = document.getElementById('imgViewerCap');
-  if (cap) cap.textContent = name || '';
-  box.hidden = false;
-  document.body.classList.add('img-viewer-open');
+  if (!url) return;
+  openImageViewerItems([{ src: url, alt: name || '图片', download: url }], 0);
 }
 
 function closeImgViewer() {
-  const box = document.getElementById('imgViewer');
-  if (!box || box.hidden) return;
-  box.hidden = true;
-  const img = document.getElementById('imgViewerImg');
-  if (img) img.removeAttribute('src');
-  document.body.classList.remove('img-viewer-open');
+  if (imageViewer.root && !imageViewer.root.hidden) closeImageViewer();
 }
 
 function bindImgViewer() {
-  const box = document.getElementById('imgViewer');
-  if (!box) return;
-  box.addEventListener('click', (e) => {
-    if (e.target.closest('.gl-thumb, .cell-thumb, img')) return; // 点图片本身不关闭
-    closeImgViewer();
-  });
-  document.getElementById('imgViewerClose')?.addEventListener('click', closeImgViewer);
-  document.addEventListener('keydown', (e) => { if (e.key === 'Escape') closeImgViewer(); });
-  // 表格里的缩略图统一走事件委托（两张表、多次重绘都生效）
+  // 表格/附件里的缩略图统一走带约束的灯箱预览（支持缩放、翻页与下载）
   document.addEventListener('click', (e) => {
     const t = e.target.closest('[data-img-url]');
     if (!t) return;
     e.preventDefault();
     e.stopPropagation();
-    openImgViewer(t.getAttribute('data-img-url'), t.getAttribute('data-img-name') || '');
+    const url = t.getAttribute('data-img-url');
+    if (!url) return;
+    const scope = t.closest('.gl-cell, .gl-attachment-previews, .cell-thumbs, td');
+    const siblings = scope ? [...scope.querySelectorAll('[data-img-url]')] : [t];
+    const items = siblings.map(el => {
+      const src = el.getAttribute('data-img-url') || '';
+      return { src, alt: el.getAttribute('data-img-name') || '图片', download: src };
+    }).filter(it => it.src);
+    const idx = Math.max(0, siblings.indexOf(t));
+    openImageViewerItems(items.length ? items : [{ src: url, alt: t.getAttribute('data-img-name') || '图片', download: url }], idx);
   });
 }
 
@@ -6654,10 +6643,39 @@ function listView(def) { return 'list:' + (def?.id || ''); }
 
 function glDef(id) { return (state.lists || []).find(l => l.id === id) || null; }
 
+function glDataFingerprint(d) {
+  if (!d) return '';
+  if (d.missing) return 'missing';
+  return JSON.stringify([d.last_synced_at || '', d.fields || [], d.records || []]);
+}
+
 async function glOpen(id) {
-  if (gl.id !== id) { gl.manualSync = null; gl.revealRecord = ''; gl.id = id; gl.data = null; gl.search = ''; gl.sel = new Set(); gl.page = 1; const s = document.getElementById('glSearch'); if (s) s.value = ''; }
+  if (gl.id !== id) {
+    gl.manualSync = null; gl.revealRecord = ''; gl.renderedId = ''; gl.renderedSnap = '';
+    gl.id = id; gl.data = null; gl.search = ''; gl.sel = new Set(); gl.page = 1;
+    const s = document.getElementById('glSearch'); if (s) s.value = '';
+  }
   glRender();
   await glFetch();
+  // 进入清单页签且缓存超过 30 秒时，非阻塞触发后台同步并开启轮询
+  if (gl.id === id && gl.data && !gl.data.missing && !gl.data.syncing && !gl.manualSync) {
+    const rawSync = gl.data.last_synced_at;
+    const syncedMs = rawSync && !String(rawSync).startsWith('0001') ? Date.parse(rawSync) : 0;
+    if (!syncedMs || (Date.now() - syncedMs > 30000)) {
+      void glTriggerStaleSync(id);
+    }
+  }
+}
+
+async function glTriggerStaleSync(id) {
+  try {
+    const { json } = await apiFetch(`/api/lists/${encodeURIComponent(id)}/sync`, { method: 'POST' });
+    if (gl.id === id && json?.code === 0 && gl.data && json.data?.syncing) {
+      gl.data.syncing = true;
+      glRender({ table: false });
+      glSchedulePoll();
+    }
+  } catch (e) { /* 后台异步刷新失败不影响当前缓存阅读 */ }
 }
 
 async function glFetch() {
@@ -6665,13 +6683,19 @@ async function glFetch() {
   const id = gl.id;
   const pending = gl.manualSync;
   if (!id) return;
+  const hadTable = gl.renderedId === id && !!gl.renderedSnap && gl.renderedSnap !== 'missing';
   try {
     const { json, status } = await apiFetch(`/api/lists/${encodeURIComponent(id)}/data`);
     if (gl.id !== id || pending !== gl.manualSync) return;
     if (json.code === 0) { gl.data = json.data; glFinishManualSync(); }
     else if (status === 404) gl.data = { missing: true };
   } catch (e) { /* 保留旧数据 */ }
-  glRender();
+  const nextSnap = glDataFingerprint(gl.data);
+  if (hadTable && nextSnap && nextSnap === gl.renderedSnap) {
+    glRender({ table: false });
+  } else {
+    glRender();
+  }
   glSchedulePoll();
 }
 
@@ -6781,7 +6805,8 @@ function glCellHTML(r, f) {
   return { cls: 'gl-cell', tip: v ? ` data-fulltext="${escapeHTML(v)}"` : '', html: escapeHTML(v) };
 }
 
-function glRender() {
+function glRender(opts = {}) {
+  const rebuildTable = opts.table !== false;
   const def = glDef(gl.id);
   const d = gl.data;
   const titleEl = document.getElementById('glTitle');
@@ -6803,15 +6828,20 @@ function glRender() {
     errEl.hidden = !d?.last_error;
     errEl.textContent = d?.last_error ? `最近一次同步失败（${formatTime(d.last_error_at)}）：${d.last_error}` : '';
   }
+  if (!rebuildTable) return;
   const head = document.getElementById('glHead');
   const body = document.getElementById('glBody');
   if (!head || !body) return;
   if (!d || d.missing) {
+    gl.renderedId = '';
+    gl.renderedSnap = '';
     head.innerHTML = '';
     body.innerHTML = `<tr><td class="gl-empty">${d?.missing ? '清单不存在或已被删除' : '正在加载...'}</td></tr>`;
     document.getElementById('glCount').textContent = '-';
     return;
   }
+  gl.renderedId = gl.id;
+  gl.renderedSnap = glDataFingerprint(d);
   const fields = glVisibleFields(d);
   const sort = glLoadJSON(GL_SORT_KEY + gl.id, null);
   const q = gl.search;
@@ -7002,7 +7032,7 @@ function glOpenEdit(recordId = '', definition = glDef(gl.id), data = gl.data) {
   glEditState.history = [];
   document.getElementById('glAssistChat').replaceChildren();
   glResetAttachments();
-  document.getElementById('glAssistAttachments').hidden = !!recordId;
+  document.getElementById('glAssistAttachments').hidden = !!recordId || glEditState.files.length === 0;
   document.getElementById('glAssistDrop').hidden = !!recordId;
   document.getElementById('glAttachmentField').replaceChildren(...attachmentFields.map(f => new Option(f.name, f.name)));
   document.getElementById('glAssistText').value = '';
@@ -7047,18 +7077,57 @@ function glCloseEdit() {
 }
 
 function glResetAttachments() {
-  for (const entry of glEditState.files) {
+  for (const entry of [...glEditState.pendingFiles, ...glEditState.files]) {
     if (entry.preview) URL.revokeObjectURL(entry.preview);
   }
+  glEditState.pendingFiles = [];
   glEditState.files = [];
+  document.getElementById('glAssistPendingPreviews')?.replaceChildren();
+  const pendingBox = document.getElementById('glAssistPendingPreviews');
+  if (pendingBox) pendingBox.hidden = true;
   document.getElementById('glAssistPreviews').replaceChildren();
+  document.getElementById('glAssistAttachments').hidden = true;
   document.getElementById('glAttachmentField').hidden = true;
   document.getElementById('glAttachmentFieldLabel').hidden = true;
 }
 
+function glAttachmentRowNode({file, preview}, index, dataAttr) {
+  const row = document.createElement('div');
+  row.className = 'gl-attachment-preview';
+  if (preview) {
+    const img = document.createElement('img');
+    img.src = preview;
+    img.alt = file.name;
+    img.dataset.imgUrl = preview;
+    img.dataset.imgName = file.name;
+    row.append(img);
+  }
+  const name = document.createElement('span');
+  name.textContent = file.name;
+  const remove = document.createElement('button');
+  remove.type = 'button';
+  remove.className = 'btn btn-secondary btn-sm';
+  remove.dataset[dataAttr] = String(index);
+  remove.setAttribute('aria-label', '移除 ' + file.name);
+  remove.textContent = '移除';
+  row.append(name, remove);
+  return row;
+}
+
+function glRenderPendingAttachments() {
+  const box = document.getElementById('glAssistPendingPreviews');
+  if (!box) return;
+  const nodes = glEditState.pendingFiles.map((entry, index) => glAttachmentRowNode(entry, index, 'removePendingAttachment'));
+  box.replaceChildren(...nodes);
+  box.hidden = glEditState.pendingFiles.length === 0 || !!glEditState.recordId;
+}
+
 function glRenderAttachments(preferDefault = false) {
+  const container = document.getElementById('glAssistAttachments');
   const select = document.getElementById('glAttachmentField');
-  const showField = glEditState.files.length > 0 && select.options.length > 0;
+  const hasFiles = glEditState.files.length > 0 && !glEditState.recordId;
+  if (container) container.hidden = !hasFiles;
+  const showField = hasFiles && select.options.length > 0;
   select.hidden = !showField;
   document.getElementById('glAttachmentFieldLabel').hidden = !showField;
   if (showField && preferDefault) {
@@ -7066,28 +7135,7 @@ function glRenderAttachments(preferDefault = false) {
     const preferred = [...select.options].find(option => allImages ? option.value.includes('截图') : option.value.includes('附件'));
     select.selectedIndex = preferred?.index ?? 0;
   }
-  const nodes = glEditState.files.map(({file, preview}, index) => {
-    const row = document.createElement('div');
-    row.className = 'gl-attachment-preview';
-    if (preview) {
-      const img = document.createElement('img');
-      img.src = preview;
-      img.alt = file.name;
-      img.dataset.imgUrl = preview;
-      img.dataset.imgName = file.name;
-      row.append(img);
-    }
-    const name = document.createElement('span');
-    name.textContent = file.name;
-    const remove = document.createElement('button');
-    remove.type = 'button';
-    remove.className = 'btn btn-secondary btn-sm';
-    remove.dataset.removeAttachment = String(index);
-    remove.setAttribute('aria-label', '移除 ' + file.name);
-    remove.textContent = '移除';
-    row.append(name, remove);
-    return row;
-  });
+  const nodes = glEditState.files.map((entry, index) => glAttachmentRowNode(entry, index, 'removeAttachment'));
   document.getElementById('glAssistPreviews').replaceChildren(...nodes);
 }
 
@@ -7096,7 +7144,7 @@ function glAddAttachments(files) {
   const status = document.getElementById('glAssistStatus');
   const next = [...files];
   if (!next.length) return;
-  const existing = glEditState.files.map(entry => entry.file);
+  const existing = [...glEditState.pendingFiles, ...glEditState.files].map(entry => entry.file);
   const combined = [...existing, ...next];
   if (combined.length > 5 || combined.some(file => file.size === 0) ||
       combined.reduce((total, file) => total + file.size, 0) > 20 * 1024 * 1024) {
@@ -7105,21 +7153,22 @@ function glAddAttachments(files) {
   }
   const previewTypes = new Set(['image/png', 'image/jpeg', 'image/gif', 'image/webp']);
   for (const file of next) {
-    glEditState.files.push({file, preview: previewTypes.has(file.type) ? URL.createObjectURL(file) : ''});
+    glEditState.pendingFiles.push({file, preview: previewTypes.has(file.type) ? URL.createObjectURL(file) : ''});
   }
   glEditState.clientToken = '';
-  glRenderAttachments(existing.length === 0);
+  glRenderPendingAttachments();
   const hasField = document.getElementById('glAttachmentField').options.length > 0;
-  status.textContent = hasField ? '' : '该清单没有附件字段，文件可用于识别，保存时需先移除';
+  status.textContent = hasField ? '已暂存到左侧待识别区，点击「识别并填入」后归入右侧附件字段' : '该清单没有附件字段，文件可用于识别，保存时需先移除';
 }
 
-function glAttachmentBody(values) {
-  if (glEditState.files.length === 0) return JSON.stringify(values);
+function glAttachmentBody(values, extraEntries = []) {
+  const all = [...glEditState.files, ...extraEntries];
+  if (all.length === 0) return JSON.stringify(values);
   const body = new FormData();
   for (const [name, value] of Object.entries(values)) {
     body.append(name, typeof value === 'string' ? value : JSON.stringify(value));
   }
-  for (const {file} of glEditState.files) body.append('attachments', file);
+  for (const {file} of all) body.append('attachments', file);
   return body;
 }
 
@@ -7137,7 +7186,8 @@ async function glAssistEdit() {
   const status = document.getElementById('glAssistStatus');
   const btn = document.getElementById('glAssistRun');
   const {listId, generation} = glEditState;
-  const hasInput = text || glEditState.files.length > 0;
+  const pendingSnap = [...glEditState.pendingFiles];
+  const hasInput = text || pendingSnap.length > 0 || glEditState.files.length > 0;
   if (!hasInput || !listId || btn.disabled || glEditState.saving) {
     if (!hasInput) status.textContent = '填写需求描述或添加附件';
     return;
@@ -7149,7 +7199,7 @@ async function glAssistEdit() {
   status.textContent = '正在识别字段…';
   try {
     const {json} = await apiFetch('/api/lists/' + encodeURIComponent(listId) + '/ai-assist', {
-      method: 'POST', timeout: 175000, body: glAttachmentBody({text: text || '请识别附件中当前标注的内容', history: glEditState.history}),
+      method: 'POST', timeout: 175000, body: glAttachmentBody({text: text || '请识别附件中当前标注的内容', history: glEditState.history}, pendingSnap),
     });
     if (generation !== glEditState.generation || glEditState.saving) return;
     if (json.code !== 0) throw new Error(json.msg || 'AI 识别失败');
@@ -7161,6 +7211,15 @@ async function glAssistEdit() {
       input.value = fields[name];
       filled++;
     });
+    if (pendingSnap.length > 0) {
+      const hadRightFiles = glEditState.files.length > 0;
+      const movedSet = new Set(pendingSnap);
+      glEditState.pendingFiles = glEditState.pendingFiles.filter(entry => !movedSet.has(entry));
+      glEditState.files.push(...pendingSnap);
+      glEditState.clientToken = '';
+      glRenderPendingAttachments();
+      glRenderAttachments(!hadRightFiles);
+    }
     status.textContent = filled ? '已回填 ' + filled + ' 个字段，请核对后保存' : '没有可回填的字段，可补充描述后重试';
     glEditState.history.push({role: 'user', content: text || '识别已添加的附件'}, {role: 'assistant', content: JSON.stringify(fields)});
     glEditState.history = glEditState.history.slice(-18);
@@ -7181,6 +7240,13 @@ async function glSaveEdit() {
     const name = inp.dataset.gleditName;
     if (inp.value !== glEditState.initial[name]) fields[name] = inp.value;
   });
+  if (!recordId && glEditState.pendingFiles.length > 0) {
+    const hadRightFiles = glEditState.files.length > 0;
+    glEditState.files.push(...glEditState.pendingFiles);
+    glEditState.pendingFiles = [];
+    glRenderPendingAttachments();
+    glRenderAttachments(!hadRightFiles);
+  }
   if (!Object.keys(fields).length && !glEditState.files.length) {
     if (recordId) glCloseEdit();
     else showToast('请填写至少一个字段', 'info');
@@ -7373,6 +7439,15 @@ function bindGenericLists() {
     drop.classList.remove('is-dragover');
     glAddAttachments(event.dataTransfer.files);
   });
+  document.getElementById('glAssistPendingPreviews')?.addEventListener('click', event => {
+    const button = event.target.closest('[data-remove-pending-attachment]');
+    if (!button || glEditState.saving) return;
+    const [removed] = glEditState.pendingFiles.splice(Number(button.dataset.removePendingAttachment), 1);
+    if (removed?.preview) URL.revokeObjectURL(removed.preview);
+    glEditState.clientToken = '';
+    glRenderPendingAttachments();
+    if (!glEditState.pendingFiles.length && !glEditState.files.length) document.getElementById('glAssistStatus').textContent = '';
+  });
   document.getElementById('glAssistPreviews')?.addEventListener('click', event => {
     const button = event.target.closest('[data-remove-attachment]');
     if (!button || glEditState.saving) return;
@@ -7380,7 +7455,7 @@ function bindGenericLists() {
     if (removed?.preview) URL.revokeObjectURL(removed.preview);
     glEditState.clientToken = '';
     glRenderAttachments();
-    if (!glEditState.files.length) document.getElementById('glAssistStatus').textContent = '';
+    if (!glEditState.pendingFiles.length && !glEditState.files.length) document.getElementById('glAssistStatus').textContent = '';
   });
   document.getElementById('glAttachmentField')?.addEventListener('change', () => { glEditState.clientToken = ''; });
   const search = document.getElementById('glSearch');

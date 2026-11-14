@@ -79,8 +79,18 @@ func resourceContentType(typ string, data []byte) string {
 	return "application/octet-stream"
 }
 
-// GetMessageResource 资源代理：校验消息属于该会话且消息内容引用了该资源后，优先读本地磁盘缓存，未命中再以本人身份从飞书下载并缓存
+// GetMessageResource 资源代理：校验消息属于该会话且消息内容引用了该资源后，优先无锁读本地磁盘缓存；
+// 仅在缓存未命中时才获取 actorMu 并以本人身份从飞书下载缓存，避免被后台全表同步堵塞缩略图。
 func (s *WorkbenchService) GetMessageResource(openID, convID, msgID, key, typ string) (*MessageResource, error) {
+	return s.getMessageResource(openID, convID, msgID, key, typ, true)
+}
+
+// getMessageResourceLocked 供已持有 actorMu 的服务内部逻辑调用（禁止重入 WithActor）。
+func (s *WorkbenchService) getMessageResourceLocked(openID, convID, msgID, key, typ string) (*MessageResource, error) {
+	return s.getMessageResource(openID, convID, msgID, key, typ, false)
+}
+
+func (s *WorkbenchService) getMessageResource(openID, convID, msgID, key, typ string, lockOnMiss bool) (*MessageResource, error) {
 	if typ != feishu.ResTypeImage && typ != feishu.ResTypeFile {
 		return nil, ErrResourceBadRequest
 	}
@@ -101,21 +111,43 @@ func (s *WorkbenchService) GetMessageResource(openID, convID, msgID, key, typ st
 		return nil, ErrResourceNotFound
 	}
 
-	if s.client.GetUserAuth() == nil {
-		return nil, feishu.ErrUserAuthRequired
-	}
 	dataDir := s.cfg.Snapshot().Server.DataDir
 	cachePath := mediaCachePath(dataDir, openID, msgID, key, typ)
 	if data := readMediaCache(cachePath); len(data) > 0 {
 		return &MessageResource{Data: data, ContentType: resourceContentType(typ, data), Cached: true}, nil
 	}
 
-	if s.downloadResource == nil {
-		return nil, fmt.Errorf("资源下载未初始化")
+	var (
+		data   []byte
+		cached bool
+		err    error
+	)
+	dl := func() {
+		if hit := readMediaCache(cachePath); len(hit) > 0 {
+			data = hit
+			cached = true
+			return
+		}
+		if s.client.GetUserAuth() == nil {
+			err = feishu.ErrUserAuthRequired
+			return
+		}
+		if s.downloadResource == nil {
+			err = fmt.Errorf("资源下载未初始化")
+			return
+		}
+		data, _, err = s.downloadResource(msgID, key, typ)
 	}
-	data, _, err := s.downloadResource(msgID, key, typ)
+	if lockOnMiss {
+		s.WithActor(openID, dl)
+	} else {
+		dl()
+	}
 	if err != nil {
 		return nil, err
+	}
+	if cached {
+		return &MessageResource{Data: data, ContentType: resourceContentType(typ, data), Cached: true}, nil
 	}
 	if len(data) == 0 {
 		return nil, fmt.Errorf("飞书返回的资源为空")
@@ -310,17 +342,33 @@ func (s *WorkbenchService) GetExternalMediaResource(openID, rawURL string) (*Mes
 	if snap.Server.Mock {
 		return nil, ErrResourceNotFound
 	}
-	if s.client.GetUserAuth() == nil {
-		return nil, feishu.ErrUserAuthRequired
-	}
 	sum := sha256.Sum256([]byte(openID + "\x00" + rawURL))
 	cacheFile := filepath.Join(snap.Server.DataDir, "media", "ext_"+hex.EncodeToString(sum[:]))
 	if data := readMediaCache(cacheFile); len(data) > 0 {
 		return &MessageResource{Data: data, ContentType: resourceContentType(feishu.ResTypeFile, data), Cached: true}, nil
 	}
-	data, _, err := s.client.DoUserRequestRaw(http.MethodGet, target.RequestURI(), 30<<20)
-	if err != nil {
-		return nil, err
+	var (
+		data   []byte
+		cached bool
+		dlErr  error
+	)
+	s.WithActor(openID, func() {
+		if hit := readMediaCache(cacheFile); len(hit) > 0 {
+			data = hit
+			cached = true
+			return
+		}
+		if s.client.GetUserAuth() == nil {
+			dlErr = feishu.ErrUserAuthRequired
+			return
+		}
+		data, _, dlErr = s.client.DoUserRequestRaw(http.MethodGet, target.RequestURI(), 30<<20)
+	})
+	if dlErr != nil {
+		return nil, dlErr
+	}
+	if cached {
+		return &MessageResource{Data: data, ContentType: resourceContentType(feishu.ResTypeFile, data), Cached: true}, nil
 	}
 	if len(data) == 0 {
 		return nil, ErrResourceNotFound

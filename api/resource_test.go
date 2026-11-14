@@ -6,6 +6,7 @@ import (
 	"os"
 	"path/filepath"
 	"strings"
+	"sync"
 	"sync/atomic"
 	"testing"
 	"time"
@@ -115,8 +116,8 @@ func TestMessageResourceProxy(t *testing.T) {
 	if ct := w.Header().Get("Content-Type"); ct != "image/png" {
 		t.Errorf("Content-Type = %q, want image/png", ct)
 	}
-	if cc := w.Header().Get("Cache-Control"); cc != "private, no-store" {
-		t.Errorf("Cache-Control = %q", cc)
+	if cc := w.Header().Get("Cache-Control"); cc != "private, max-age=3600" {
+		t.Errorf("Cache-Control = %q, want private, max-age=3600", cc)
 	}
 	if cd := w.Header().Get("Content-Disposition"); !strings.HasPrefix(cd, "inline") {
 		t.Errorf("图片应内联预览，Content-Disposition = %q", cd)
@@ -176,6 +177,9 @@ func TestMessageResourceProxy(t *testing.T) {
 	if w.Header().Get("X-Content-Type-Options") != "nosniff" {
 		t.Error("缺少 nosniff")
 	}
+	if cc := w.Header().Get("Cache-Control"); cc != "private, no-store" {
+		t.Errorf("文件下载 Cache-Control = %q, want private, no-store", cc)
+	}
 
 	// 6. 写方法不允许
 	req := httptest.NewRequest(http.MethodPost, imgURL, strings.NewReader("{}"))
@@ -208,4 +212,95 @@ func TestConversationMessages_RewritesResourceURLs(t *testing.T) {
 	if strings.Contains(body, "feishu-res://") {
 		t.Errorf("响应中不应残留占位引用:\n%s", body)
 	}
+}
+
+// 回归（问题56）：后台同步持有着 actorMu 时，已落盘缓存的媒体/图片资源必须立即返回，不能在令牌锁上排队。
+func TestCachedMessageResource_NotBlockedByActorLock(t *testing.T) {
+	png := []byte("\x89PNG\r\n\x1a\n\x00\x00\x00\rIHDR")
+	var imgCalls int32
+	feishuSrv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		atomic.AddInt32(&imgCalls, 1)
+		w.Header().Set("Content-Type", "image/png")
+		_, _ = w.Write(png)
+	}))
+	defer feishuSrv.Close()
+
+	tempDir := t.TempDir()
+	cfg := &config.AppConfig{
+		Server: config.ServerConfig{Addr: "127.0.0.1:8099", DataDir: tempDir},
+		Feishu: config.FeishuConfig{BaseURL: feishuSrv.URL, AppID: "cli_test", MyUserName: "李涛涛"},
+		Bitable: config.BitableConfig{
+			FieldMapping: config.FieldMapping{Status: "开发状态"},
+		},
+	}
+	store, err := storage.NewStore(tempDir)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := store.SaveUserAuth(&model.FeishuUserAuth{
+		AccessToken: "u-test", ExpiresAt: time.Now().Add(time.Hour),
+		RefreshToken: "u-rt", RefreshExpireAt: time.Now().Add(24 * time.Hour), AuthType: "oauth", AuthorizedAt: time.Now(),
+	}); err != nil {
+		t.Fatal(err)
+	}
+	now := time.Now()
+	if err := store.AddConversation(&model.Conversation{ID: "conv_lock", RootMessageID: "om_lock", Status: "active", CreatedAt: now, LastMessageAt: now}); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := store.MergeConversationMessages("conv_lock", []*model.Message{
+		{ID: "om_lock_img", FeishuMsgID: "om_lock_img", SenderType: "user", MsgType: "image", CreatedAt: now,
+			Content: "![图](feishu-res://image/om_lock_img/img_lock)"},
+	}); err != nil {
+		t.Fatal(err)
+	}
+	svc := service.NewWorkbenchService(cfg, store)
+	h := NewHandler(cfg, svc)
+	grantTestAdmin(h, &model.FeishuUserAuth{
+		AccessToken: "u-test", ExpiresAt: time.Now().Add(time.Hour),
+		RefreshToken: "u-rt", RefreshExpireAt: time.Now().Add(24 * time.Hour), AuthType: "oauth", AuthorizedAt: time.Now(),
+	})
+	mux := http.NewServeMux()
+	h.RegisterRoutes(mux)
+
+	imgURL := "/api/conversations/conv_lock/messages/om_lock_img/resources/img_lock?type=image"
+	// 预热缓存
+	w := httptest.NewRecorder()
+	mux.ServeHTTP(w, httptest.NewRequest(http.MethodGet, imgURL, nil))
+	if w.Code != http.StatusOK || atomic.LoadInt32(&imgCalls) != 1 {
+		t.Fatalf("预热失败: code=%d calls=%d", w.Code, imgCalls)
+	}
+
+	// 占住 actorMu
+	release := make(chan struct{})
+	var once sync.Once
+	unlock := func() { once.Do(func() { close(release) }) }
+	t.Cleanup(unlock)
+	started := make(chan struct{})
+	go func() {
+		svc.WithActor("ou_blocker", func() {
+			close(started)
+			<-release
+		})
+	}()
+	select {
+	case <-started:
+	case <-time.After(2 * time.Second):
+		t.Fatal("未能占住飞书令牌锁")
+	}
+
+	done := make(chan *httptest.ResponseRecorder, 1)
+	go func() {
+		rec := httptest.NewRecorder()
+		mux.ServeHTTP(rec, httptest.NewRequest(http.MethodGet, imgURL, nil))
+		done <- rec
+	}()
+	select {
+	case got := <-done:
+		if got.Code != http.StatusOK || got.Body.String() != string(png) {
+			t.Fatalf("命中缓存响应异常: %d %q", got.Code, got.Body.String())
+		}
+	case <-time.After(500 * time.Millisecond):
+		t.Fatal("已缓存图片被飞书令牌锁堵住")
+	}
+	unlock()
 }

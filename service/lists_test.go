@@ -205,3 +205,30 @@ func TestLists_UpdateListRecordRejectsWhenEditableOff(t *testing.T) {
 		t.Fatal("未开启编辑时不应写回")
 	}
 }
+
+func TestStoreTouchListSyncedAndLastModifiedPreserved(t *testing.T) {
+	svc, store := newMockService(t)
+	_ = svc
+	d, err := store.CreateListDef(model.ListDef{Name: "测试", AppToken: "app1", TableID: "tbl1"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	t0 := time.Now().Add(-2 * time.Minute)
+	if err := store.SaveListSyncResult(d.ID, 42, []model.ListField{{Name: "标题", Type: 1}}, []model.ListRecord{
+		{RecordID: "rec1", LastModifiedTime: 1794581875000, Fields: map[string]string{"标题": "A"}},
+	}, t0); err != nil {
+		t.Fatal(err)
+	}
+	c := store.GetListCache(d.ID)
+	if c.Revision != 42 || len(c.Records) != 1 || c.Records[0].LastModifiedTime != 1794581875000 {
+		t.Fatalf("SaveListSyncResult 丢字段: %+v", c)
+	}
+	t1 := time.Now()
+	if err := store.TouchListSynced(d.ID, 42, t1); err != nil {
+		t.Fatal(err)
+	}
+	c = store.GetListCache(d.ID)
+	if !c.LastSyncedAt.Equal(t1) || c.Revision != 42 {
+		t.Fatalf("TouchListSynced 未更新同步时间: %+v", c)
+	}
+}

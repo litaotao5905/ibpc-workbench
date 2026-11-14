@@ -2180,8 +2180,8 @@ body.img-viewer-open { overflow: hidden; }
 .img-viewer-btn { display: inline-flex; align-items: center; justify-content: center; height: 32px; color: #fff; background: rgba(255,255,255,.16); border: 0; border-radius: 6px; padding: 0 14px; font-size: 13px; font-weight: 500; line-height: 32px; cursor: pointer; text-decoration: none; user-select: none; }
 .img-viewer-btn:hover { background: rgba(255,255,255,.28); color: #fff; }
 .img-viewer-close { font-size: 20px; line-height: 1; width: 32px; padding: 0; border-radius: 6px; }
-.img-viewer-stage { max-width: 92vw; max-height: calc(100vh - 110px); margin-top: 24px; display: flex; align-items: center; justify-content: center; overflow: auto; }
-.img-viewer-img { max-width: 92vw; max-height: calc(100vh - 110px); object-fit: contain; border-radius: 4px; background: #fff; cursor: zoom-in; box-shadow: 0 8px 40px rgba(0,0,0,.5); }
+.img-viewer-stage { max-width: min(86vw, 1280px); max-height: calc(100vh - 140px); margin-top: 24px; display: flex; align-items: center; justify-content: center; overflow: auto; }
+.img-viewer-img, #imgViewerImg { max-width: min(86vw, 1280px); max-height: calc(100vh - 140px); width: auto; height: auto; object-fit: contain; border-radius: 4px; background: #fff; cursor: zoom-in; box-shadow: 0 8px 40px rgba(0,0,0,.5); }
 .img-viewer.is-actual .img-viewer-stage { align-items: flex-start; justify-content: flex-start; }
 .img-viewer.is-actual .img-viewer-img { max-width: none; max-height: none; cursor: zoom-out; }
 .img-viewer-nav { position: absolute; top: 50%; transform: translateY(-50%); width: 44px; height: 64px; border: 0; border-radius: 8px; background: rgba(255,255,255,.14); color: #fff; font-size: 34px; line-height: 1; cursor: pointer; z-index: 2; }
@@ -2620,7 +2620,9 @@ img.cell-thumb:hover { transform: scale(1.06); box-shadow: 0 4px 12px rgba(16, 2
 .gl-attachment-previews { display: grid; gap: 6px; }
 .gl-attachment-previews:not(:empty) { padding: 8px 0; }
 .gl-attachment-preview { display: flex; align-items: center; gap: 8px; min-width: 0; }
-.gl-attachment-preview img { width: 44px; height: 36px; object-fit: contain; border-radius: 4px; border: 1px solid var(--border); }
+.gl-attachment-preview img { width: 44px; height: 36px; object-fit: contain; border-radius: 4px; border: 1px solid var(--border); cursor: zoom-in; }
+.gl-pending-previews:not([hidden]) { margin-top: 6px; padding: 6px 8px; border: 1px solid var(--border); border-radius: 8px; background: var(--surface, #fff); }
+#glAssistPendingPreviews[hidden] { display: none; }
 .gl-attachment-preview span { flex: 1; min-width: 0; overflow-wrap: anywhere; }
 #glAssistAttachments { margin: 8px 0; }
 

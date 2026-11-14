@@ -45,15 +45,17 @@ type ListImage struct {
 // ListRecord 清单记录：字段值已格式化为展示文本；超链接 / 附件字段另存原始地址，
 // 供页面把超链接渲染成可点击链接、把图片渲染成缩略图。
 type ListRecord struct {
-	RecordID string                 `json:"record_id"`
-	Fields   map[string]string      `json:"fields"`
-	Links    map[string]string      `json:"links,omitempty"`
-	Images   map[string][]ListImage `json:"images,omitempty"`
-	LinkIDs  map[string][]string    `json:"link_ids,omitempty"` // 关联字段的被关联 record_id（父子关联字段树形显示用）
+	RecordID         string                 `json:"record_id"`
+	LastModifiedTime int64                  `json:"last_modified_time,omitempty"`
+	Fields           map[string]string      `json:"fields"`
+	Links            map[string]string      `json:"links,omitempty"`
+	Images           map[string][]ListImage `json:"images,omitempty"`
+	LinkIDs          map[string][]string    `json:"link_ids,omitempty"` // 关联字段的被关联 record_id（父子关联字段树形显示用）
 }
 
 // ListCache 清单本地缓存
 type ListCache struct {
+	Revision     int64        `json:"revision,omitempty"`
 	Fields       []ListField  `json:"fields"`
 	Records      []ListRecord `json:"records"`
 	LastSyncedAt time.Time    `json:"last_synced_at,omitempty"`

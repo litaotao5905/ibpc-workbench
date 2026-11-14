@@ -16,7 +16,7 @@ import (
 
 // 可配置清单：定义存 store，页面只读本地缓存；后台每 5 分钟逐个清单拉取，手工同步立即异步触发。
 
-const listSyncInterval = 5 * time.Minute
+const listSyncInterval = 1 * time.Minute
 
 // listSyncTimeout 单个清单一次同步的上限（超时只记错误，不影响其他清单）
 const listSyncTimeout = 3 * time.Minute
@@ -368,13 +368,23 @@ func (s *WorkbenchService) syncListOnce(id, openID string) {
 }
 
 func (s *WorkbenchService) saveListSync(def model.ListDef, fields []model.ListField, records []model.ListRecord, err error) {
+	s.saveListSyncIncremental(def, 0, true, fields, records, err)
+}
+
+func (s *WorkbenchService) saveListSyncIncremental(def model.ListDef, revision int64, changed bool, fields []model.ListField, records []model.ListRecord, err error) {
 	now := time.Now()
 	if err != nil {
 		log.Printf("清单「%s」同步失败: %v", def.Name, err)
 		_ = s.store.SaveListError(def.ID, err.Error(), now)
 		return
 	}
-	if err := s.store.SaveListData(def.ID, fields, records, now); err != nil {
+	if !changed {
+		if err := s.store.TouchListSynced(def.ID, revision, now); err != nil {
+			log.Printf("清单「%s」刷新同步时间失败: %v", def.Name, err)
+		}
+		return
+	}
+	if err := s.store.SaveListSyncResult(def.ID, revision, fields, records, now); err != nil {
 		log.Printf("清单「%s」保存失败: %v", def.Name, err)
 	}
 }
@@ -400,8 +410,9 @@ func (s *WorkbenchService) syncListRemote(def model.ListDef, openID string) {
 		if current == nil {
 			return
 		}
-		fields, records, err := s.bitableService.FetchGenericTable(current.AppToken, current.TableID, current.ViewID)
-		s.saveListSync(*current, fields, records, err)
+		prev := s.store.GetListCache(current.ID)
+		rev, changed, fields, records, err := s.bitableService.FetchGenericTableIncremental(current.AppToken, current.TableID, current.ViewID, prev)
+		s.saveListSyncIncremental(*current, rev, changed, fields, records, err)
 	})
 }
 
