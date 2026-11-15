@@ -4808,7 +4808,7 @@ function wsRowsHTML(ctx, nodes, depth, opts) {
     const act = opts.pick
       ? `<button type="button" class="ws-act" data-ws-pick="${escapeHTML(key)}">选择</button>`
       : (opts.removeId ? `<button type="button" class="ws-act ws-del" data-ws-del="${escapeHTML(opts.removeId)}" data-ws-del-scope="${escapeHTML(opts.scope)}" title="取消关联">×</button>` : (opts.isGlobal ? `<span class="ws-global-tag" title="项目默认全局资料">项目</span>` : ''));
-    const dragAttr = (!opts.pick && n.url && n.kind !== 'space') ? ' draggable="true"' : '';
+    const dragAttr = (!opts.pick && ((n.source === 'wiki' && n.kind === 'node' && n.token) || (n.url && n.kind !== 'space'))) ? ' draggable="true"' : '';
     let html = `<div class="ws-row"${dragAttr} style="padding-left:${6 + depth * 14}px" data-ws-node="${escapeHTML(key)}">${arrow}<span class="ws-ico">${wsIcon(n)}</span>${label}${act}</div>`;
     if (open && n.expandable) {
       const k = WS.kids[key];
