@@ -109,7 +109,7 @@ func (h *Handler) handleListByID(w http.ResponseWriter, r *http.Request) {
 		}
         // Verify both row and requested columns with the caller's Feishu token.
         var allowedFields map[string]bool
-        if u:=userFrom(r);u!=nil&&u.Role!=model.RoleAdmin {
+        if u:=userFrom(r);u!=nil&&!h.svc.ViewerScopeMockMode() {
           visible,scopeErr:=h.svc.ViewerSourceSnapshotUnderActor(u.OpenID,id)
           if scopeErr!=nil{h.viewerScopeError(w,scopeErr);return}
           rowAllowed:=false
