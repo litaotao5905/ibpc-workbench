@@ -310,11 +310,11 @@ func (s *WorkbenchService) DeleteInsightSession(openID,id string)error{
  }
  return os.ErrNotExist
 }
-func NewInsightSession(title string)model.InsightSession{
+func NewInsightSession(title string)(model.InsightSession,error){
  var b [12]byte
- if _,err:=rand.Read(b[:]);err!=nil {panic("crypto/rand: "+err.Error())}
+ if _,err:=rand.Read(b[:]);err!=nil {return model.InsightSession{},err}
  now:=time.Now()
- return model.InsightSession{ID:"ins_"+hex.EncodeToString(b[:]),Title:insightSafeText(title,60),CreatedAt:now,UpdatedAt:now,Messages:[]model.InsightMessage{}}
+ return model.InsightSession{ID:"ins_"+hex.EncodeToString(b[:]),Title:insightSafeText(title,60),CreatedAt:now,UpdatedAt:now,Messages:[]model.InsightMessage{}},nil
 }
 func InsightTrimRunes(s string,n int)string{
  if utf8.RuneCountInString(s)<=n{return s}
