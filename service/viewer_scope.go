@@ -246,5 +246,48 @@ func (s *WorkbenchService) VerifySourcesUnderActor(openID string,items []model.S
  return nil
 }
 
+
+// ScopedSourceItemsUnderActor returns only the selected records and fields actually
+// present in the authenticated user's Feishu API response. Never include values
+// from the shared administrator cache when creating a group topic.
+func (s *WorkbenchService) ScopedSourceItemsUnderActor(openID string,raw []model.SourceItem)([]model.SourceItem,*model.Task,error){
+ items:=model.NormalizeSourceItems(raw)
+ if len(items)==0{return items,nil,nil}
+ visible:=map[string]*model.ListCache{}
+ var brief *model.Task
+ for i:=range items {
+  it:=&items[i]
+  def:=s.store.GetListDef(it.ListID)
+  if def==nil{return nil,nil,ErrListNotFound}
+  c:=visible[it.ListID]
+  if c==nil{
+   var err error
+   c,err=s.ViewerSourceSnapshotUnderActor(openID,it.ListID)
+   if err!=nil{return nil,nil,err}
+   visible[it.ListID]=c
+  }
+  var rec *model.ListRecord
+  seq:=0
+  for n:=range c.Records{if c.Records[n].RecordID==it.RecordID{rec=&c.Records[n];seq=n+1;break}}
+  if rec==nil{return nil,nil,ErrViewerDataUnavailable}
+  titleField:=listTitleField(def,c.Fields)
+  it.Title=rec.Fields[titleField]
+  if it.Title==""{it.Title=fmt.Sprintf("%s #%d",def.Name,seq)}
+  if i==0{
+   brief=&model.Task{
+     ID:it.RecordID,BitableRecordID:it.RecordID,
+     Code:fmt.Sprintf("%s #%d",def.Name,seq),
+     Title:it.Title,
+     Fields:map[string]interface{}{},
+   }
+   allowedFields:=map[string]bool{}
+   for _,field:=range c.Fields{allowedFields[field.Name]=true}
+   if allowedFields[def.AssigneeField]{brief.Assignee=rec.Fields[def.AssigneeField]}
+   for key,val:=range rec.Fields {if allowedFields[key]{brief.Fields[key]=val}}
+  }
+ }
+ return items,brief,nil
+}
+
 // Prevent a slow remote request for one user from preventing service writes for everyone.
 var _ sync.Locker = (*sync.Mutex)(nil)
