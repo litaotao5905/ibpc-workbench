@@ -866,6 +866,9 @@ func (h *Handler) handleConversationBinding(w http.ResponseWriter, r *http.Reque
 		h.error(w, http.StatusBadRequest, "请提供 source_items（空数组表示清空关联）")
 		return
 	}
+	if u:=userFrom(r);u!=nil&&u.Role!=model.RoleAdmin {
+		if err:=h.svc.VerifySourcesUnderActor(u.OpenID,items);err!=nil{h.viewerScopeError(w,err);return}
+	}
 	conv, err := h.svc.BindConversationItems(convID, items)
 	if err != nil {
 		switch {
