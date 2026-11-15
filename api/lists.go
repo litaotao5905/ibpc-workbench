@@ -252,6 +252,7 @@ func (h *Handler) writeListData(w http.ResponseWriter, r *http.Request, id strin
     user := userFrom(r)
     c, err := h.svc.ListDataForViewer(id, user.OpenID, user.Role == model.RoleAdmin, false)
     syncing := false
+    if user!=nil&&!h.svc.ViewerScopeMockMode(){syncing=h.svc.ViewerScopeRefreshing(user.OpenID,id)}
 	if err != nil {
 		h.viewerScopeError(w, err)
 		return
