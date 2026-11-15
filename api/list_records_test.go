@@ -23,6 +23,19 @@ func TestListRecordCreateAndAIAssist(t *testing.T) {
 	var creates atomic.Int32
 	remote := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		w.Header().Set("Content-Type", "application/json")
+        // The new scope gate requires an actual user-token GET before any write.
+        if r.Method==http.MethodGet {
+          switch {
+          case strings.HasSuffix(r.URL.Path,"/tables"):
+            fmt.Fprint(w,`{"code":0,"data":{"items":[]}}`)
+          case strings.HasSuffix(r.URL.Path,"/fields"):
+            fmt.Fprint(w,`{"code":0,"data":{"items":[{"field_name":"标题","type":1},{"field_name":"数量","type":2},{"field_name":"日期","type":5},{"field_name":"优先级","type":3,"property":{"options":[{"name":"高"},{"name":"低"}]}},{"field_name":"公式列","type":20}]}}`)
+          case strings.HasSuffix(r.URL.Path,"/records"):
+            fmt.Fprint(w,`{"code":0,"data":{"items":[]}}`)
+          default:http.NotFound(w,r)
+          }
+          return
+        }
 		switch r.URL.Path {
 		case "/chat/completions":
 			var input struct{ Messages []service.ChatMessage }
@@ -117,6 +130,18 @@ func TestListRecordAttachmentDraftAndSave(t *testing.T) {
 	var assists, uploads, creates atomic.Int32
 	remote := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		w.Header().Set("Content-Type", "application/json")
+        if r.Method==http.MethodGet {
+          switch {
+          case strings.HasSuffix(r.URL.Path,"/tables"):
+            fmt.Fprint(w,`{"code":0,"data":{"items":[]}}`)
+          case strings.HasSuffix(r.URL.Path,"/fields"):
+            fmt.Fprint(w,`{"code":0,"data":{"items":[{"field_name":"标题","type":1},{"field_name":"截图","type":17}]}}`)
+          case strings.HasSuffix(r.URL.Path,"/records"):
+            fmt.Fprint(w,`{"code":0,"data":{"items":[]}}`)
+          default:http.NotFound(w,r)
+          }
+          return
+        }
 		switch r.URL.Path {
 		case "/chat/completions":
 			assists.Add(1)
