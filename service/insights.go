@@ -193,7 +193,7 @@ func (s *WorkbenchService) BuildInsightDatasetForViewer(openID string, systemAdm
   if cache.LastError!="" { d.Warnings=append(d.Warnings,"清单「"+def.Name+"」最近一次同步失败") }
   d.Lists=append(d.Lists,item)
  }
- if systemAdmin {
+ if systemAdmin && s.RequireChatMember(openID,s.ProjectChatID())==nil {
  convs:=s.store.GetAllConversations()
  sort.Slice(convs,func(i,j int)bool{return convs[i].LastMessageAt.After(convs[j].LastMessageAt)})
  for _, c:=range convs {
