@@ -1,7 +1,7 @@
 name: AI Project Insights checks
 on:
   push:
-    branches: [feat/ai-project-insights-v1, fix/feishu-user-scope-cache]
+    branches: [feat/ai-project-insights-v1, fix/feishu-user-scope-cache, feat/ai-insights-dashboard-fab-pdf]
   workflow_dispatch:
 jobs:
   go-and-web:
