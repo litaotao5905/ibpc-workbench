@@ -24,6 +24,10 @@
   --info-hover: #1D4ED8;
   --info-bg: #EFF6FF;
   --info-bg-hover: #DBEAFE;
+  /* 飞书蓝：主按钮，保留百胜红作为导航与品牌强调色 */
+  --action-blue: #3370FF;
+  --action-blue-hover: #245BDB;
+  --action-blue-active: #1A4BB7;
 
   /* 中性色（方案 A · 浅钛灰） */
   --bg: #F7F8FA;
@@ -124,9 +128,9 @@ code, .mono { font-family: var(--font-mono); }
   transition: background-color .15s, border-color .15s, color .15s;
 }
 .btn:disabled { cursor: not-allowed; opacity: .6; }
-.btn-primary { background: var(--primary); color: #fff; }
-.btn-primary:hover:not(:disabled) { background: var(--primary-hover); }
-.btn-primary:active:not(:disabled) { background: var(--primary-active); }
+.btn-primary { background: var(--action-blue); color: #fff; }
+.btn-primary:hover:not(:disabled) { background: var(--action-blue-hover); }
+.btn-primary:active:not(:disabled) { background: var(--action-blue-active); }
 .btn-secondary { background: var(--surface); border-color: var(--border); color: var(--text); }
 .btn-secondary:hover:not(:disabled) { border-color: var(--primary); color: var(--primary); }
 .btn-danger-outline { background: var(--surface); border-color: var(--border); color: var(--danger-text); }
