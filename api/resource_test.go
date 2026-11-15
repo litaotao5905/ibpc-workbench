@@ -117,7 +117,7 @@ func TestMessageResourceProxy(t *testing.T) {
 	if ct := w.Header().Get("Content-Type"); ct != "image/png" {
 		t.Errorf("Content-Type = %q, want image/png", ct)
 	}
-	if cc := w.Header().Get("Cache-Control"); cc != "private, max-age=3600" {
+	if cc := w.Header().Get("Cache-Control"); cc != "private, no-store" {
 		t.Errorf("Cache-Control = %q, want private, max-age=3600", cc)
 	}
 	if cd := w.Header().Get("Content-Disposition"); !strings.HasPrefix(cd, "inline") {
