@@ -5037,7 +5037,7 @@ function installWorkspaceDrag() {
     if (destWiki && it.kind === 'im') {
       showToast('消息图片或附件暂不能直接复制到知识库，请先保存到云盘', 'info'); return;
     }
-    if (destWiki && it.kind === 'link' && !/\\/wiki\\//.test(it.url || '')) {
+    if (destWiki && it.kind === 'link' && !(it.url || '').includes('/wiki/')) {
       showToast('知识库暂支持复制知识库页面；普通云文档请先在飞书知识库中建立引用', 'info'); return;
     }
     if (destWiki && it.kind === 'wiki_node' && it.source_wiki_node === t.n.token) {
