@@ -207,5 +207,45 @@ func (s *WorkbenchService) VisibleListDefs(openID string,systemAdmin bool)([]*mo
  return out,nil
 }
 
+
+// ViewerSourceSnapshotUnderActor must be called ONLY when the HTTP guard already
+// holds the Feishu actorMu lock. It makes a fresh user-only request and never
+// consults the shared privileged cache. Do not call ListDataForViewer here:
+// that would attempt to acquire actorMu a second time and deadlock.
+func (s *WorkbenchService) ViewerSourceSnapshotUnderActor(openID,listID string)(*model.ListCache,error){
+ if s.cfg.Snapshot().Server.Mock { c,_,err:=s.ListData(listID);return c,err }
+ def:=s.store.GetListDef(listID)
+ if def==nil{return nil,ErrListNotFound}
+ auth:=s.client.GetUserAuth()
+ if auth==nil||auth.OpenID!=openID||(auth.AccessToken==""&&auth.RefreshToken==""){
+  return nil,ErrViewerAuthRequired
+ }
+ fields,records,err:=s.bitableService.FetchGenericTable(def.AppToken,def.TableID,def.ViewID)
+ if err!=nil{return nil,fmt.Errorf("%w: %v",ErrViewerDataUnavailable,err)}
+ if fields==nil{return nil,ErrViewerDataUnavailable}
+ return &model.ListCache{Fields:fields,Records:records,LastSyncedAt:time.Now()},nil
+}
+
+// VerifySourcesUnderActor ensures selected source records are actually included
+// in the current caller's Feishu-visible record collection before disclosure
+// through task dispatch, thread binding or read/write operations.
+func (s *WorkbenchService) VerifySourcesUnderActor(openID string,items []model.SourceItem)error{
+ if len(items)==0{return nil}
+ snapshots:=map[string]*model.ListCache{}
+ for _,item:=range model.NormalizeSourceItems(items){
+  if snapshots[item.ListID]==nil {
+   c,err:=s.ViewerSourceSnapshotUnderActor(openID,item.ListID)
+   if err!=nil{return err}
+   snapshots[item.ListID]=c
+  }
+  found:=false
+  for _,rec:=range snapshots[item.ListID].Records{
+   if rec.RecordID==item.RecordID{found=true;break}
+  }
+  if !found{return ErrViewerDataUnavailable}
+ }
+ return nil
+}
+
 // Prevent a slow remote request for one user from preventing service writes for everyone.
 var _ sync.Locker = (*sync.Mutex)(nil)
