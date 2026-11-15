@@ -79,6 +79,10 @@ func main() {
 		log.Fatalf("❌ 初始化本地数据存储失败: %v", err)
 	}
 
+	// AI 洞察改为无历史模式。旧分析档案不再保留；部署前应按需备份数据目录。
+	if err := service.PurgeLegacyInsightHistory(snap.Server.DataDir); err != nil {
+		log.Printf("⚠️ 清理旧版 AI 分析历史失败: %v", err)
+	}
 	// 初始化核心业务服务与控制器
 	workbenchSvc := service.NewWorkbenchService(cfg, store)
 	handler := api.NewHandler(cfg, workbenchSvc)
