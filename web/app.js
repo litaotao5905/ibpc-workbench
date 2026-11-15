@@ -4973,8 +4973,14 @@ function installWorkspaceDrag() {
     const row = e.target.closest && e.target.closest('.ws-row[data-ws-node]');
     if (row && !row.closest('.ws-picker')) {
       const n = WS.nodes[row.dataset.wsNode];
-      if (n && n.url && n.kind !== 'space') {
-        dt.setData(WS_DRAG_MIME, JSON.stringify({ from: 'ws', name: n.name, url: n.url }));
+      if (n && n.kind === 'node' && n.source === 'wiki' && n.token) {
+        dt.setData(WS_DRAG_MIME, JSON.stringify({
+          from: 'ws', kind: 'wiki_node', name: n.name,
+          source_wiki_node: n.token
+        }));
+        dt.effectAllowed = 'copy';
+      } else if (n && n.url && n.kind === 'file') {
+        dt.setData(WS_DRAG_MIME, JSON.stringify({ from: 'ws', kind: 'link', name: n.name, url: n.url }));
         dt.effectAllowed = 'copy';
       }
       return;
@@ -5008,7 +5014,10 @@ function installWorkspaceDrag() {
     if (!Array.from((e.dataTransfer && e.dataTransfer.types) || []).includes(WS_DRAG_MIME)) return;
     const t = folderRow(e);
     document.querySelectorAll('.ws-row.ws-drop').forEach(r => { if (!t || r !== t.row) r.classList.remove('ws-drop'); });
-    if (t && t.n.source === 'drive' && t.n.kind === 'folder') { e.preventDefault(); e.dataTransfer.dropEffect = 'copy'; t.row.classList.add('ws-drop'); }
+    if (t && ((t.n.source === 'drive' && t.n.kind === 'folder') ||
+      (t.n.source === 'wiki' && ['space','node'].includes(t.n.kind)))) {
+      e.preventDefault(); e.dataTransfer.dropEffect = 'copy'; t.row.classList.add('ws-drop');
+    }
   });
   document.addEventListener('drop', async (e) => {
     document.querySelectorAll('.ws-row.ws-drop').forEach(r => r.classList.remove('ws-drop'));
@@ -5019,11 +5028,30 @@ function installWorkspaceDrag() {
     e.preventDefault();
     let it = null;
     try { it = JSON.parse(raw); } catch (x) { return; }
-    if (!it || it.from !== 'chat') return;
-    if (t.n.source !== 'drive' || t.n.kind !== 'folder') { showToast('只能复制到云盘文件夹（知识库暂不支持作为目标）', 'info'); return; }
+    if (!it || !['chat', 'ws'].includes(it.from)) return;
+    const destWiki = t.n.source === 'wiki' && ['space', 'node'].includes(t.n.kind);
+    const destDrive = t.n.source === 'drive' && t.n.kind === 'folder';
+    if (!destWiki && !destDrive) {
+      showToast('请拖到云盘文件夹或知识库页面下', 'info'); return;
+    }
+    if (destWiki && it.kind === 'im') {
+      showToast('消息图片或附件暂不能直接复制到知识库，请先保存到云盘', 'info'); return;
+    }
+    if (destWiki && it.kind === 'link' && !/\\/wiki\\//.test(it.url || '')) {
+      showToast('知识库暂支持复制知识库页面；普通云文档请先在飞书知识库中建立引用', 'info'); return;
+    }
+    if (destWiki && it.kind === 'wiki_node' && it.source_wiki_node === t.n.token) {
+      showToast('不能把页面复制到自身下', 'info'); return;
+    }
+    if (destWiki && !confirm('复制「' + (it.name || '飞书文档') + '」到知识库「' + t.n.name +
+      '」？这将创建副本，原文件不移动，副本可能继承目标知识库的权限。')) return;
     showToast('正在复制到「' + t.n.name + '」…', 'info');
     try {
-      const { json } = await apiFetch('/api/workspace/copy', { method: 'POST', timeout: 180000, body: JSON.stringify({ ...it, folder_token: t.n.token }) });
+      const req = { ...it, folder_token: destDrive ? t.n.token : '',
+        dest_source: destWiki ? 'wiki' : 'drive',
+        dest_space_id: destWiki ? t.n.space_id : '',
+        dest_parent_token: destWiki && t.n.kind === 'node' ? t.n.token : '' };
+      const { json } = await apiFetch('/api/workspace/copy', { method: 'POST', timeout: 180000, body: JSON.stringify(req) });
       if (json.code !== 0) { showToast('复制失败: ' + (json.msg || ''), 'error'); return; }
       showToast('已复制「' + ((json.data && json.data.name) || '文件') + '」到「' + t.n.name + '」', 'success');
       const key = t.row.dataset.wsNode;
