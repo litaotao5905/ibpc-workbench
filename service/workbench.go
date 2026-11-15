@@ -661,8 +661,8 @@ func (s *WorkbenchService) DispatchTask(actor Actor, req model.DispatchTaskReq) 
 	// 首个条目的展示信息（话题首帖、私密文档标题、模拟回复用）；不关联条目时为 nil
 	var task *model.Task
 	if totalItems > 0 {
-		task = s.listItemBrief(srcItems[0])
-	}
+        if req.AuthorizedTask != nil { task=req.AuthorizedTask } else { task=s.listItemBrief(srcItems[0]) }
+    }
 
 	title := strings.TrimSpace(req.ConversationTitle)
 	if title == "" && totalItems > 1 {
