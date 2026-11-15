@@ -69,6 +69,7 @@ func newResourceTestServer(t *testing.T, feishuURL string) (*http.ServeMux, stri
 	}
 	svc := service.NewWorkbenchService(cfg, store)
 	h := NewHandler(cfg, svc)
+	h.checkChatMember=func(string,string)error{return nil} // resource-proxy tests do not test group membership
 	grantTestAdmin(h, &model.FeishuUserAuth{
 		AccessToken: "u-test", ExpiresAt: time.Now().Add(time.Hour),
 		RefreshToken: "u-rt", RefreshExpireAt: time.Now().Add(24 * time.Hour), AuthType: "oauth", AuthorizedAt: time.Now(),
@@ -255,6 +256,7 @@ func TestCachedMessageResource_NotBlockedByActorLock(t *testing.T) {
 	}
 	svc := service.NewWorkbenchService(cfg, store)
 	h := NewHandler(cfg, svc)
+	h.checkChatMember=func(string,string)error{return nil} // resource-proxy tests do not test group membership
 	grantTestAdmin(h, &model.FeishuUserAuth{
 		AccessToken: "u-test", ExpiresAt: time.Now().Add(time.Hour),
 		RefreshToken: "u-rt", RefreshExpireAt: time.Now().Add(24 * time.Hour), AuthType: "oauth", AuthorizedAt: time.Now(),
