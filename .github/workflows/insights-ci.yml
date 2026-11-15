@@ -1,0 +1,21 @@
+name: AI Project Insights checks
+on:
+  push:
+    branches: [feat/ai-project-insights-v1]
+  workflow_dispatch:
+jobs:
+  go-and-web:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-go@v5
+        with:
+          go-version-file: go.mod
+          cache: true
+      - name: Unit tests
+        run: go test ./...
+      - name: Browser syntax checks
+        run: |
+          node --check web/app.js
+          node --check web/insights.js
+          node --check web/mobile.js
