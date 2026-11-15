@@ -1667,6 +1667,10 @@ type CopyToWorkspaceReq struct {
 	Key      string `json:"key"`      // kind=im
 	ResType  string `json:"res_type"` // kind=im：image | file
 	FolderID string `json:"folder_token"`
+	DestSource string `json:"dest_source,omitempty"` // drive | wiki
+	DestSpaceID string `json:"dest_space_id,omitempty"`
+	DestParentToken string `json:"dest_parent_token,omitempty"`
+	SourceWikiNode string `json:"source_wiki_node,omitempty"`
 }
 
 // CopyToWorkspace 返回新文件名与链接。云文档/云盘文件走飞书复制接口；消息里的图片/文件先下载再上传。
@@ -1674,14 +1678,34 @@ func (s *WorkbenchService) CopyToWorkspace(actor Actor, req CopyToWorkspaceReq) 
 	if err := s.requireActor(actor); err != nil {
 		return "", "", err
 	}
-	if !feishu.ValidLinkToken(req.FolderID) {
-		return "", "", fmt.Errorf("目标文件夹无效")
-	}
-	if s.cfg.Snapshot().Server.Mock || s.imService == nil {
-		return "", "", fmt.Errorf("离线模式不能复制到飞书")
-	}
-	name := strings.TrimSpace(req.Name)
-	switch req.Kind {
+ if s.cfg.Snapshot().Server.Mock || s.imService==nil {
+  return "","",fmt.Errorf("离线模式不能复制到飞书")
+ }
+ name:=strings.TrimSpace(req.Name)
+ // Wiki sources use Wiki node tokens (not the underlying document tokens).
+ // User-token permission checks on source and destination are performed by Feishu.
+ wikiNode:=strings.TrimSpace(req.SourceWikiNode)
+ if req.Kind=="link" {
+  if link,ok:=feishu.ParseFeishuLink(req.URL);ok&&link.Kind=="wiki"{wikiNode=link.Token}
+ }
+ if req.DestSource=="wiki" {
+  if req.DestSpaceID==""||(req.DestParentToken!=""&&!feishu.ValidLinkToken(req.DestParentToken)){
+   return "","",fmt.Errorf("目标知识库目录无效")
+  }
+  if wikiNode=="" {return "","",fmt.Errorf("目前仅支持将知识库页面复制到知识库目录；普通会话附件请先上传到飞书云盘")}
+  return s.imService.CopyWikiNode(wikiNode,req.DestSpaceID,req.DestParentToken,name)
+ }
+ if req.DestSource!=""&&req.DestSource!="drive"{return "","",fmt.Errorf("目标来源无效")}
+ if !feishu.ValidLinkToken(req.FolderID){return "","",fmt.Errorf("目标云盘文件夹无效")}
+ if wikiNode!=""{
+  origin,err:=s.imService.GetWikiNode(wikiNode)
+  if err!=nil{return "","",err}
+  if origin.ObjToken==""||origin.ObjType==""{return "","",fmt.Errorf("知识库页面缺少可复制的真实文档标识")}
+  if name==""{name=origin.Title}
+  _,url,err:=s.imService.CopyDriveFile(origin.ObjToken,origin.ObjType,req.FolderID,name)
+  return name,url,err
+ }
+ switch req.Kind {
 	case "link":
 		l, ok := feishu.ParseFeishuLink(req.URL)
 		if !ok {
