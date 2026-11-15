@@ -651,6 +651,16 @@ func (h *Handler) handleDispatchTask(w http.ResponseWriter, r *http.Request) {
 		req.ConversationTitle = string(runes[:80])
 	}
 
+	// Do not allow a member to dispatch a task whose source record is outside
+	// their current Feishu record scope: dispatch may embed the whole record in a group message.
+	if user:=userFrom(r);user!=nil&&user.Role!=model.RoleAdmin{
+		items:=append([]model.SourceItem{},req.SourceItems...)
+		if req.SourceListID!=""&&req.SourceRecordID!=""{items=append(items,model.SourceItem{ListID:req.SourceListID,RecordID:req.SourceRecordID})}
+		for _,taskID:=range append(req.TaskIDs,req.TaskID){
+			if id:=model.DevRecordID(taskID);id!=""{items=append(items,model.SourceItem{ListID:model.DevListID,RecordID:id})}
+		}
+		if err:=h.svc.VerifySourcesUnderActor(user.OpenID,items);err!=nil{h.viewerScopeError(w,err);return}
+	}
 	conv, initialMsg, err := h.svc.DispatchTask(service.ActorFromUser(userFrom(r)), req)
 	if err != nil {
 		h.serviceError(w, http.StatusInternalServerError, "发起协同话题失败: ", err)
