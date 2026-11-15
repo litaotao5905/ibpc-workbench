@@ -4,6 +4,7 @@ import (
 	"encoding/json"
 	"fmt"
 	"net/url"
+ "strings"
 )
 
 // WSNode 目录树里的一个节点（云盘或知识库）
@@ -177,6 +178,59 @@ func (s *IMService) BrowseWikiNodes(spaceID, parent, pageToken string) ([]WSNode
 		next = d.PageToken
 	}
 	return out, next, nil
+}
+
+// WikiNodeInfo reads the real space/parent/object identity using the current
+// user's Feishu token. Never rely on a client-supplied space ID for a wiki link.
+type WikiNodeInfo struct {
+ SpaceID string `json:"space_id"`
+ NodeToken string `json:"node_token"`
+ ObjToken string `json:"obj_token"`
+ ObjType string `json:"obj_type"`
+ Title string `json:"title"`
+}
+func (s *IMService) GetWikiNode(nodeToken string)(WikiNodeInfo,error) {
+ if !ValidLinkToken(nodeToken){return WikiNodeInfo{},fmt.Errorf("知识库节点标识无效")}
+ raw,err:=s.userGet("/open-apis/wiki/v2/spaces/get_node",
+  url.Values{"token":{nodeToken},"obj_type":{"wiki"}},"验证知识库节点权限")
+ if err!=nil{return WikiNodeInfo{},err}
+ var data struct{Node WikiNodeInfo `json:"node"`}
+ if err:=json.Unmarshal(raw,&data);err!=nil{return WikiNodeInfo{},fmt.Errorf("知识库节点信息格式错误")}
+ if data.Node.SpaceID==""||data.Node.NodeToken!=nodeToken{return WikiNodeInfo{},fmt.Errorf("无法核实知识库节点所属空间")}
+ return data.Node,nil
+}
+
+// CopyWikiNode makes a COPY of a Wiki page under a target Wiki parent.
+// This never moves the source; Feishu enforces the current user's read/write
+// permissions on both source and destination.
+func (s *IMService) CopyWikiNode(sourceNode,targetSpace,targetParent,title string)(string,string,error) {
+ if !ValidLinkToken(sourceNode)||strings.TrimSpace(targetSpace)==""||
+   (targetParent!=""&&!ValidLinkToken(targetParent)){
+   return "","",fmt.Errorf("知识库复制参数不正确")
+ }
+ origin,err:=s.GetWikiNode(sourceNode)
+ if err!=nil{return "","",err}
+ if targetParent!=""{
+   dst,err:=s.GetWikiNode(targetParent)
+   if err!=nil{return "","",fmt.Errorf("无权访问目标知识库目录: %w",err)}
+   if dst.SpaceID!=targetSpace{return "","",fmt.Errorf("目标节点不属于指定知识库")}
+ }
+ body:=map[string]string{"target_space_id":targetSpace}
+ if targetParent!=""{body["target_parent_token"]=targetParent}
+ if strings.TrimSpace(title)!="" {body["title"]=strings.TrimSpace(title)}
+ b,err:=s.client.DoUserRequest("POST","/open-apis/wiki/v2/spaces/"+
+   url.PathEscape(origin.SpaceID)+"/nodes/"+url.PathEscape(origin.NodeToken)+"/copy",body)
+ if err!=nil{return "","",fmt.Errorf("复制知识库页面失败: %w",err)}
+ raw,err:=parseEnvelope(b,"复制知识库页面")
+ if err!=nil{return "","",err}
+ var resp struct{ Node struct{NodeToken string `json:"node_token"`;Title string `json:"title"`} `json:"node"` }
+ if err:=json.Unmarshal(raw,&resp);err!=nil||resp.Node.NodeToken=="" {
+  return "","",fmt.Errorf("复制知识库页面失败：返回值缺少节点标识")
+ }
+ resultTitle:=resp.Node.Title
+ if resultTitle==""{resultTitle=title}
+ if resultTitle==""{resultTitle=origin.Title}
+ return resultTitle,"https://www.feishu.cn/wiki/"+resp.Node.NodeToken,nil
 }
 
 // CopyDriveFile 把云文档 / 文件复制一份到云盘文件夹，返回新文件 token 与链接
