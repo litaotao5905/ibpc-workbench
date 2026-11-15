@@ -41,7 +41,7 @@ func (h *Handler) handleNewListRecord(w http.ResponseWriter, r *http.Request, id
 	if r.MultipartForm != nil {
 		attachmentField = r.FormValue("attachment_field")
 	}
-    if u:=userFrom(r);u!=nil&&u.Role!=model.RoleAdmin {
+    if u:=userFrom(r);u!=nil&&!h.svc.ViewerScopeMockMode() {
       visible,scopeErr:=h.svc.ViewerSourceSnapshotUnderActor(u.OpenID,id)
       if scopeErr!=nil{h.viewerScopeError(w,scopeErr);return}
       allowed:=map[string]bool{}
