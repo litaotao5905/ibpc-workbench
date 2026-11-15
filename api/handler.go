@@ -36,6 +36,8 @@ type Handler struct {
 
 	// assumeUser 仅测试使用：非空时，没有会话 cookie 的请求视为该用户已登录。
 	assumeUser *model.WorkbenchUser
+	// Test-only Feishu membership stub; production always calls service.RequireChatMember.
+	checkChatMember func(openID,chatID string)error
 }
 
 // oauthStateRecord 区分工作台登录与个人令牌绑定，二者共用 /api/feishu/oauth/callback。
@@ -322,7 +324,9 @@ func (h *Handler) guard(next http.HandlerFunc, public bool) http.HandlerFunc {
               if !h.svc.ViewerScopeMockMode(){h.error(w,http.StatusNotFound,"会话不存在");return}
             } else if conv.ChatID!=""{groupID=conv.ChatID}
           }
-          if err:=h.svc.RequireChatMember(user.OpenID,groupID);err!=nil{
+          var membershipErr error
+          if h.checkChatMember!=nil {membershipErr=h.checkChatMember(user.OpenID,groupID)} else {membershipErr=h.svc.RequireChatMember(user.OpenID,groupID)}
+          if err:=membershipErr;err!=nil{
             if errors.Is(err,service.ErrNotChatMember){
               h.error(w,http.StatusForbidden,"当前账号不在该飞书群，无法查看或操作会话");return
             }
