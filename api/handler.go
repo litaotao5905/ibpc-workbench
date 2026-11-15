@@ -318,8 +318,9 @@ func (h *Handler) guard(next http.HandlerFunc, public bool) http.HandlerFunc {
           } else {
             cid:=strings.Split(strings.TrimPrefix(r.URL.Path,"/api/conversations/"),"/")[0]
             conv:=h.svc.GetConversation(cid)
-            if conv==nil{h.error(w,http.StatusNotFound,"会话不存在");return}
-            if conv.ChatID!=""{groupID=conv.ChatID}
+            if conv==nil {
+              if !h.svc.ViewerScopeMockMode(){h.error(w,http.StatusNotFound,"会话不存在");return}
+            } else if conv.ChatID!=""{groupID=conv.ChatID}
           }
           if err:=h.svc.RequireChatMember(user.OpenID,groupID);err!=nil{
             if errors.Is(err,service.ErrNotChatMember){
@@ -750,7 +751,7 @@ func (h *Handler) visibleConversations(r *http.Request, convs []*model.Conversat
 	actor := service.ActorFromUser(userFrom(r))
 	return slices.DeleteFunc(convs, func(conv *model.Conversation) bool {
         groupID:=h.svc.ProjectChatID()
-        if groupID!="" && conv.ChatID!="" && conv.ChatID!=groupID{return true}
+        if !h.svc.ViewerScopeMockMode() && groupID!="" && conv.ChatID!="" && conv.ChatID!=groupID{return true}
 		return h.svc.ConversationUnavailable(conv.ID, actor.OpenID)
 	})
 }
