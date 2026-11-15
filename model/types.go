@@ -559,6 +559,7 @@ type Project struct {
 	BackgroundFiles []ProjectBackground     `json:"background_files,omitempty"`
 	GlobalLinks     []WorkspaceLink         `json:"global_links,omitempty"`
 	MemberIDs       []string                `json:"member_ids,omitempty"`
+	InsightMemberIDs []string             `json:"insight_member_ids,omitempty"`
 	AdminIDs        []string                `json:"admin_ids,omitempty"`
 	MembersManaged  bool                    `json:"members_managed,omitempty"`
 	RepoURL         string                  `json:"repo_url,omitempty"`
