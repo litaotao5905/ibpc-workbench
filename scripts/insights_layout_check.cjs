@@ -12,7 +12,7 @@ assert.equal(names.at(-1),'insights','AI insights must be last workspace menu it
 for(const id of ['insOverviewMetrics','insOverviewCharts','insAISummary','insAICards','insCardsExpand','insFab','insAssistant','insExport']) {
  assert.ok(html.includes('id="'+id+'"'),'required dashboard element '+id);
 }
-assert.match(css,/\.ins-metrics\{grid-template-columns:repeat\(4,minmax\(0,1fr\)\)/,'four compact desktop metrics');
+assert.match(css,/\.ins-metrics\{[^}]*grid-template-columns:repeat\(4,minmax\(0,1fr\)\)/,'four compact desktop metrics');
 assert.match(css,/#insAICards\.ins-extra-collapsed \.ins-card-extra\{display:none\}/,'extra cards collapsed on screen');
 assert.match(css,/@media print[\s\S]*\.ins-card-extra\{display:flex!important\}/,'PDF prints every generated card');
 assert.match(css,/\.insights-app\{background:#f7f8fa/,'titanium-grey dashboard');
