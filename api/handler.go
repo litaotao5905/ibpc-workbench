@@ -599,10 +599,19 @@ func (h *Handler) handleBitableFields(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	fields := h.svc.GetBitableFields()
-	h.json(w, http.StatusOK, map[string]interface{}{
-		"code": 0,
-		"data": fields,
-	})
+    u:=userFrom(r)
+    if u!=nil&&u.Role!=model.RoleAdmin {
+      visible,err:=h.svc.ListDataForViewer(model.DevListID,u.OpenID,false,false)
+      if err!=nil {h.viewerScopeError(w,err);return}
+      names:=map[string]bool{}
+      for _,field:=range visible.Fields{names[field.Name]=true}
+      filtered:=make([]model.BitableField,0,len(fields))
+      for _,field:=range fields{if names[field.FieldName]{filtered=append(filtered,field)}}
+      fields=filtered
+    }
+    h.json(w, http.StatusOK, map[string]interface{}{
+        "code":0,"data":fields,
+    })
 }
 
 // updateTaskStatusReq 状态更新请求：status_option（多维表格「开发状态」真实选项）优先，兼容旧的内部枚举 status
