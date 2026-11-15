@@ -114,9 +114,9 @@ func insightToolResult(svc *service.WorkbenchService,ds service.InsightDataset,n
  match:=func(text string)bool{return q==""||strings.Contains(strings.ToLower(text),q)}
  switch name{
  case "get_project_overview":
-  type info struct{ID string `json:"id"`;Name string `json:"name"`;Total int `json:"total"`;Statuses map[string]int `json:"status_distribution"`;Overdue int `json:"overdue_confirmed"`;SyncedAt time.Time `json:"synced_at"`}
+  type info struct{ID string `json:"id"`;EvidenceID string `json:"evidence_id"`;Name string `json:"name"`;Total int `json:"total"`;Statuses map[string]int `json:"status_distribution"`;Overdue int `json:"overdue_confirmed"`;SyncedAt time.Time `json:"synced_at"`}
   out:=[]info{}
-  for _,l:=range ds.Lists{out=append(out,info{l.ID,l.Name,l.Total,l.Statuses,l.Overdue,l.SyncedAt})}
+  for _,l:=range ds.Lists{out=append(out,info{l.ID,"l:"+l.ID,l.Name,l.Total,l.Statuses,l.Overdue,l.SyncedAt})}
   ids:=[]string{}
   for _,l:=range ds.Lists{ids=append(ids,"l:"+l.ID)}
   return map[string]any{"project":ds.ProjectName,"description":ds.Description,"background_file_names":ds.BackgroundFiles,"lists":out,"conversation_sample_count":len(ds.Conversations),"warnings":ds.Warnings,"generated_at":ds.GeneratedAt},ids
