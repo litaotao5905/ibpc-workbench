@@ -9,7 +9,7 @@ assert.ok(html.includes('id="convMoreMenu"'),'separate, accessible conversation 
 assert.ok(html.includes('id="convMorePin"'),'menu contains pin/unpin operation');
 assert.ok(html.includes('aria-haspopup="menu"'),'more button indicates menu');
 assert.ok(js.includes("e.target.closest('#convMoreMenu [data-pin-conv]')"),'pin is triggered only from overflow menu');
-assert.doesNotMatch(js, /<button[^>]*class="thread-pin(?:\\s|\\")/, 'inline pin button removed from conversation rows');
+assert.ok(!js.includes('<button type="button" class="thread-pin'), 'inline pin button removed from conversation rows');
 assert.ok(js.includes('class="thread-pinned-mark"'),'pinned row displays non-clickable status');
 assert.ok(js.includes("if (switched) closeConvMoreMenu()"),'switching topics closes previous menu');
 assert.ok(js.includes('updateConvMoreMenu();'),'menu action label synchronizes to selected topic');
