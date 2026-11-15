@@ -1,6 +1,6 @@
 /* iBPC AI dashboard: no stored conversation history. Only authorized data
    is fetched; AI text is rendered as textContent, never as HTML. */
-const INS = {access:null,loaded:false,busy:false,bootstrapped:false,projectId:'',overview:null,answer:null,question:'',panelOpen:false};
+const INS = {access:null,loaded:false,busy:false,bootstrapped:false,projectId:'',overview:null,answer:null,question:'',panelOpen:false,generation:0};
 function insEl(tag,cls,text){
   const e=document.createElement(tag);
   if(cls)e.className=cls;
@@ -82,9 +82,11 @@ async function insightOpen(force=false){
   if(!INS.access)await insightUpdateAccess();
   if(!INS.access){insError('当前账号没有此项目的 AI 洞察权限');return;}
   const project=INS.access.project_id||'default';
-  if(INS.busy&&!force)return;
+  if(INS.busy&&!force&&INS.projectId===project)return;
   if(!force&&INS.bootstrapped&&INS.projectId===project)return;
+  const newGeneration=++INS.generation;
   if(INS.projectId && INS.projectId!==project){
+    INS.busy=false;
     // Never leave another project's temporary analysis visible after a switch.
     const panel=insNode('insPanelMessages');
     panel.replaceChildren();
@@ -98,6 +100,7 @@ async function insightOpen(force=false){
   insReportReset();
   try{
     const {json}=await apiFetch('/api/insights/dashboard',{timeout:90000});
+    if(newGeneration!==INS.generation)return;
     if(json.code!==0)throw new Error(json.msg||'无法加载当前项目数据');
     INS.overview=json.data||{};
     insRenderOverview(INS.overview);
@@ -115,6 +118,7 @@ async function insightOpen(force=false){
       insNode('insAIProgress').textContent='当前账号可见的项目清单暂无数据，无法生成可靠的 AI 洞察。';
     }
   }catch(err){
+    if(newGeneration!==INS.generation)return;
     insNode('insDashboardLoading').hidden=true;
     const el=insNode('insDashboardError');
     el.textContent='无法读取有权限的项目数据：'+err.message+'。请检查飞书授权或重试。';
@@ -283,6 +287,7 @@ function insPanelMessage(role,text,followUps){
 }
 async function insAnalyze(question,automatic=false){
   if(INS.busy||!INS.access)return;
+  const generation=INS.generation;
   INS.busy=true;
   const btn=insNode('insSend');btn.disabled=true;
   const refresh=insNode('insRefresh');refresh.disabled=true;
@@ -295,6 +300,7 @@ async function insAnalyze(question,automatic=false){
       method:'POST',timeout:175000,
       body:JSON.stringify({text:question,context})
     });
+    if(generation!==INS.generation)return;
     if(json.code!==0||!json.data?.answer)throw new Error(json.msg||'AI 分析失败');
     insRenderAI(json.data.answer,question);
     insNode('insAIProgress').hidden=true;
@@ -304,10 +310,13 @@ async function insAnalyze(question,automatic=false){
     }
     insError('');
   }catch(e){
+    if(generation!==INS.generation)return;
     insNode('insAIProgress').textContent='AI 分析暂时不可用：'+e.message+'。你仍可查看上方已授权的数据概览。';
     if(!automatic){insPanelMessage('ai','本次分析未完成：'+e.message);insError(e.message);}
   }finally{
-    INS.busy=false;btn.disabled=false;refresh.disabled=false;
+    if(generation===INS.generation){
+      INS.busy=false;btn.disabled=false;refresh.disabled=false;
+    }
   }
 }
 async function insAsk(){
