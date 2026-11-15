@@ -707,23 +707,17 @@ function installDelegatedHandlers() {
       openImageViewer(mdImg);
       return;
     }
-    const moreTrigger = e.target.closest('#btnConvMore');
-    if (moreTrigger) {
-      e.preventDefault();
-      e.stopPropagation();
-      if (!moreTrigger.disabled) toggleConvMoreMenu();
-      return;
-    }
-    const pinBtn = e.target.closest('#convMoreMenu [data-pin-conv]');
+    const pinBtn = e.target.closest('#convContextMenu [data-pin-conv]');
     if (pinBtn) {
       e.preventDefault();
       e.stopPropagation();
-      if (pinBtn.disabled || !pinBtn.dataset.pinConv) return;
-      closeConvMoreMenu(true);
-      toggleConvPin(pinBtn.dataset.pinConv);
+      const convId = pinBtn.dataset.pinConv;
+      if (!convId || pinBtn.disabled) return;
+      closeConvContextMenu();
+      toggleConvPin(convId);
       return;
     }
-    if (!e.target.closest('#convMoreWrap')) closeConvMoreMenu();
+    if (!e.target.closest('#convContextMenu')) closeConvContextMenu();
     if (e.target.closest('#chatConvTitle') && !state.titleEditing) {
       startTitleEdit();
       return;
@@ -759,6 +753,11 @@ function installDelegatedHandlers() {
     }
     const convEl = e.target.closest('[data-conv-id]');
     if (convEl) {
+      if (Date.now() < convPressSuppressUntil && convEl.dataset.convId === convPressSuppressId) {
+        e.preventDefault();
+        e.stopPropagation();
+        return;
+      }
       selectConversation(convEl.dataset.convId);
       return;
     }
@@ -2818,49 +2817,118 @@ function convTitleOf(c) {
   return (c && (c.custom_title || c.title)) || '';
 }
 
-// 置顶操作统一收纳在当前会话的“···”菜单中。
-function closeConvMoreMenu(restoreFocus = false) {
-  const menu = document.getElementById('convMoreMenu');
-  const trigger = document.getElementById('btnConvMore');
-  if (!menu || !trigger || menu.hidden) return;
+// 方案 C：会话右键/触屏长按菜单。只在操作菜单中改变置顶状态。
+let convPress = null;
+let convPressSuppressUntil = 0;
+let convPressSuppressId = '';
+
+function closeConvContextMenu(restoreFocus = false) {
+  const menu = document.getElementById('convContextMenu');
+  if (!menu || menu.hidden) return;
+  const convId = menu.dataset.convId;
   menu.hidden = true;
-  trigger.setAttribute('aria-expanded', 'false');
-  if (restoreFocus && !trigger.disabled) trigger.focus();
+  menu.dataset.convId = '';
+  if (restoreFocus && convId) {
+    const row = [...document.querySelectorAll('#convThreadsList .thread-item[data-conv-id]')]
+      .find(node => node.dataset.convId === convId);
+    row?.focus();
+  }
 }
 
-function updateConvMoreMenu() {
-  const trigger = document.getElementById('btnConvMore');
-  const action = document.getElementById('convMorePin');
-  const label = document.getElementById('convMorePinLabel');
-  if (!trigger || !action || !label) return;
-  const id = state.selectedConvId;
-  const valid = !!id && !!currentConv();
-  trigger.disabled = !valid;
-  action.disabled = !valid;
-  action.dataset.pinConv = valid ? id : '';
-  label.textContent = valid && state.convPins?.[id] ? '取消置顶' : '置顶会话';
-  if (!valid) closeConvMoreMenu();
+function openConvContextMenu(convId, x, y) {
+  const menu = document.getElementById('convContextMenu');
+  const action = document.getElementById('convContextPin');
+  const label = document.getElementById('convContextPinLabel');
+  if (!menu || !action || !label || !convId) return;
+  // Don't trust a stale DOM row or arbitrary IDs. The user must have the
+  // conversation in their currently visible, authorized list.
+  if (!(state.conversations || []).some(c => c.id === convId)) return;
+  closeConvContextMenu();
+  menu.dataset.convId = convId;
+  action.dataset.pinConv = convId;
+  label.textContent = state.convPins?.[convId] ? '取消置顶' : '置顶会话';
+  menu.hidden = false;
+  menu.style.left = '0px';
+  menu.style.top = '0px';
+  const rect = menu.getBoundingClientRect();
+  const pad = 8;
+  const left = Math.max(pad, Math.min(x, window.innerWidth - rect.width - pad));
+  const top = Math.max(pad, Math.min(y, window.innerHeight - rect.height - pad));
+  menu.style.left = Math.round(left) + 'px';
+  menu.style.top = Math.round(top) + 'px';
+  action.focus({ preventScroll: true });
 }
 
-function toggleConvMoreMenu() {
-  updateConvMoreMenu();
-  const trigger = document.getElementById('btnConvMore');
-  const menu = document.getElementById('convMoreMenu');
-  const action = document.getElementById('convMorePin');
-  if (!trigger || !menu || trigger.disabled) return;
-  if (!menu.hidden) {
-    closeConvMoreMenu();
+function cancelConvLongPress() {
+  if (!convPress) return;
+  clearTimeout(convPress.timer);
+  convPress = null;
+}
+
+document.addEventListener('contextmenu', (event) => {
+  const row = event.target.closest('#convThreadsList .thread-item[data-conv-id]');
+  if (!row) return;
+  event.preventDefault();
+  cancelConvLongPress();
+  const rect = row.getBoundingClientRect();
+  // Supports mouse right-click and browser-generated long-press contextmenu.
+  openConvContextMenu(row.dataset.convId,
+    event.clientX || rect.left + rect.width / 2,
+    event.clientY || rect.top + rect.height / 2);
+});
+
+document.addEventListener('touchstart', (event) => {
+  cancelConvLongPress();
+  if (event.touches.length !== 1) return;
+  const row = event.target.closest('#convThreadsList .thread-item[data-conv-id]');
+  if (!row) return;
+  const touch = event.touches[0];
+  const id = row.dataset.convId;
+  convPress = { id, x: touch.clientX, y: touch.clientY, activated: false, timer: null };
+  convPress.timer = setTimeout(() => {
+    if (!convPress || convPress.id !== id) return;
+    convPress.activated = true;
+    convPressSuppressUntil = Date.now() + 1000;
+    convPressSuppressId = id;
+    openConvContextMenu(id, convPress.x, convPress.y);
+  }, 550);
+}, { passive: true });
+
+document.addEventListener('touchmove', (event) => {
+  if (!convPress) return;
+  if (event.touches.length !== 1 ||
+      Math.hypot(event.touches[0].clientX - convPress.x,
+        event.touches[0].clientY - convPress.y) > 12) cancelConvLongPress();
+}, { passive: true });
+
+document.addEventListener('touchend', (event) => {
+  if (!convPress) return;
+  const activated = convPress.activated;
+  cancelConvLongPress();
+  // Long-press opens menu only; it must not also select the conversation.
+  if (activated) event.preventDefault();
+}, { passive: false });
+
+document.addEventListener('touchcancel', cancelConvLongPress);
+document.addEventListener('scroll', () => { cancelConvLongPress(); closeConvContextMenu(); }, true);
+window.addEventListener('resize', () => closeConvContextMenu());
+window.addEventListener('blur', () => closeConvContextMenu());
+document.addEventListener('keydown', (event) => {
+  if (event.key === 'Escape' && !document.getElementById('convContextMenu')?.hidden) {
+    event.preventDefault();
+    closeConvContextMenu(true);
     return;
   }
-  menu.hidden = false;
-  trigger.setAttribute('aria-expanded', 'true');
-  action?.focus();
-}
-
-document.addEventListener('keydown', (event) => {
-  if (event.key === 'Escape' && !document.getElementById('convMoreMenu')?.hidden) {
+  const row = event.target.closest('#convThreadsList .thread-item[data-conv-id]');
+  if (!row) return;
+  if (event.key === 'ContextMenu' || (event.key === 'F10' && event.shiftKey)) {
     event.preventDefault();
-    closeConvMoreMenu(true);
+    const rect = row.getBoundingClientRect();
+    openConvContextMenu(row.dataset.convId, rect.left + 24, rect.top + 24);
+  } else if (event.key === 'Enter' || event.key === ' ') {
+    event.preventDefault();
+    closeConvContextMenu();
+    selectConversation(row.dataset.convId);
   }
 });
 
@@ -2880,7 +2948,6 @@ async function loadConvPins() {
   try {
     const { json } = await apiFetch('/api/conversation-pins');
     if (json.code === 0 && json.data && typeof json.data === 'object') state.convPins = json.data;
-    updateConvMoreMenu();
   } catch (e) { /* 置顶读取失败不影响使用 */ }
 }
 
@@ -2891,7 +2958,6 @@ async function toggleConvPin(convId) {
     if (json.code !== 0) { showToast('置顶失败: ' + (json.msg || ''), 'error'); return; }
     state.convPins = json.data || {};
     filterAndRenderConversations();
-    updateConvMoreMenu();
     showToast(pinned ? '会话已置顶' : '已取消置顶', 'info');
   } catch (err) {
     showToast('置顶失败: ' + err.message, 'error');
@@ -3316,8 +3382,7 @@ function showNoConversationState() {
   syncDraftTo('');
   state.selectedConvId = null;
   state.pendingConvRestore = false;
-  closeConvMoreMenu();
-  updateConvMoreMenu();
+  closeConvContextMenu();
   clearTimeout(state.incrementalTimer);
   clearTimeout(state.incrementalTimer2);
   state.messages = [];
@@ -3805,7 +3870,7 @@ function renderConversationsList(force = false) {
     const srcPill = srcItems.slice(0, 2).map(it => `<span class="thread-bind-pill thread-src-pill" title="关联条目：\n${escapeHTML(srcAll)}">${escapeHTML(srcItemText(it))}</span>`).join('')
       + (srcItems.length > 2 ? `<span class="thread-bind-pill thread-src-pill" title="${escapeHTML(srcAll)}">+${srcItems.length - 2}</span>` : '');
     return `
-      <div class="thread-item ${isActive}${hasNew ? ' has-new' : ''}${pinned ? ' is-pinned' : ''}" data-id="${escapeHTML(c.id)}" data-conv-id="${escapeHTML(c.id)}">
+      <div class="thread-item ${isActive}${hasNew ? ' has-new' : ''}${pinned ? ' is-pinned' : ''}" data-id="${escapeHTML(c.id)}" data-conv-id="${escapeHTML(c.id)}" role="button" tabindex="0" aria-label="${escapeHTML(convTitleOf(c))}，右键或长按显示会话操作">
         <div class="thread-avatar-box">
           ${avatarHTML}
         </div>
@@ -3922,8 +3987,7 @@ async function selectConversation(convId, opts = {}) {
   const switched = state.selectedConvId !== convId;
   syncDraftTo(convId);
   state.selectedConvId = convId;
-  if (switched) closeConvMoreMenu();
-  updateConvMoreMenu();
+  if (switched) closeConvContextMenu();
   if (switched) {
     clearTimeout(state.incrementalTimer);
     clearTimeout(state.incrementalTimer2);
