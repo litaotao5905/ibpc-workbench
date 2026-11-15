@@ -3581,6 +3581,15 @@ async function loadAllConversations(prefetched) {
     }
   } catch (err) {
     console.error('加载会话失败:', err);
+    // A member removed from the Feishu group must not keep the last locally
+    // rendered thread visible after the next protected API check.
+    state.allConversations = [];
+    state.conversations = [];
+    state.selectedConvId = null;
+    filterAndRenderConversations();
+    showNoConversationState();
+    if (err.status === 403) showToast('你不在当前项目的飞书群中，无法查看会话及附件', 'error');
+    else showToast('暂时无法验证飞书群权限，请重新授权或重试', 'error');
   }
 }
 
