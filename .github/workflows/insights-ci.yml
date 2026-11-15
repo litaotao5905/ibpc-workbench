@@ -19,3 +19,5 @@ jobs:
           node --check web/app.js
           node --check web/insights.js
           node --check web/mobile.js
+      - name: Dashboard layout smoke test
+        run: node scripts/insights_layout_check.cjs
