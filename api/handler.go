@@ -309,8 +309,10 @@ func (h *Handler) guard(next http.HandlerFunc, public bool) http.HandlerFunc {
         // A project membership does NOT imply membership in its Feishu group.
         // Reject cached conversation, message, file/media and send requests
         // before entering the Feishu actor lock to avoid nested lock deadlocks.
+        workspaceConvScope:=r.Method==http.MethodGet && r.URL.Path=="/api/workspace/links" &&
+          strings.HasPrefix(r.URL.Query().Get("scope"),"conv:")
         if r.URL.Path == "/api/conversations" || r.URL.Path == "/api/conversation-pins" ||
-          r.URL.Path == "/api/tasks-dispatch" || strings.HasPrefix(r.URL.Path,"/api/conversations/") {
+          r.URL.Path == "/api/tasks-dispatch" || strings.HasPrefix(r.URL.Path,"/api/conversations/") || workspaceConvScope {
           groupID:=h.svc.ProjectChatID()
           if r.URL.Path == "/api/conversations" || r.URL.Path == "/api/conversation-pins" ||
              r.URL.Path == "/api/tasks-dispatch" {
@@ -318,7 +320,10 @@ func (h *Handler) guard(next http.HandlerFunc, public bool) http.HandlerFunc {
               h.error(w,http.StatusForbidden,"项目尚未关联飞书群，不能访问会话");return
             }
           } else {
-            cid:=strings.Split(strings.TrimPrefix(r.URL.Path,"/api/conversations/"),"/")[0]
+            cid:=""
+            if workspaceConvScope {cid=strings.TrimPrefix(r.URL.Query().Get("scope"),"conv:")} else {
+              cid=strings.Split(strings.TrimPrefix(r.URL.Path,"/api/conversations/"),"/")[0]
+            }
             conv:=h.svc.GetConversation(cid)
             if conv==nil {
               if !h.svc.ViewerScopeMockMode(){h.error(w,http.StatusNotFound,"会话不存在");return}
