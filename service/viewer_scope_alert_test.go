@@ -29,7 +29,7 @@ func TestViewerScopeAlertUsesFeishuBotDMToAdministrators(t *testing.T){
     if payload.ReceiveID!=model.SeedAdminOpenID||payload.MsgType!="text"{t.Errorf("wrong administrator destination: %+v",payload)}
     var body struct{Text string `json:"text"`}
     if err:=json.Unmarshal([]byte(payload.Content),&body);err!=nil{t.Fatal(err)}
-    if !strings.Contains(body.Text,"30")||!strings.Contains(body.Text,"权限校验异常"){t.Errorf("bad alert text: %s",body.Text)}
+    if !strings.Contains(body.Text,"31 分钟")||!strings.Contains(body.Text,"权限校验异常"){t.Errorf("bad alert text: %s",body.Text)}
     messages.Add(1)
     fmt.Fprint(w,`{"code":0,"data":{"message_id":"om_scope_alert_test"}}`)
   default:
