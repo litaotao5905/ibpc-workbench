@@ -132,6 +132,10 @@ type WorkbenchService struct {
 	viewerMu             sync.Mutex
 	viewerScopes         map[viewerScopeKey]viewerScopeEntry
 	viewerLoads          map[viewerScopeKey]*viewerScopeCall
+	viewerScopeEpoch     map[viewerScopeKey]uint64
+	viewerScopeDenied    map[viewerScopeKey]time.Time
+	viewerAlertSent      map[viewerScopeKey]time.Time
+	viewerAlertFn        func(openID, message string) error // replaceable in tests
 	listFetchFn           func(def model.ListDef, openID string) ([]model.ListField, []model.ListRecord, error)
 	listWriteFn           func(appToken, tableID, recordID string, fields map[string]interface{}) error
 	wikiResolveFn         func(node, openID string) (string, error)
