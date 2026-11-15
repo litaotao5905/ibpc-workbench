@@ -124,24 +124,27 @@ func insightEvidenceKey(kind, listID, id string) string {
 
 // BuildInsightDataset exclusively reads the current project's local caches.
 // No SSH profiles, credentials, arbitrary URLs, remote Feishu calls or other projects are reachable here.
-func (s *WorkbenchService) BuildInsightDataset() InsightDataset {
+func (s *WorkbenchService) BuildInsightDatasetForViewer(openID string, systemAdmin bool) (InsightDataset,error) {
  id := s.projectID
  if id == "" { id = "default" }
  project := s.GetProject(id)
  d := InsightDataset{ProjectID:id, GeneratedAt:time.Now(), Lists:[]InsightListSnapshot{}, Conversations:[]InsightConversationSnapshot{}, Evidence:[]model.InsightEvidence{}}
- if project == nil { return d }
+ if project == nil { return d,nil }
  d.ProjectName = insightSafeText(project.Name, 90)
  d.Description = insightSafeText(project.Description, 1700)
+ if systemAdmin {
  for _, f := range project.BackgroundFiles {
   d.BackgroundFiles = append(d.BackgroundFiles, insightSafeText(f.Name, 110))
   d.Evidence = append(d.Evidence, model.InsightEvidence{ID:"b:"+f.ID,Kind:"background",Title:insightSafeText(f.Name,110)})
  }
+ } else { d.Warnings=append(d.Warnings,"普通成员尚未验证飞书会话和背景附件的源权限，暂不纳入分析") }
  known := make(map[string]bool)
  defs := s.store.ListListDefs()
  sort.Slice(defs, func(i,j int) bool {return defs[i].Order < defs[j].Order})
  for _, def := range defs {
   if def == nil { continue }
-  cache := s.store.GetListCache(def.ID)
+  cache,scopeErr := s.ListDataForViewer(def.ID,openID,systemAdmin,false)
+  if scopeErr != nil {return d,scopeErr}
   if cache == nil {
    d.Warnings = append(d.Warnings, "清单「"+def.Name+"」尚未同步，无法分析")
    continue
@@ -190,6 +193,7 @@ func (s *WorkbenchService) BuildInsightDataset() InsightDataset {
   if cache.LastError!="" { d.Warnings=append(d.Warnings,"清单「"+def.Name+"」最近一次同步失败") }
   d.Lists=append(d.Lists,item)
  }
+ if systemAdmin {
  convs:=s.store.GetAllConversations()
  sort.Slice(convs,func(i,j int)bool{return convs[i].LastMessageAt.After(convs[j].LastMessageAt)})
  for _, c:=range convs {
@@ -214,7 +218,8 @@ func (s *WorkbenchService) BuildInsightDataset() InsightDataset {
   d.Evidence=append(d.Evidence,model.InsightEvidence{ID:eid,Kind:"conversation",Title:item.Title,ConvID:c.ID})
  }
  if len(convs)>insightMaxConversations {d.Warnings=append(d.Warnings,"会话文本仅采样最近的 60 条会话，不能将其当作完整历史")}
- return d
+ }
+ return d,nil
 }
 
 // InsightBackgroundExcerpts reads only the current project's explicit background uploads.
