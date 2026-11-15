@@ -100,6 +100,14 @@ func (s *WorkbenchService) InvalidateViewerScope(openID,listID string) {
  }
 }
 
+// ViewerScopeRefreshing lets the UI distinguish in-flight validation from an
+// already completed refresh; it does not reveal other users' data.
+func (s *WorkbenchService) ViewerScopeRefreshing(openID,listID string) bool {
+ s.viewerMu.Lock()
+ defer s.viewerMu.Unlock()
+ return s.viewerLoads[viewerScopeKey{OpenID:openID,ListID:listID}]!=nil
+}
+
 // RequestViewerScopeRefresh asks the next read to revalidate in the background,
 // without destroying the last verified personal snapshot on a transient error.
 func (s *WorkbenchService) RequestViewerScopeRefresh(openID,listID string) {
