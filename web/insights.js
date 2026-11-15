@@ -32,6 +32,13 @@ function insightInit(){
   insNode('insChatForm').addEventListener('submit',e=>{e.preventDefault();void insAsk();});
   insNode('insRefresh')?.addEventListener('click',()=>void insightOpen(true));
   insNode('insExport')?.addEventListener('click',()=>insExportPDF());
+  insNode('insCardsExpand')?.addEventListener('click',()=>{
+    const grid=insNode('insAICards'),button=insNode('insCardsExpand');
+    const showMore=grid.classList.contains('ins-extra-collapsed');
+    grid.classList.toggle('ins-extra-collapsed',!showMore);
+    button.setAttribute('aria-expanded',String(showMore));
+    button.textContent=showMore?'收起补充分析':'展开其余分析卡片';
+  });
   insNode('insFab')?.addEventListener('click',()=>insTogglePanel(true));
   insNode('insPanelClose')?.addEventListener('click',()=>insTogglePanel(false));
   insNode('insPanelMask')?.addEventListener('click',()=>insTogglePanel(false));
@@ -68,6 +75,8 @@ function insReportReset(){
   insNode('insOverviewMetrics').replaceChildren();
   insNode('insOverviewCharts').replaceChildren();
   insNode('insAICards').replaceChildren();
+  insNode('insAICards').classList.remove('ins-extra-collapsed');
+  const more=insNode('insCardsExpand');if(more){more.hidden=true;more.setAttribute('aria-expanded','false');}
   insNode('insAISummary').replaceChildren();
   insNode('insAISummary').hidden=true;
   insNode('insDashboard').hidden=true;
@@ -208,11 +217,11 @@ function insSVGCard(card){
   const pts=nums.map((v,i)=>[24+i*372/(nums.length-1),127-(v-lo)/denom*99]);
   const path=document.createElementNS(NS,'polyline');
   path.setAttribute('points',pts.map(p=>p.join(',')).join(' '));
-  path.setAttribute('stroke','#3370ff');path.setAttribute('stroke-width','3');
+  path.setAttribute('stroke','#b77780');path.setAttribute('stroke-width','3');
   path.setAttribute('stroke-linejoin','round');path.setAttribute('fill','none');svg.append(path);
   pts.forEach(([x,y])=>{
     const dot=document.createElementNS(NS,'circle');
-    dot.setAttribute('cx',x);dot.setAttribute('cy',y);dot.setAttribute('r','3.5');dot.setAttribute('fill','#3370ff');
+    dot.setAttribute('cx',x);dot.setAttribute('cy',y);dot.setAttribute('r','3.5');dot.setAttribute('fill','#b77780');
     svg.append(dot);
   });
   const row=insEl('div','ins-line-labels');
@@ -266,10 +275,34 @@ function insRenderAI(answer,question){
   insNode('insReportLead').textContent='AI 基于当前账号可见项目数据生成的分析卡片，可使用右下角入口改变分析焦点。';
   insNode('insAnalysisHint').textContent='当前关注：'+(question.length>64?question.slice(0,64)+'…':question);
   const summary=insNode('insAISummary');summary.replaceChildren();
-  summary.append(insEl('span','ins-summary-label','✦  AI 分析摘要'),insEl('p','',answer.summary||''));
+  summary.classList.remove('ins-summary-collapsed');
+  const summaryText=String(answer.summary||'');
+  summary.append(insEl('span','ins-summary-label','✦  AI 分析摘要'),insEl('p','',summaryText));
+  if([...summaryText].length>130){
+    summary.classList.add('ins-summary-collapsed');
+    const reveal=insEl('button','ins-summary-toggle','查看完整分析');
+    reveal.type='button';reveal.setAttribute('aria-expanded','false');
+    reveal.addEventListener('click',()=>{
+      const expanded=summary.classList.toggle('ins-summary-collapsed')===false;
+      reveal.textContent=expanded?'收起摘要':'查看完整分析';
+      reveal.setAttribute('aria-expanded',String(expanded));
+    });
+    summary.append(reveal);
+  }
   summary.hidden=false;
   const host=insNode('insAICards');host.replaceChildren();
-  (answer.cards||[]).slice(0,8).forEach(card=>host.append(insRenderAICard(card,answer)));
+  const cards=(Array.isArray(answer.cards)?answer.cards:[]).slice(0,8);
+  cards.forEach((card,i)=>{
+    const tile=insRenderAICard(card,answer);
+    if(i>=4)tile.classList.add('ins-card-extra');
+    host.append(tile);
+  });
+  const more=insNode('insCardsExpand');
+  const hasMore=cards.length>4;
+  host.classList.toggle('ins-extra-collapsed',hasMore);
+  more.hidden=!hasMore;
+  more.setAttribute('aria-expanded','false');
+  more.textContent=hasMore?'展开其余 '+(cards.length-4)+' 张分析卡片':'';
   insNode('insReportTime').textContent='报告更新 '+insDate(answer.generated_at);
   insNode('insExport').disabled=false;
 }
