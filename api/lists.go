@@ -179,7 +179,7 @@ func (h *Handler) handleListByID(w http.ResponseWriter, r *http.Request) {
 			h.svc.WaitListSync(id, listSyncWait)
 		}
 		_ = started
-		h.writeListData(w, id)
+		h.writeListData(w, r, id)
 	default:
 		h.error(w, http.StatusNotFound, "Not found")
 	}
