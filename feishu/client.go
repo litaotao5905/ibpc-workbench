@@ -117,6 +117,17 @@ func IsPermissionError(err error) bool {
 	return errors.As(err, &apiErr) && apiErr.HTTPStatus == http.StatusForbidden
 }
 
+// IsBitableNotFound identifies resource access hidden behind a Feishu 404.
+// Such responses are never treated as transient network failures.
+func IsBitableNotFound(err error) bool {
+ var apiErr *apiError
+ if errors.As(err,&apiErr) {
+  if apiErr.HTTPStatus==http.StatusNotFound {return true}
+  return apiErr.Code>=1254040&&apiErr.Code<=1254049
+ }
+ return false
+}
+
 // tokenInvalidCodes 飞书判定访问令牌无效/过期的业务错误码
 // 99991677: token 已过期；99991668: token 无效；
 // 99991663 / 99991661: 令牌无效或缺失/格式错误（待核实具体含义，按令牌失效处理）
