@@ -3,6 +3,7 @@ package api
 import (
  "net/http"
  "time"
+ "ibpc-workbench/model"
 )
 
 // handleInsightDashboard provides a non-AI, instant visual baseline over only
@@ -11,7 +12,7 @@ import (
 func (h *Handler) handleInsightDashboard(w http.ResponseWriter,r *http.Request){
  u,_,ok:=h.insightGuard(w,r,false);if !ok{return}
  if r.Method!=http.MethodGet{h.error(w,http.StatusMethodNotAllowed,"Method not allowed");return}
- ds,err:=h.svc.BuildInsightDatasetForViewer(u.OpenID,u.Role=="admin")
+ ds,err:=h.svc.BuildInsightDatasetForViewer(u.OpenID,u.Role==model.RoleAdmin)
  if err!=nil{h.viewerScopeError(w,err);return}
  type list struct{
   ID string `json:"id"`
