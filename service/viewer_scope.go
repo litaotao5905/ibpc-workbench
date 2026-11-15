@@ -86,11 +86,16 @@ func (s *WorkbenchService) ViewerScopeMockMode() bool { return s.cfg.Snapshot().
 func (s *WorkbenchService) InvalidateViewerScope(openID,listID string) {
  s.viewerMu.Lock()
  defer s.viewerMu.Unlock()
- for k:=range s.viewerScopes{
+ if s.viewerScopeEpoch==nil{s.viewerScopeEpoch=map[viewerScopeKey]uint64{}}
+ keys:=map[viewerScopeKey]bool{}
+ for k:=range s.viewerScopes{keys[k]=true}
+ for k:=range s.viewerLoads{keys[k]=true}
+ for k:=range keys{
   if (openID==""||k.OpenID==openID)&&(listID==""||k.ListID==listID){
    delete(s.viewerScopes,k)
    s.viewerScopeEpoch[k]++
    delete(s.viewerScopeDenied,k)
+   delete(s.viewerAlertSent,k)
   }
  }
 }
@@ -120,6 +125,7 @@ func (s *WorkbenchService) ListDataForViewer(listID,openID string,systemAdmin,fo
   entry,has:=s.viewerScopes[key]
   if has&&(entry.Source!=source||entry.Auth!=keyAuth) {
     delete(s.viewerScopes,key)
+    if s.viewerScopeEpoch==nil{s.viewerScopeEpoch=map[viewerScopeKey]uint64{}}
     s.viewerScopeEpoch[key]++
     delete(s.viewerScopeDenied,key)
     has=false
