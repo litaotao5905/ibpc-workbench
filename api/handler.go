@@ -193,6 +193,7 @@ func (h *Handler) RegisterRoutes(mux *http.ServeMux) {
 		{"/api/config-center/", (*Handler).handleConfigCenter, false},
 		// AI project insights (read-only analysis; independently permission-gated)
 		{"/api/insights/access", (*Handler).handleInsightAccess, false},
+		{"/api/insights/dashboard", (*Handler).handleInsightDashboard, false},
 		{"/api/insights/permissions", (*Handler).handleInsightPermissions, false},
 		{"/api/insights/sessions", (*Handler).handleInsightSessions, false},
 		{"/api/insights/sessions/", (*Handler).handleInsightSessionByID, false},
