@@ -210,7 +210,7 @@ body.has-insights .insight-only{display:flex!important}
  .ins-card{padding-top:9px;padding-bottom:9px}
 }
 
-@media(max-width:1150px){.ins-metrics{grid-template-columns:repeat(2,minmax(0,1fr))}.ins-overview-panels{grid-template-columns:1fr}}
+@media(max-width:1020px){.ins-metrics{grid-template-columns:repeat(2,minmax(0,1fr))}.ins-overview-panels{grid-template-columns:1fr}}
 @media(max-width:800px){
  .ins-stage-header{padding:12px 15px;align-items:flex-start}
  .ins-stage-heading h2{font-size:16px}
@@ -250,6 +250,8 @@ body.has-insights .insight-only{display:flex!important}
  #viewInsights .ins-summary-collapsed p{display:block!important;-webkit-line-clamp:unset!important;max-height:none!important;overflow:visible!important}
  #viewInsights .ins-cards-toggle,#viewInsights .ins-summary-toggle{display:none!important}
  #viewInsights .ins-card-text,#viewInsights .ins-card-list{max-height:none!important;overflow:visible!important}
+ #viewInsights .ins-report-intro p{display:block!important;-webkit-line-clamp:unset!important;white-space:normal!important;overflow:visible!important}
+ #viewInsights .ins-kpi-sub{white-space:normal!important;overflow:visible!important;text-overflow:clip!important}
  #viewInsights .ins-overview-panel{max-height:none!important;overflow:visible!important}
  #viewInsights .ins-kpi{padding:12px!important}
  #viewInsights .ins-overview-panel,#viewInsights .ins-card{padding:12px!important}
