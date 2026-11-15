@@ -156,7 +156,7 @@ func (s *WorkbenchService) BuildInsightDataset() InsightDataset {
   for _, rec := range cache.Records {
    status := strings.TrimSpace(rec.Fields[statusKey])
    if statusKey != "" { if status == "" {status="未填写"}; item.Statuses[insightSafeText(status,60)]++ }
-   if dateKey != "" {
+   if dateKey != "" && statusKey != "" {
     if dt, ok := insightDate(rec.Fields[dateKey]); ok && dt.Before(today) && !insightCompleteStatus(status) {
      item.Overdue++
     }
