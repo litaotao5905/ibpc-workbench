@@ -128,6 +128,10 @@ type WorkbenchService struct {
 	listInitOnce          sync.Once
 	listAttachmentUploads map[string]*listAttachmentUpload // protected by actorMu
 	listSync              *listSyncState
+	// Per-user Feishu verified snapshots are never shared across users or projects.
+	viewerMu             sync.Mutex
+	viewerScopes         map[viewerScopeKey]viewerScopeEntry
+	viewerLoads          map[viewerScopeKey]*viewerScopeCall
 	listFetchFn           func(def model.ListDef, openID string) ([]model.ListField, []model.ListRecord, error)
 	listWriteFn           func(appToken, tableID, recordID string, fields map[string]interface{}) error
 	wikiResolveFn         func(node, openID string) (string, error)
