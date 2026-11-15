@@ -652,16 +652,21 @@ func (h *Handler) handleDispatchTask(w http.ResponseWriter, r *http.Request) {
 		req.ConversationTitle = string(runes[:80])
 	}
 
-	// Do not allow a member to dispatch a task whose source record is outside
-	// their current Feishu record scope: dispatch may embed the whole record in a group message.
-	if user:=userFrom(r);user!=nil&&user.Role!=model.RoleAdmin{
-		items:=append([]model.SourceItem{},req.SourceItems...)
-		if req.SourceListID!=""&&req.SourceRecordID!=""{items=append(items,model.SourceItem{ListID:req.SourceListID,RecordID:req.SourceRecordID})}
-		for _,taskID:=range append(req.TaskIDs,req.TaskID){
-			if id:=model.DevRecordID(taskID);id!=""{items=append(items,model.SourceItem{ListID:model.DevListID,RecordID:id})}
-		}
-		if err:=h.svc.VerifySourcesUnderActor(user.OpenID,items);err!=nil{h.viewerScopeError(w,err);return}
-	}
+    // The topic dispatcher may attach source field values to a Feishu message.
+    // Replace legacy IDs and source titles with a caller-verified Feishu snapshot.
+    if user:=userFrom(r);user!=nil&&!h.svc.ViewerScopeMockMode() {
+      sources:=[]model.SourceItem{}
+      for _,taskID:=range append([]string{req.TaskID},req.TaskIDs...){
+        if id:=model.DevRecordID(taskID);id!=""{sources=append(sources,model.SourceItem{ListID:model.DevListID,RecordID:id})}
+      }
+      if req.SourceListID!=""&&req.SourceRecordID!=""{sources=append(sources,model.SourceItem{ListID:req.SourceListID,RecordID:req.SourceRecordID})}
+      sources=append(sources,req.SourceItems...)
+      items,brief,err:=h.svc.ScopedSourceItemsUnderActor(user.OpenID,sources)
+      if err!=nil{h.viewerScopeError(w,err);return}
+      req.SourceItems=items
+      req.TaskID="";req.TaskIDs=nil;req.SourceListID="";req.SourceRecordID=""
+      req.AuthorizedTask=brief
+    }
 	conv, initialMsg, err := h.svc.DispatchTask(service.ActorFromUser(userFrom(r)), req)
 	if err != nil {
 		h.serviceError(w, http.StatusInternalServerError, "发起协同话题失败: ", err)
