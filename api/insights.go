@@ -200,7 +200,11 @@ func (h *Handler) handleInsightChat(w http.ResponseWriter,r *http.Request){
   old,err:=h.svc.GetInsightSession(u.OpenID,req.SessionID)
   if err!=nil{h.error(w,404,"会话不存在");return}
   session=*old
- }else{session=service.NewInsightSession(req.Text)}
+ }else{
+  var err error
+  session,err=service.NewInsightSession(req.Text)
+  if err!=nil{h.error(w,500,"无法创建会话");return}
+ }
  ds:=h.svc.BuildInsightDataset()
  ctx,cancel:=context.WithTimeout(r.Context(),150*time.Second);defer cancel()
  prompt:=`你是 iBPC AI 项目洞察分析师，只能根据当前已授权项目的数据回答。
