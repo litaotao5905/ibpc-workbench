@@ -31,11 +31,17 @@ var (
  insightStoreMu sync.Mutex
  insightIDPattern = regexp.MustCompile(`^ins_[a-f0-9]{24}$`)
  insightCredentialLine = regexp.MustCompile(`(?i)(api[_ -]?key|access[_ -]?token|refresh[_ -]?token|password|secret|ssh[_ -]?key|私钥|密码|密钥|凭据)\s*[:=：]\s*\S+`)
+ insightRawToken = regexp.MustCompile(`(?i)(gh[pousr]_[a-z0-9]{15,}|sk-[a-z0-9_-]{18,}|xox[baprs]-[a-z0-9-]{12,})`)
  insightSensitiveField = regexp.MustCompile(`(?i)(token|secret|password|credential|ssh|api.?key|密钥|密码|私钥|凭据|授权|账号|手机号|电话|邮箱|身份证|服务器|内网|host|connection|git|cookie|session|个人信息)`)
  insightStatusField = regexp.MustCompile(`(?i)(状态|进展|status|阶段)`)
  insightDateField = regexp.MustCompile(`(?i)(截止|计划完成|预计完成|deadline|due.?date)`)
 )
 
+type InsightBackgroundExcerpt struct {
+ EvidenceID string `json:"evidence_id"`
+ Name string `json:"name"`
+ Text string `json:"text"`
+}
 type InsightRecord struct {
  EvidenceID string            `json:"evidence_id"`
  Title      string            `json:"title"`
@@ -74,6 +80,7 @@ func insightSafeText(raw string, maxRunes int) string {
  raw = strings.TrimSpace(raw)
  if raw == "" { return "" }
  raw = insightCredentialLine.ReplaceAllString(raw, "[敏感内容已隐藏]")
+ raw = insightRawToken.ReplaceAllString(raw, "[敏感令牌已隐藏]")
  if maxRunes < 1 { maxRunes = 180 }
  r := []rune(raw)
  if len(r) > maxRunes { raw = string(r[:maxRunes]) + "…" }
@@ -124,6 +131,7 @@ func (s *WorkbenchService) BuildInsightDataset() InsightDataset {
  d.Description = insightSafeText(project.Description, 1700)
  for _, f := range project.BackgroundFiles {
   d.BackgroundFiles = append(d.BackgroundFiles, insightSafeText(f.Name, 110))
+  d.Evidence = append(d.Evidence, model.InsightEvidence{ID:"b:"+f.ID,Kind:"background",Title:insightSafeText(f.Name,110)})
  }
  known := make(map[string]bool)
  defs := s.store.ListListDefs()
@@ -136,13 +144,15 @@ func (s *WorkbenchService) BuildInsightDataset() InsightDataset {
    continue
   }
   item := InsightListSnapshot{ID:def.ID, Name:insightSafeText(def.Name,80), Total:len(cache.Records), Statuses:map[string]int{}, SyncedAt:cache.LastSyncedAt, SyncError:insightSafeText(cache.LastError,160), Records:[]InsightRecord{}}
+  d.Evidence=append(d.Evidence,model.InsightEvidence{ID:"l:"+def.ID,Kind:"list",Title:insightSafeText(def.Name,80),ListID:def.ID})
   statusKey, dateKey := "", ""
   for _, field := range cache.Fields {
    if !insightFieldAllowed(field.Name) { continue }
    if statusKey == "" && insightStatusField.MatchString(field.Name) { statusKey = field.Name }
    if dateKey == "" && insightDateField.MatchString(field.Name) { dateKey = field.Name }
   }
-  today := time.Now().Truncate(24*time.Hour)
+  now:=time.Now()
+  today:=time.Date(now.Year(),now.Month(),now.Day(),0,0,0,0,now.Location())
   for _, rec := range cache.Records {
    status := strings.TrimSpace(rec.Fields[statusKey])
    if statusKey != "" { if status == "" {status="未填写"}; item.Statuses[insightSafeText(status,60)]++ }
@@ -200,6 +210,36 @@ func (s *WorkbenchService) BuildInsightDataset() InsightDataset {
  }
  if len(convs)>insightMaxConversations {d.Warnings=append(d.Warnings,"会话文本仅采样最近的 60 条会话，不能将其当作完整历史")}
  return d
+}
+
+// InsightBackgroundExcerpts reads only the current project's explicit background uploads.
+// It never resolves arbitrary links or uses personal SSH/Git credentials.
+func (s *WorkbenchService) InsightBackgroundExcerpts() ([]InsightBackgroundExcerpt, []string) {
+ out:=[]InsightBackgroundExcerpt{}
+ warnings:=[]string{}
+ id:=s.projectID
+ if id==""{id="default"}
+ p:=s.GetProject(id)
+ if p==nil{return out,warnings}
+ for _,f:=range p.BackgroundFiles{
+  if len(out)>=5{break}
+  _,res,err:=s.ProjectBackgroundFile(f.ID)
+  if err!=nil||res==nil{warnings=append(warnings,"项目背景文件无法读取："+insightSafeText(f.Name,80));continue}
+  part,err:=projectBackgroundContext(ListAttachment{Name:f.Name,Data:res.Data})
+  if err!=nil{warnings=append(warnings,"背景文件无法提取文本："+insightSafeText(f.Name,80));continue}
+  lines:=strings.Split(part.Text,"\n")
+  clean:=make([]string,0,len(lines))
+  for _,line:=range lines{
+   if insightCredentialLine.MatchString(line)||insightRawToken.MatchString(line) {
+    clean=append(clean,"[敏感内容已隐藏]")
+   }else {
+    clean=append(clean,insightSafeText(line,240))
+   }
+  }
+  text:=insightSafeText(strings.Join(clean,"\n"),2600)
+  if text!=""{out=append(out,InsightBackgroundExcerpt{EvidenceID:"b:"+f.ID,Name:insightSafeText(f.Name,110),Text:text})}
+ }
+ return out,warnings
 }
 
 type InsightSessionInfo struct {
