@@ -149,7 +149,7 @@ func insightToolResult(svc *service.WorkbenchService,ds service.InsightDataset,n
 }
 func insightParseAnswer(raw string,allowed map[string]model.InsightEvidence)(model.InsightAnswer,error){
  raw=strings.TrimSpace(raw)
- if strings.HasPrefix(raw,"~~~"){
+ if strings.HasPrefix(raw,"```") || strings.HasPrefix(raw,"~~~"){
   lines:=strings.Split(raw,"\n")
   if len(lines)>2{raw=strings.Join(lines[1:len(lines)-1],"\n")}
  }
