@@ -8,6 +8,7 @@
   <title>iBPC 开发工作台 - 百胜集团人才发展与蓝筹数字化系统</title>
   <link rel="stylesheet" href="/style.css?v=20261115q78b">
   <link rel="stylesheet" href="/mobile.css?v=20261115q78b">
+  <link rel="stylesheet" href="/insights.css?v=20261115i1">
   <link rel="icon" type="image/png" sizes="32x32" href="/favicon-yumchina.png?v=20261102yum">
   <link rel="icon" type="image/png" sizes="64x64" href="/icons/icon-64.png?v=20261102yum">
   <link rel="icon" type="image/png" sizes="192x192" href="/icons/icon-192.png?v=20261102yum">
@@ -41,6 +42,9 @@
 
       <nav class="sidebar-menu">
         <div class="nav-group-title">工作台</div>
+        <button class="nav-item insight-only" data-view="insights" data-tooltip="AI 项目洞察" aria-label="AI 项目洞察">
+          <span class="nav-icon" aria-hidden="true">✦</span><span class="nav-label">AI 项目洞察</span>
+        </button>
         <button class="nav-item" data-view="conversations" data-tooltip="我的会话" aria-label="我的会话">
           <span class="nav-icon" aria-hidden="true">
             <svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round">
@@ -128,6 +132,53 @@
         </button>
         <button type="button" class="btn btn-secondary m-logout" id="mBtnLogout">退出</button>
       </header>
+      <!-- AI 洞察中心：只对已授权的当前项目及当前登录用户开放 -->
+      <section id="viewInsights" class="view-page" aria-label="AI 项目洞察">
+        <div class="insights-app">
+          <aside class="ins-history-pane">
+            <div class="ins-history-head"><strong>分析历史</strong><button id="insNew" type="button" class="ins-tiny-button">＋ 新分析</button></div>
+            <div id="insHistory" class="ins-history"></div>
+          </aside>
+          <div class="ins-stage">
+            <div class="ins-stage-header">
+              <div class="ins-stage-heading"><h2>AI 项目洞察</h2><p id="insProjectName">当前项目</p></div>
+              <button type="button" id="insManage" class="ins-tiny-button" hidden>授权管理</button>
+            </div>
+            <div class="ins-insights-main">
+              <div id="insWelcome" class="ins-welcome">
+                <div class="ins-welcome-mark">✦</div>
+                <h3>从一个问题开始，洞察项目全貌</h3>
+                <p>AI 将基于你有权限访问的当前项目缓存数据，分析任务进展、异常风险、问题线索及相关会话。图表和分析内容按提问动态生成，不使用固定汇总模板。</p>
+                <div class="ins-suggests">
+                  <button type="button" data-ins-suggestion="分析目前项目的整体进展和主要风险">分析进度与风险</button>
+                  <button type="button" data-ins-suggestion="哪些问题可能长期没有结论？结合相关会话分析">识别滞留问题</button>
+                  <button type="button" data-ins-suggestion="按负责人和状态分析当前任务分布">分析成员任务负荷</button>
+                  <button type="button" data-ins-suggestion="哪些清单数据可能不及时或缺失，影响分析可靠性？">检查数据质量</button>
+                </div>
+              </div>
+              <div id="insMessages" class="ins-messages" role="log" aria-live="polite"></div>
+            </div>
+            <div class="ins-composer">
+              <form id="insChatForm">
+                <textarea id="insQuestion" placeholder="问项目进展、延期风险、历史问题或指定分析维度…（Enter 发送，Shift+Enter 换行）" maxlength="1800" rows="2"></textarea>
+                <button id="insSend" class="ins-send" type="submit">开始分析</button>
+              </form>
+              <div id="insStatus" class="ins-status"></div>
+            </div>
+          </div>
+        </div>
+        <div id="insGrantDialog" class="ins-grant-overlay" hidden>
+          <div class="ins-grant-panel" role="dialog" aria-modal="true" aria-labelledby="insGrantTitle">
+            <h3 id="insGrantTitle">AI 洞察权限管理</h3>
+            <p>项目管理员自动拥有权限。你可以额外授权本项目的普通成员。AI 实际能查询的数据还受项目访问权限限制；仅会在当前项目读取脱敏缓存。</p>
+            <div id="insGrantMembers" class="ins-grant-members"></div>
+            <div class="ins-grant-actions">
+              <button id="insGrantClose" type="button" class="ins-tiny-button">取消</button>
+              <button id="insGrantSave" type="button" class="ins-send">保存授权</button>
+            </div>
+          </div>
+        </div>
+      </section>
       <!-- 视图 1: 开发清单 -->
       <section id="viewTasks" class="view-page active">
         <header class="page-header">
@@ -1109,7 +1160,8 @@
   </div>
 
   <script src="/file-preview.js?v=20261115q78b"></script>
-  <script src="/app.js?v=20261115q78b"></script>
+  <script src="/app.js?v=20261115i1"></script>
+  <script src="/insights.js?v=20261115i1"></script>
   <script src="/mobile.js?v=20261115q78b"></script>
   <dialog id="pcAdminPromptDialog" class="pc-admin-dialog">
     <form method="dialog" id="pcAdminPromptForm">
