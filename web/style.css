@@ -383,11 +383,11 @@ input[type="checkbox"] { width: 14px; height: 14px; margin: 0; accent-color: var
   box-sizing: border-box;
   padding: 4px 6px;
   border-radius: var(--radius-md);
-  background: transparent;
+  background: var(--primary-bg);
   transition: background-color .15s ease;
 }
 .brand-entry:hover {
-  background: var(--primary-bg);
+  background: var(--accent-bg);
 }
 .brand-entry:has(.brand-project-select:focus-visible) {
   outline: 2px solid var(--accent);

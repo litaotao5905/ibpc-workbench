@@ -371,9 +371,13 @@ const staticServer = http.createServer((req, res) => {
         subColor: subCS.color,
         chevDisplay: chevCS.display,
         chevColor: chevCS.color,
+        entryBg: getComputedStyle(entry).backgroundColor,
         entryOverflow: entry.scrollWidth > entry.clientWidth + 1,
       };
     });
+    assert.equal(brandCheck.entryBg, 'rgb(243, 244, 246)');
+    await page.locator('.brand-entry').hover();
+    await page.waitForFunction(() => getComputedStyle(document.querySelector('.brand-entry')).backgroundColor === 'rgb(253, 236, 238)');
     assert.equal(brandCheck.sbWidth, 184);
     assert.equal(brandCheck.brandBg, 'rgb(255, 255, 255)');
     assert.equal(brandCheck.brandBorderBottom, '1px rgb(229, 231, 235)');
