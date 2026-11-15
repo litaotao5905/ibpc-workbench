@@ -85,10 +85,9 @@ func (s *WorkbenchService) InvalidateViewerScope(openID,listID string) {
 // When force is true, refresh this actor's view; NEVER refresh project-wide caches.
 // On missing token, API error, or identity mismatch it fails closed.
 func (s *WorkbenchService) ListDataForViewer(listID,openID string,systemAdmin,force bool)(*model.ListCache,error){
- if systemAdmin {
-   cache,_,err:=s.ListData(listID)
-   return cache,err
- }
+ // Even iBPC system administrators must use THEIR OWN Feishu user scope
+ // for interactive data reads. Privileged shared cache is internal-sync only.
+ _ = systemAdmin
  if openID=="" {return nil,ErrViewerAuthRequired}
  def:=s.store.GetListDef(listID)
  if def==nil{return nil,ErrListNotFound}
@@ -174,7 +173,7 @@ func (s *WorkbenchService) ListDataForViewer(listID,openID string,systemAdmin,fo
 // AllListItemsForViewer never exposes any records from the privileged shared cache.
 // If one list cannot be authorized, fail the complete response rather than mix access scopes.
 func (s *WorkbenchService) AllListItemsForViewer(openID string,systemAdmin bool)([]ListItem,error){
- if systemAdmin{return s.AllListItems(),nil}
+ if systemAdmin && s.cfg.Snapshot().Server.Mock{return s.AllListItems(),nil}
  out:=[]ListItem{}
  for _,def:=range s.store.ListListDefs(){
    c,err:=s.ListDataForViewer(def.ID,openID,false,false)
