@@ -707,13 +707,23 @@ function installDelegatedHandlers() {
       openImageViewer(mdImg);
       return;
     }
-    const pinBtn = e.target.closest('[data-pin-conv]');
+    const moreTrigger = e.target.closest('#btnConvMore');
+    if (moreTrigger) {
+      e.preventDefault();
+      e.stopPropagation();
+      if (!moreTrigger.disabled) toggleConvMoreMenu();
+      return;
+    }
+    const pinBtn = e.target.closest('#convMoreMenu [data-pin-conv]');
     if (pinBtn) {
       e.preventDefault();
       e.stopPropagation();
+      if (pinBtn.disabled || !pinBtn.dataset.pinConv) return;
+      closeConvMoreMenu();
       toggleConvPin(pinBtn.dataset.pinConv);
       return;
     }
+    if (!e.target.closest('#convMoreWrap')) closeConvMoreMenu();
     if (e.target.closest('#chatConvTitle') && !state.titleEditing) {
       startTitleEdit();
       return;
@@ -2808,6 +2818,52 @@ function convTitleOf(c) {
   return (c && (c.custom_title || c.title)) || '';
 }
 
+// 置顶操作统一收纳在当前会话的“···”菜单中。
+function closeConvMoreMenu(restoreFocus = false) {
+  const menu = document.getElementById('convMoreMenu');
+  const trigger = document.getElementById('btnConvMore');
+  if (!menu || !trigger || menu.hidden) return;
+  menu.hidden = true;
+  trigger.setAttribute('aria-expanded', 'false');
+  if (restoreFocus && !trigger.disabled) trigger.focus();
+}
+
+function updateConvMoreMenu() {
+  const trigger = document.getElementById('btnConvMore');
+  const action = document.getElementById('convMorePin');
+  const label = document.getElementById('convMorePinLabel');
+  if (!trigger || !action || !label) return;
+  const id = state.selectedConvId;
+  const valid = !!id && !!currentConv();
+  trigger.disabled = !valid;
+  action.disabled = !valid;
+  action.dataset.pinConv = valid ? id : '';
+  label.textContent = valid && state.convPins?.[id] ? '取消置顶' : '置顶会话';
+  if (!valid) closeConvMoreMenu();
+}
+
+function toggleConvMoreMenu() {
+  updateConvMoreMenu();
+  const trigger = document.getElementById('btnConvMore');
+  const menu = document.getElementById('convMoreMenu');
+  const action = document.getElementById('convMorePin');
+  if (!trigger || !menu || trigger.disabled) return;
+  if (!menu.hidden) {
+    closeConvMoreMenu();
+    return;
+  }
+  menu.hidden = false;
+  trigger.setAttribute('aria-expanded', 'true');
+  action?.focus();
+}
+
+document.addEventListener('keydown', (event) => {
+  if (event.key === 'Escape' && !document.getElementById('convMoreMenu')?.hidden) {
+    event.preventDefault();
+    closeConvMoreMenu(true);
+  }
+});
+
 // 置顶（每人独立）：state.convPins = { convId: 置顶时间毫秒 }
 function sortConvsDesc(list) {
   const pins = state.convPins || {};
@@ -2824,6 +2880,7 @@ async function loadConvPins() {
   try {
     const { json } = await apiFetch('/api/conversation-pins');
     if (json.code === 0 && json.data && typeof json.data === 'object') state.convPins = json.data;
+    updateConvMoreMenu();
   } catch (e) { /* 置顶读取失败不影响使用 */ }
 }
 
@@ -2834,6 +2891,7 @@ async function toggleConvPin(convId) {
     if (json.code !== 0) { showToast('置顶失败: ' + (json.msg || ''), 'error'); return; }
     state.convPins = json.data || {};
     filterAndRenderConversations();
+    updateConvMoreMenu();
   } catch (err) {
     showToast('置顶失败: ' + err.message, 'error');
   }
@@ -3257,6 +3315,8 @@ function showNoConversationState() {
   syncDraftTo('');
   state.selectedConvId = null;
   state.pendingConvRestore = false;
+  closeConvMoreMenu();
+  updateConvMoreMenu();
   clearTimeout(state.incrementalTimer);
   clearTimeout(state.incrementalTimer2);
   state.messages = [];
@@ -3752,8 +3812,8 @@ function renderConversationsList(force = false) {
           <div class="thread-row-top">
             <div class="thread-title-wrap">
               ${unreadDotHTML}
+              ${pinned ? '<span class="thread-pinned-mark" title="已置顶">置顶</span>' : ''}
               <span class="thread-title" title="${escapeHTML(convTitleOf(c))}">${escapeHTML(convTitleOf(c))}</span>
-              <button type="button" class="thread-pin${pinned ? ' on' : ''}" data-pin-conv="${escapeHTML(c.id)}" title="${pinned ? '取消置顶' : '置顶'}">${ICONS.pin}</button>
             </div>
           </div>
           <div class="thread-row-mid">
@@ -3861,6 +3921,8 @@ async function selectConversation(convId, opts = {}) {
   const switched = state.selectedConvId !== convId;
   syncDraftTo(convId);
   state.selectedConvId = convId;
+  if (switched) closeConvMoreMenu();
+  updateConvMoreMenu();
   if (switched) {
     clearTimeout(state.incrementalTimer);
     clearTimeout(state.incrementalTimer2);
