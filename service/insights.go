@@ -252,6 +252,14 @@ func (s *WorkbenchService) InsightBackgroundExcerpts() ([]InsightBackgroundExcer
  return out,warnings
 }
 
+// PurgeLegacyInsightHistory removes the former server-side AI analysis archive.
+// The dashboard no longer stores or lists analysis history. Call once at service
+// startup after backing up the data directory if prior reports must be retained.
+func PurgeLegacyInsightHistory(dataDir string) error {
+ if strings.TrimSpace(dataDir)=="" {return fmt.Errorf("data dir required")}
+ return os.RemoveAll(filepath.Join(dataDir,"insight-history"))
+}
+
 type InsightSessionInfo struct {
  ID string `json:"id"`
  Title string `json:"title"`
