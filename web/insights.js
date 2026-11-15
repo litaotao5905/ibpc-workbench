@@ -84,6 +84,7 @@ async function insightOpen(force=false){
   const project=INS.access.project_id||'default';
   if(INS.busy&&!force&&INS.projectId===project)return;
   if(!force&&INS.bootstrapped&&INS.projectId===project)return;
+  if(force)INS.busy=false; // any older AI call is discarded by generation guard
   const newGeneration=++INS.generation;
   if(INS.projectId && INS.projectId!==project){
     INS.busy=false;
