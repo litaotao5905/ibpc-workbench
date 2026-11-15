@@ -70,6 +70,8 @@ func viewerScopeSource(def *model.ListDef)string {
 // This must be called on user action and whenever the app controls permission changes.
 // External Feishu grants can change asynchronously; strict real-time revocation requires
 // revalidation on every request instead of accepting this TTL.
+func (s *WorkbenchService) ViewerScopeMockMode() bool { return s.cfg.Snapshot().Server.Mock }
+
 func (s *WorkbenchService) InvalidateViewerScope(openID,listID string) {
  s.viewerMu.Lock()
  defer s.viewerMu.Unlock()
@@ -90,7 +92,7 @@ func (s *WorkbenchService) ListDataForViewer(listID,openID string,systemAdmin,fo
  if openID=="" {return nil,ErrViewerAuthRequired}
  def:=s.store.GetListDef(listID)
  if def==nil{return nil,ErrListNotFound}
- if s.cfg.Snapshot().Server.Mock{return nil,ErrViewerDataUnavailable}
+ if s.cfg.Snapshot().Server.Mock { cache,_,err:=s.ListData(listID);return cache,err } // Synthetic fixtures only, never live.
  // A personal token must exist. No fallback to tenant_access_token or seed admin.
  auth:=s.personalAuth(openID)
  if auth==nil || (auth.AccessToken==""&&auth.RefreshToken=="") || (auth.OpenID!=""&&auth.OpenID!=openID) {
