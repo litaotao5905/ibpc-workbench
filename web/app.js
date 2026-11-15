@@ -7115,8 +7115,12 @@ function glFinishManualSync() {
   const pending = gl.manualSync;
   if (!pending || pending.id !== gl.id || gl.data?.syncing) return;
   gl.manualSync = null;
-  if (gl.data?.last_error && !String(gl.data.last_error).startsWith('权限')) {
-    showToast('同步失败: ' + gl.data.last_error, 'error');
+  if (gl.data?.last_error) {
+    if (String(gl.data.last_error).startsWith('权限')) {
+      showToast('飞书权限未能更新，已继续显示此前由本人验证的缓存', 'info');
+    } else {
+      showToast('同步失败: ' + gl.data.last_error, 'error');
+    }
     return;
   }
   const records = gl.data?.records || [];
