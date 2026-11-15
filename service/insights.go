@@ -34,7 +34,7 @@ var (
  insightRawToken = regexp.MustCompile(`(?i)(gh[pousr]_[a-z0-9]{15,}|sk-[a-z0-9_-]{18,}|xox[baprs]-[a-z0-9-]{12,})`)
  insightSensitiveField = regexp.MustCompile(`(?i)(token|secret|password|credential|ssh|api.?key|密钥|密码|私钥|凭据|授权|账号|手机号|电话|邮箱|身份证|服务器|内网|host|connection|git|cookie|session|个人信息)`)
  insightStatusField = regexp.MustCompile(`(?i)(状态|进展|status|阶段)`)
- insightDateField = regexp.MustCompile(`(?i)(截止|计划完成|预计完成|deadline|due.?date)`)
+ insightDateField = regexp.MustCompile(`(?i)(截止|计划完成|预计完成|开发完成时间|交付日期|deadline|due.?date)`)
 )
 
 type InsightBackgroundExcerpt struct {
@@ -52,6 +52,9 @@ type InsightListSnapshot struct {
  Name       string           `json:"name"`
  Total      int              `json:"total"`
  Statuses   map[string]int   `json:"status_distribution,omitempty"`
+ Completed  int              `json:"completed_known"`
+ CompletionRate float64      `json:"completion_rate_pct"`
+ StatusField string          `json:"status_field,omitempty"`
  Overdue    int              `json:"overdue_confirmed"`
  Records    []InsightRecord  `json:"sample_records"`
  SyncedAt   time.Time        `json:"synced_at"`
@@ -153,9 +156,10 @@ func (s *WorkbenchService) BuildInsightDataset() InsightDataset {
   }
   now:=time.Now()
   today:=time.Date(now.Year(),now.Month(),now.Day(),0,0,0,0,now.Location())
+  item.StatusField=statusKey
   for _, rec := range cache.Records {
    status := strings.TrimSpace(rec.Fields[statusKey])
-   if statusKey != "" { if status == "" {status="未填写"}; item.Statuses[insightSafeText(status,60)]++ }
+   if statusKey != "" { if status == "" {status="未填写"}; item.Statuses[insightSafeText(status,60)]++; if insightCompleteStatus(status) {item.Completed++} }
    if dateKey != "" && statusKey != "" {
     if dt, ok := insightDate(rec.Fields[dateKey]); ok && dt.Before(today) && !insightCompleteStatus(status) {
      item.Overdue++
@@ -179,6 +183,7 @@ func (s *WorkbenchService) BuildInsightDataset() InsightDataset {
     known[eid]=true
    }
   }
+  if statusKey!=""&&item.Total>0 { item.CompletionRate=float64(int(float64(item.Completed)*1000/float64(item.Total)+0.5))/10 }
   if len(cache.Records)>len(item.Records) {
    d.Warnings=append(d.Warnings,fmt.Sprintf("清单「%s」共有 %d 条记录；明细采样前 %d 条，分布统计仍使用全量缓存",def.Name,len(cache.Records),len(item.Records)))
   }
