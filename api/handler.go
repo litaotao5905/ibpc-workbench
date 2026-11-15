@@ -304,6 +304,30 @@ func (h *Handler) guard(next http.HandlerFunc, public bool) http.HandlerFunc {
 			return
 		}
 		r = r.WithContext(withUser(r.Context(), user))
+        // A project membership does NOT imply membership in its Feishu group.
+        // Reject cached conversation, message, file/media and send requests
+        // before entering the Feishu actor lock to avoid nested lock deadlocks.
+        if r.URL.Path == "/api/conversations" || r.URL.Path == "/api/conversation-pins" ||
+          r.URL.Path == "/api/tasks-dispatch" || strings.HasPrefix(r.URL.Path,"/api/conversations/") {
+          groupID:=h.svc.ProjectChatID()
+          if r.URL.Path == "/api/conversations" || r.URL.Path == "/api/conversation-pins" ||
+             r.URL.Path == "/api/tasks-dispatch" {
+            if groupID==""&&!h.svc.ViewerScopeMockMode(){
+              h.error(w,http.StatusForbidden,"项目尚未关联飞书群，不能访问会话");return
+            }
+          } else {
+            cid:=strings.Split(strings.TrimPrefix(r.URL.Path,"/api/conversations/"),"/")[0]
+            conv:=h.svc.GetConversation(cid)
+            if conv==nil{h.error(w,http.StatusNotFound,"会话不存在");return}
+            if conv.ChatID!=""{groupID=conv.ChatID}
+          }
+          if err:=h.svc.RequireChatMember(user.OpenID,groupID);err!=nil{
+            if errors.Is(err,service.ErrNotChatMember){
+              h.error(w,http.StatusForbidden,"当前账号不在该飞书群，无法查看或操作会话");return
+            }
+            h.error(w,http.StatusServiceUnavailable,"暂时无法核实飞书群成员身份，请重新授权或稍后重试");return
+          }
+        }
 		// 只读本地数据不能排在飞书令牌锁后面。后台同步（开发清单、话题消息、新消息检查）会占着这把锁打飞书。
 		// 开发清单、字段、状态选项和登录身份都只读缓存；飞书刷新在后台进行，或由「刷新多维表格」显式触发。
 		listAction := ""
@@ -725,6 +749,8 @@ func (h *Handler) visibleConversations(r *http.Request, convs []*model.Conversat
 	}
 	actor := service.ActorFromUser(userFrom(r))
 	return slices.DeleteFunc(convs, func(conv *model.Conversation) bool {
+        groupID:=h.svc.ProjectChatID()
+        if groupID!="" && conv.ChatID!="" && conv.ChatID!=groupID{return true}
 		return h.svc.ConversationUnavailable(conv.ID, actor.OpenID)
 	})
 }
