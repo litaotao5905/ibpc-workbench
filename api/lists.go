@@ -185,7 +185,7 @@ func (h *Handler) handleListByID(w http.ResponseWriter, r *http.Request) {
 		if u := userFrom(r); u != nil {
 			openID = u.OpenID
 		}
-		if user := userFrom(r); user != nil && user.Role != model.RoleAdmin && !h.svc.ViewerScopeMockMode() {
+		if user := userFrom(r); user != nil && !h.svc.ViewerScopeMockMode() {
        // A member refreshes only their own Feishu-authorized snapshot.
        // Never let a restricted user's read overwrite the privileged shared cache.
        h.svc.InvalidateViewerScope(openID,id)
