@@ -719,7 +719,7 @@ function installDelegatedHandlers() {
       e.preventDefault();
       e.stopPropagation();
       if (pinBtn.disabled || !pinBtn.dataset.pinConv) return;
-      closeConvMoreMenu();
+      closeConvMoreMenu(true);
       toggleConvPin(pinBtn.dataset.pinConv);
       return;
     }
@@ -2892,6 +2892,7 @@ async function toggleConvPin(convId) {
     state.convPins = json.data || {};
     filterAndRenderConversations();
     updateConvMoreMenu();
+    showToast(pinned ? '会话已置顶' : '已取消置顶', 'info');
   } catch (err) {
     showToast('置顶失败: ' + err.message, 'error');
   }
