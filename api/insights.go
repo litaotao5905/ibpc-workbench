@@ -105,7 +105,7 @@ var insightTools=[]any{
  ccTool("read_project_background","按需读取当前项目已上传的 DOCX/PDF/Markdown 背景资料的脱敏节选，不检索任意外链",map[string]any{},nil),
 }
 
-func insightToolResult(svc *service.WorkbenchService,ds service.InsightDataset,name,raw string)(any,[]string){
+func insightToolResult(svc *service.WorkbenchService,ds service.InsightDataset,systemAdmin bool,name,raw string)(any,[]string){
  var a struct{Query string `json:"query"`;ListID string `json:"list_id"`;Limit int `json:"limit"`}
  if err:=json.Unmarshal([]byte(raw),&a);err!=nil{return map[string]any{"error":"参数无效"},nil}
  limit:=a.Limit
@@ -132,6 +132,7 @@ func insightToolResult(svc *service.WorkbenchService,ds service.InsightDataset,n
   }
   return map[string]any{"items":out,"sample_limited":true,"warnings":ds.Warnings},ids
  case "read_project_background":
+  if !systemAdmin {return map[string]any{"error":"未验证飞书附件源权限，此身份不能读取项目背景内容"},nil}
   items,warnings:=svc.InsightBackgroundExcerpts()
   ids:=[]string{}
   for _,item:=range items{ids=append(ids,item.EvidenceID)}
@@ -205,7 +206,9 @@ func (h *Handler) handleInsightChat(w http.ResponseWriter,r *http.Request){
   session,err=service.NewInsightSession(req.Text)
   if err!=nil{h.error(w,500,"无法创建会话");return}
  }
- ds:=h.svc.BuildInsightDataset()
+ systemAdmin:=u.Role==model.RoleAdmin
+ ds,scopeErr:=h.svc.BuildInsightDatasetForViewer(u.OpenID,systemAdmin)
+ if scopeErr!=nil {h.viewerScopeError(w,scopeErr);return}
  ctx,cancel:=context.WithTimeout(r.Context(),150*time.Second);defer cancel()
  prompt:=`你是 iBPC AI 项目洞察分析师，只能根据当前已授权项目的数据回答。
 每次先调用 get_project_overview，再按问题调用 search_records、read_list、read_conversations 或 read_project_background。
@@ -233,7 +236,7 @@ func (h *Handler) handleInsightChat(w http.ResponseWriter,r *http.Request){
   for _,tc:=range out.ToolCalls{calls=append(calls,map[string]any{"id":tc.ID,"type":"function","function":map[string]any{"name":tc.Function.Name,"arguments":tc.Function.Arguments}})}
   msgs=append(msgs,map[string]any{"role":"assistant","content":out.Content,"tool_calls":calls})
   for _,tc:=range out.ToolCalls{
-   result,ids:=insightToolResult(h.svc,ds,tc.Function.Name,tc.Function.Arguments)
+   result,ids:=insightToolResult(h.svc,ds,systemAdmin,tc.Function.Name,tc.Function.Arguments)
    for _,id:=range ids{if ev,ok:=sources[id];ok{used[id]=ev}}
    b,_:=json.Marshal(result)
    msgs=append(msgs,map[string]any{"role":"tool","tool_call_id":tc.ID,"content":string(b)})
