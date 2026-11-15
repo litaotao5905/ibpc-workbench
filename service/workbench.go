@@ -63,6 +63,7 @@ type WorkbenchService struct {
 	projectStore    *storage.ProjectStore
 	workspaceCache  *storage.WorkspaceCacheStore
 	workspaceSync   workspaceSync
+	chatMembers     chatMemberState
 	client          *feishu.Client
 	bitableService  *feishu.BitableService
 	imService       *feishu.IMService
