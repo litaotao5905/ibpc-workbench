@@ -6,6 +6,7 @@ import (
   "fmt"
   "sync"
   "time"
+  "strings"
 
   "ibpc-workbench/feishu"
   "ibpc-workbench/model"
@@ -14,10 +15,16 @@ import (
 var ErrViewerAuthRequired = errors.New("当前登录人没有有效的飞书个人授权，不能读取受权限保护的清单，请重新授权")
 var ErrViewerDataUnavailable = errors.New("无法验证当前登录人在飞书多维表格中的数据权限；为保护数据，已拒绝读取")
 
-// viewerScopeTTL: non-administrators never use the administrator's shared cache.
-// This caches successful Feishu user-access-token results, NOT arbitrary role rules.
-// Revocations can take up to this TTL to be reflected unless explicitly invalidated.
-const viewerScopeTTL = 2 * time.Minute
+// Two-stage freshness: fast stale-while-revalidate at two minutes; after
+// thirty minutes failed checks keep the SAME user's last verified snapshot,
+// with a clear degraded status and throttled administrator notification.
+// Unknown Feishu permission changes cannot be detected during an outage.
+const (
+ viewerScopeTTL = 2 * time.Minute
+ viewerScopeWarnAge = 30 * time.Minute
+ viewerScopeRetryDelay = 30 * time.Second
+ viewerScopeAlertInterval = time.Hour
+)
 
 type viewerScopeKey struct {
   OpenID string
@@ -26,11 +33,14 @@ type viewerScopeKey struct {
 type viewerScopeEntry struct {
   Source string
   Auth [32]byte
-  Until time.Time
+  Until time.Time // soft freshness deadline (not access expiry)
+  NextAttempt time.Time
+  LastError string // sanitized, never contains raw Feishu response
   Cache *model.ListCache
 }
 type viewerScopeCall struct {
   Done chan struct{}
+  Err error
 }
 
 // field names and values originate only from Feishu's user-scoped response;
@@ -60,7 +70,8 @@ func cloneViewerScopeData(c *model.ListCache) *model.ListCache {
 }
 func viewerScopeAuthFingerprint(a *model.FeishuUserAuth) [32]byte {
  if a==nil{return [32]byte{}}
- return sha256.Sum256([]byte(a.AccessToken+"\x00"+a.RefreshToken+"\x00"+a.AuthorizedAt.UTC().Format(time.RFC3339Nano)))
+ // OAuth token rotation is not an ACL change; a new explicit authorization is.
+ return sha256.Sum256([]byte(a.OpenID+"\x00"+a.AuthorizedAt.UTC().Format(time.RFC3339Nano)))
 }
 func viewerScopeSource(def *model.ListDef)string {
  return def.AppToken+"\x00"+def.TableID+"\x00"+def.ViewID
@@ -75,99 +86,185 @@ func (s *WorkbenchService) ViewerScopeMockMode() bool { return s.cfg.Snapshot().
 func (s *WorkbenchService) InvalidateViewerScope(openID,listID string) {
  s.viewerMu.Lock()
  defer s.viewerMu.Unlock()
- if s.viewerScopes==nil{return}
  for k:=range s.viewerScopes{
-  if (openID==""||k.OpenID==openID)&&(listID==""||k.ListID==listID){delete(s.viewerScopes,k)}
+  if (openID==""||k.OpenID==openID)&&(listID==""||k.ListID==listID){
+   delete(s.viewerScopes,k)
+   s.viewerScopeEpoch[k]++
+   delete(s.viewerScopeDenied,k)
+  }
  }
 }
 
-// ListDataForViewer is the only approved data-read path for non-system-admin users.
-// When force is true, refresh this actor's view; NEVER refresh project-wide caches.
-// On missing token, API error, or identity mismatch it fails closed.
-func (s *WorkbenchService) ListDataForViewer(listID,openID string,systemAdmin,force bool)(*model.ListCache,error){
- // Even iBPC system administrators must use THEIR OWN Feishu user scope
- // for interactive data reads. Privileged shared cache is internal-sync only.
+// ListDataForViewer never uses a different person's cache or tenant token.
+// Normal reads return a verified user snapshot instantly after the first success;
+// a single background fetch refreshes it after 2m. After 30m without successful
+// validation, transient failures preserve the old user snapshot and alert admins.
+// force=true is exclusively for real-time diagnostics: NEVER fall back to stale.
+func (s *WorkbenchService) ListDataForViewer(listID,openID string,systemAdmin,force bool)(*model.ListCache,error) {
  _ = systemAdmin
  if openID=="" {return nil,ErrViewerAuthRequired}
  def:=s.store.GetListDef(listID)
  if def==nil{return nil,ErrListNotFound}
- if s.cfg.Snapshot().Server.Mock { cache,_,err:=s.ListData(listID);return cache,err } // Synthetic fixtures only, never live.
- // A personal token must exist. No fallback to tenant_access_token or seed admin.
+ if s.cfg.Snapshot().Server.Mock {c,_,err:=s.ListData(listID);return c,err}
  auth:=s.personalAuth(openID)
- if auth==nil || (auth.AccessToken==""&&auth.RefreshToken=="") || (auth.OpenID!=""&&auth.OpenID!=openID) {
-   return nil,ErrViewerAuthRequired
+ if auth==nil||(auth.AccessToken==""&&auth.RefreshToken=="")||(auth.OpenID!=""&&auth.OpenID!=openID){
+  // Missing/revoked OAuth identity is NOT a temporary network failure.
+  s.InvalidateViewerScope(openID,listID)
+  return nil,ErrViewerAuthRequired
  }
- source:=viewerScopeSource(def)
- authKey:=viewerScopeAuthFingerprint(auth)
+ source,keyAuth:=viewerScopeSource(def),viewerScopeAuthFingerprint(auth)
  key:=viewerScopeKey{OpenID:openID,ListID:listID}
- if force{s.InvalidateViewerScope(openID,listID)}
  for {
-   s.viewerMu.Lock()
-   if entry,ok:=s.viewerScopes[key];ok{
-      if time.Now().Before(entry.Until)&&entry.Source==source&&entry.Auth==authKey{
-        cache:=cloneViewerScopeData(entry.Cache)
-        s.viewerMu.Unlock()
-        return cache,nil
-      }
-      delete(s.viewerScopes,key)
-   }
-   if active:=s.viewerLoads[key];active!=nil {
-     s.viewerMu.Unlock()
-     <-active.Done
-     // After refresh or error, check cache again. Avoid unbounded retries:
-     // on failure, next call will receive a new Feishu failure.
-     continue
-   }
-   if s.viewerLoads==nil{s.viewerLoads=make(map[viewerScopeKey]*viewerScopeCall)}
-   call:=&viewerScopeCall{Done:make(chan struct{})}
-   s.viewerLoads[key]=call
-   s.viewerMu.Unlock()
+  now:=time.Now()
+  s.viewerMu.Lock()
+  entry,has:=s.viewerScopes[key]
+  if has&&(entry.Source!=source||entry.Auth!=keyAuth) {
+    delete(s.viewerScopes,key)
+    s.viewerScopeEpoch[key]++
+    delete(s.viewerScopeDenied,key)
+    has=false
+  }
+  if deniedUntil:=s.viewerScopeDenied[key];now.Before(deniedUntil) {
+    s.viewerMu.Unlock()
+    return nil,ErrViewerDataUnavailable
+  }
+  if !force&&has&&entry.Cache!=nil {
+    view:=viewerScopeView(entry,now)
+    if !now.Before(entry.Until)&&!now.Before(entry.NextAttempt)&&s.viewerLoads[key]==nil {
+      c:=&viewerScopeCall{Done:make(chan struct{})}
+      if s.viewerLoads==nil{s.viewerLoads=map[viewerScopeKey]*viewerScopeCall{}}
+      s.viewerLoads[key]=c
+      epoch:=s.viewerScopeEpoch[key]
+      // Refresh must not block navigation or the next list's read.
+      go s.fetchAndStoreViewerScope(key,source,keyAuth,epoch,c)
+    }
+    s.viewerMu.Unlock()
+    return view,nil
+  }
+  if c:=s.viewerLoads[key];c!=nil {
+    s.viewerMu.Unlock()
+    <-c.Done
+    if c.Err!=nil {
+      // Forced diagnostics may not take an existing stale result as success.
+      return nil,c.Err
+    }
+    continue
+  }
+  // No verified snapshot or a forced diagnostic: wait for this one real call.
+  if s.viewerLoads==nil{s.viewerLoads=map[viewerScopeKey]*viewerScopeCall{}}
+  c:=&viewerScopeCall{Done:make(chan struct{})}
+  s.viewerLoads[key]=c
+  epoch:=s.viewerScopeEpoch[key]
+  s.viewerMu.Unlock()
+  fresh,err:=s.fetchAndStoreViewerScope(key,source,keyAuth,epoch,c)
+  // A forced verification response must reflect this call, never a stored one.
+  if err!=nil {return nil,err}
+  return cloneViewerScopeData(fresh),nil
+ }
+}
 
-   var fields []model.ListField
-   var records []model.ListRecord
-   var fetchErr error
-   s.WithActor(openID,func(){
+func viewerScopeView(entry viewerScopeEntry,now time.Time)*model.ListCache {
+ c:=cloneViewerScopeData(entry.Cache)
+ if c==nil{return nil}
+ if now.After(entry.Until) {
+    if now.Sub(c.LastSyncedAt)>viewerScopeWarnAge {
+      c.LastError="权限超过30分钟未成功验证，当前显示此前本人获授权的缓存，请管理员核查"
+    } else if entry.LastError!="" {
+      c.LastError="权限后台刷新暂时失败，当前展示本人此前获授权的缓存"
+    }
+ }
+ return c
+}
+
+// fetchAndStoreViewerScope is one actual full query under the caller's
+// user_access_token. Distinguish clear denial from transient outage.
+func (s *WorkbenchService) fetchAndStoreViewerScope(key viewerScopeKey,source string,authKey [32]byte,epoch uint64,call *viewerScopeCall)(*model.ListCache,error){
+ def:=s.store.GetListDef(key.ListID)
+ var fields []model.ListField
+ var records []model.ListRecord
+ var fetchErr error
+ if def==nil||viewerScopeSource(def)!=source {
+   fetchErr=ErrListNotFound
+ }else{
+   s.WithActor(key.OpenID,func(){
      current:=s.client.GetUserAuth()
-     if current==nil||current.OpenID!=openID {
-       fetchErr=ErrViewerAuthRequired
-       return
-     }
-     if current.AccessToken=="" && current.RefreshToken=="" {
+     if current==nil||current.OpenID!=key.OpenID||(current.AccessToken==""&&current.RefreshToken==""){
        fetchErr=ErrViewerAuthRequired
        return
      }
      fields,records,fetchErr=s.bitableService.FetchGenericTable(def.AppToken,def.TableID,def.ViewID)
    })
-   if fetchErr==nil && fields==nil {
-     fetchErr=fmt.Errorf("%w: 飞书未返回字段定义",ErrViewerDataUnavailable)
-   }
-   fresh:=&model.ListCache{
-     Fields:fields,Records:records,LastSyncedAt:time.Now(),
-   }
-   s.viewerMu.Lock()
-   delete(s.viewerLoads,key)
-   if fetchErr==nil{
-     // Avoid accepting a snapshot if OAuth grants changed while fetching.
-     after:=s.personalAuth(openID)
-     if after==nil||after.OpenID!=openID {
-       fetchErr=ErrViewerAuthRequired
-     }else{
-       // A refreshed token from this request is legitimate; retain newest identity stamp.
-       latest:=viewerScopeAuthFingerprint(after)
-       if s.viewerScopes==nil{s.viewerScopes=make(map[viewerScopeKey]viewerScopeEntry)}
-       s.viewerScopes[key]=viewerScopeEntry{Source:source,Auth:latest,Until:time.Now().Add(viewerScopeTTL),Cache:cloneViewerScopeData(fresh)}
-     }
-   }
-   close(call.Done)
-   s.viewerMu.Unlock()
-   if fetchErr!=nil{
-     if errors.Is(fetchErr,ErrViewerAuthRequired)||errors.Is(fetchErr,feishu.ErrUserAuthRequired)||errors.Is(fetchErr,feishu.ErrUserAuthExpired){
-       return nil,ErrViewerAuthRequired
-     }
-     return nil,fmt.Errorf("%w: %v",ErrViewerDataUnavailable,fetchErr)
-   }
-   return cloneViewerScopeData(fresh),nil
+   if fetchErr==nil&&fields==nil{fetchErr=ErrViewerDataUnavailable}
  }
+ if fetchErr==nil {
+   after:=s.personalAuth(key.OpenID)
+   if after==nil||after.OpenID!=key.OpenID||viewerScopeAuthFingerprint(after)!=authKey{
+     fetchErr=ErrViewerAuthRequired
+   }
+ }
+ denied:=viewerScopeExplicitDenial(fetchErr)
+ now:=time.Now()
+ fresh:=&model.ListCache{Fields:fields,Records:records,LastSyncedAt:now}
+ alert:=false
+ var staleAge time.Duration
+ s.viewerMu.Lock()
+ delete(s.viewerLoads,key)
+ stale,had:=s.viewerScopes[key]
+ validEpoch:=s.viewerScopeEpoch[key]==epoch
+ if validEpoch {
+   switch {
+   case fetchErr==nil:
+     if s.viewerScopes==nil{s.viewerScopes=map[viewerScopeKey]viewerScopeEntry{}}
+     s.viewerScopes[key]=viewerScopeEntry{Source:source,Auth:authKey,Until:now.Add(viewerScopeTTL),NextAttempt:now.Add(viewerScopeTTL),Cache:cloneViewerScopeData(fresh)}
+     delete(s.viewerScopeDenied,key)
+     delete(s.viewerAlertSent,key)
+   case denied:
+     // 403 / protected missing resource / invalid OAuth are explicit rejection.
+     delete(s.viewerScopes,key)
+     if s.viewerScopeDenied==nil{s.viewerScopeDenied=map[viewerScopeKey]time.Time{}}
+     s.viewerScopeDenied[key]=now.Add(viewerScopeRetryDelay)
+   case had && stale.Source==source&&stale.Auth==authKey&&stale.Cache!=nil:
+     stale.LastError="temporary"
+     stale.NextAttempt=now.Add(viewerScopeRetryDelay)
+     s.viewerScopes[key]=stale
+     staleAge=now.Sub(stale.Cache.LastSyncedAt)
+     if staleAge>=viewerScopeWarnAge {
+       if s.viewerAlertSent==nil{s.viewerAlertSent=map[viewerScopeKey]time.Time{}}
+       if now.Sub(s.viewerAlertSent[key])>=viewerScopeAlertInterval {
+         s.viewerAlertSent[key]=now
+         alert=true
+       }
+     }
+   }
+ }
+ if fetchErr!=nil{
+  if denied {call.Err=ErrViewerDataUnavailable} else if errors.Is(fetchErr,ErrViewerAuthRequired)||errors.Is(fetchErr,feishu.ErrUserAuthRequired)||errors.Is(fetchErr,feishu.ErrUserAuthExpired){
+    call.Err=ErrViewerAuthRequired
+  } else {call.Err=ErrViewerDataUnavailable}
+ }
+ if !validEpoch {call.Err=ErrViewerDataUnavailable}
+ close(call.Done)
+ s.viewerMu.Unlock()
+ if alert {
+   // Never send a message while holding viewerMu or actorMu.
+   go s.sendViewerScopeAlert(key.OpenID,key.ListID,staleAge)
+ }
+ if call.Err!=nil{return nil,call.Err}
+ return fresh,nil
+}
+
+// Feishu can return 403 or privacy-preserving 404 for revoked resources.
+// A transient 429, 5xx or network failure is different: it may use the
+// caller's previously verified snapshot (never a shared administrator cache).
+func viewerScopeExplicitDenial(err error)bool{
+ if err==nil{return false}
+ if errors.Is(err,ErrViewerAuthRequired)||errors.Is(err,feishu.ErrUserAuthRequired)||errors.Is(err,feishu.ErrUserAuthExpired)||
+    errors.Is(err,ErrListNotFound)||feishu.IsPermissionError(err)||feishu.IsBitableNotFound(err){return true}
+ e:=strings.ToLower(err.Error())
+ for _,word:=range []string{"permission denied","permission forbidden","access denied","forbidden","无权限","权限不足","没有权限","无访问权限","1254302","1254040","1254041","1254042","1254043","1254044"}{
+  if strings.Contains(e,word){return true}
+ }
+ return false
 }
 
 // AllListItemsForViewer never exposes any records from the privileged shared cache.
