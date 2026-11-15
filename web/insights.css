@@ -77,3 +77,14 @@ body.has-insights .insight-only { display: flex !important; }
   .ins-stage-heading h2{font-size:15px;}
   .ins-suggests{gap:6px;} .ins-suggests button{font-size:11px;}
 }
+
+.ins-stage-actions { display:flex; align-items:center; gap:7px; }
+.ins-mobile-button { display:none; }
+.ins-line-chart { display:block; width:100%; height:auto; max-height:200px; overflow:visible; }
+@media (max-width:820px), (max-width:932px) and (orientation:landscape) and (max-height:500px) {
+  .insights-app {position:relative;}
+  .ins-mobile-button {display:inline-flex;}
+  #viewInsights.ins-show-history .ins-history-pane {display:flex;position:absolute;inset:0 auto 0 0;width:min(78vw,300px);z-index:15;box-shadow:0 4px 24px #0002;}
+  .ins-stage-actions { gap:5px; }
+  .ins-stage-actions .ins-tiny-button { padding:6px 7px; }
+}
