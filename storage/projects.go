@@ -80,6 +80,7 @@ func cloneProject(p *model.Project) *model.Project {
 	cp.BackgroundFiles = slices.Clone(p.BackgroundFiles)
 	cp.MemberIDs = slices.Clone(p.MemberIDs)
 	cp.AdminIDs = slices.Clone(p.AdminIDs)
+	cp.InsightMemberIDs = slices.Clone(p.InsightMemberIDs)
 	if p.BitableSettings != nil {
 		settings := *p.BitableSettings
 		settings.Fields = maps.Clone(settings.Fields)
