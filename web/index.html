@@ -442,6 +442,16 @@
                     <span class="sync-text">实时同步</span>
                   </span>
                   <button type="button" class="btn btn-secondary btn-sm is-disabled" id="btnConversationSummary" aria-disabled="true" title="未关联任务项">生成会话总结</button>
+                  <div class="conv-more-wrap" id="convMoreWrap">
+                    <button type="button" id="btnConvMore" class="conv-more-trigger" title="当前会话更多操作" aria-label="当前会话更多操作" aria-haspopup="menu" aria-controls="convMoreMenu" aria-expanded="false" disabled>
+                      <svg width="18" height="18" viewBox="0 0 24 24" fill="currentColor" aria-hidden="true"><circle cx="5" cy="12" r="1.65"/><circle cx="12" cy="12" r="1.65"/><circle cx="19" cy="12" r="1.65"/></svg>
+                    </button>
+                    <div id="convMoreMenu" class="conv-more-menu" role="menu" aria-label="当前会话操作" hidden>
+                      <button type="button" id="convMorePin" class="conv-more-option" role="menuitem" data-pin-conv="" disabled>
+                        <span class="conv-more-option-icon" aria-hidden="true"><svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="M12 17v5"/><path d="M9 3h6l-1 6 3 3v2H7v-2l3-3z"/></svg></span><span id="convMorePinLabel">置顶会话</span>
+                      </button>
+                    </div>
+                  </div>
                   <button id="btnToggleDetailSidebar" class="btn-toggle-detail active" title="显示/隐藏右侧详情面板">
                     <svg class="i" width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round">
                       <rect x="3" y="3" width="18" height="18" rx="2"></rect>
