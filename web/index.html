@@ -8,7 +8,7 @@
   <title>iBPC 开发工作台 - 百胜集团人才发展与蓝筹数字化系统</title>
   <link rel="stylesheet" href="/style.css?v=20261115u1">
   <link rel="stylesheet" href="/mobile.css?v=20261115q78b">
-  <link rel="stylesheet" href="/insights.css?v=20261115u1">
+  <link rel="stylesheet" href="/insights.css?v=20261115db1">
   <link rel="icon" type="image/png" sizes="32x32" href="/favicon-yumchina.png?v=20261102yum">
   <link rel="icon" type="image/png" sizes="64x64" href="/icons/icon-64.png?v=20261102yum">
   <link rel="icon" type="image/png" sizes="192x192" href="/icons/icon-192.png?v=20261102yum">
@@ -133,44 +133,87 @@
         <button type="button" class="btn btn-secondary m-logout" id="mBtnLogout">退出</button>
       </header>
       <!-- AI 洞察中心：只对已授权的当前项目及当前登录用户开放 -->
-      <section id="viewInsights" class="view-page" aria-label="AI 项目洞察">
+      <section id="viewInsights" class="view-page" aria-label="AI 项目洞察 Dashboard">
         <div class="insights-app">
-          <aside class="ins-history-pane">
-            <div class="ins-history-head"><strong>分析历史</strong><button id="insNew" type="button" class="ins-tiny-button">＋ 新分析</button></div>
-            <div id="insHistory" class="ins-history"></div>
-          </aside>
           <div class="ins-stage">
-            <div class="ins-stage-header">
-              <div class="ins-stage-heading"><h2>AI 项目洞察</h2><p id="insProjectName">当前项目</p></div>
-              <div class="ins-stage-actions"><button type="button" id="insMobileHistory" class="ins-tiny-button ins-mobile-button">历史</button><button type="button" id="insMobileNew" class="ins-tiny-button ins-mobile-button">新分析</button><button type="button" id="insManage" class="ins-tiny-button" hidden>授权管理</button></div>
-            </div>
-            <div class="ins-insights-main">
-              <div id="insWelcome" class="ins-welcome">
-                <div class="ins-welcome-mark">✦</div>
-                <h3>从一个问题开始，洞察项目全貌</h3>
-                <p>AI 将基于你有权限访问的当前项目缓存数据，分析任务进展、异常风险、问题线索及相关会话。图表和分析内容按提问动态生成，不使用固定汇总模板。请确保当前配置的 AI 模型供应商获公司批准处理这些项目数据。</p>
-                <div class="ins-suggests">
-                  <button type="button" data-ins-suggestion="分析目前项目的整体进展和主要风险">分析进度与风险</button>
-                  <button type="button" data-ins-suggestion="哪些问题可能长期没有结论？结合相关会话分析">识别滞留问题</button>
-                  <button type="button" data-ins-suggestion="按负责人和状态分析当前任务分布">分析成员任务负荷</button>
-                  <button type="button" data-ins-suggestion="哪些清单数据可能不及时或缺失，影响分析可靠性？">检查数据质量</button>
-                </div>
+            <header class="ins-stage-header">
+              <div class="ins-stage-heading">
+                <div class="ins-section-label">PROJECT INTELLIGENCE <span>· AI 洞察</span></div>
+                <h2>AI 项目洞察</h2>
+                <p id="insProjectName">当前项目</p>
               </div>
-              <div id="insMessages" class="ins-messages" role="log" aria-live="polite"></div>
-            </div>
-            <div class="ins-composer">
-              <form id="insChatForm">
-                <textarea id="insQuestion" placeholder="问项目进展、延期风险、历史问题或指定分析维度…（Enter 发送，Shift+Enter 换行）" maxlength="1800" rows="2"></textarea>
-                <button id="insSend" class="ins-send" type="submit">开始分析</button>
-              </form>
-              <div id="insStatus" class="ins-status"></div>
-            </div>
+              <div class="ins-stage-actions">
+                <span id="insUpdatedAt" class="ins-updated" aria-live="polite"></span>
+                <button type="button" id="insRefresh" class="ins-tiny-button" title="重新获取当前权限范围内的项目数据">↻ 刷新洞察</button>
+                <button type="button" id="insExport" class="ins-tiny-button ins-export" disabled title="通过浏览器打印功能保存为 PDF">↓ 导出 PDF</button>
+                <button type="button" id="insManage" class="ins-tiny-button" hidden>授权管理</button>
+              </div>
+            </header>
+
+            <main id="insPrintable" class="ins-insights-main">
+              <div class="ins-report-intro">
+                <div>
+                  <span class="ins-eyebrow"><span class="ins-live-dot"></span> 根据本人数据权限实时生成</span>
+                  <h3 id="insReportTitle">项目概览与关键风险</h3>
+                  <p id="insReportLead">从项目清单与可访问资料生成动态看板，AI 按实际数据识别进度、风险及值得关注的问题。</p>
+                </div>
+                <span id="insReportTime" class="ins-report-time"></span>
+              </div>
+              <div id="insDashboardLoading" class="ins-loading" role="status">
+                <span class="ins-loading-symbol" aria-hidden="true">✦</span>
+                <div><strong>正在读取项目数据</strong><p>仅会使用当前登录账号已获授权的内容</p></div>
+              </div>
+              <div id="insDashboard" class="ins-dashboard" hidden>
+                <section class="ins-section" aria-label="项目数据指标">
+                  <div class="ins-section-head"><h3>实时数据概览</h3><span>基于已授权清单的实际数据</span></div>
+                  <div id="insOverviewMetrics" class="ins-metrics"></div>
+                </section>
+                <section class="ins-section" aria-label="项目清单分布">
+                  <div class="ins-section-head"><h3>项目数据分布</h3><span>各清单的可见记录规模与状态</span></div>
+                  <div id="insOverviewCharts" class="ins-overview-panels"></div>
+                </section>
+                <section class="ins-section" aria-label="AI 专项洞察">
+                  <div class="ins-section-head"><h3>AI 深度洞察</h3><span id="insAnalysisHint">自动识别值得关注的维度</span></div>
+                  <div id="insAIProgress" class="ins-ai-progress" role="status">✦ AI 正在结合当前数据分析趋势与风险…</div>
+                  <div id="insAISummary" class="ins-analysis-summary" hidden></div>
+                  <div id="insAICards" class="ins-cards"></div>
+                </section>
+                <footer class="ins-report-footer">
+                  <span>数据范围由登录账号及飞书源权限决定；AI 推断应结合原始记录复核。</span>
+                  <span id="insDataNote">本页分析不保存历史记录</span>
+                </footer>
+              </div>
+              <div id="insDashboardError" class="ins-dashboard-error" hidden role="alert"></div>
+            </main>
           </div>
+
+          <button id="insFab" class="ins-fab" type="button" aria-label="与 AI 讨论项目数据" aria-expanded="false" aria-controls="insAssistant" title="与 AI 讨论项目数据"><span aria-hidden="true">✦</span><span>问 AI</span></button>
+          <div id="insPanelMask" class="ins-panel-mask" hidden></div>
+          <aside id="insAssistant" class="ins-assistant" role="dialog" aria-modal="false" aria-labelledby="insAssistantTitle" hidden>
+            <header class="ins-assistant-head">
+              <div class="ins-assistant-identity"><span class="ins-assistant-icon">✦</span><div><strong id="insAssistantTitle">AI 洞察助手</strong><small>聚焦你关注的数据维度</small></div></div>
+              <button id="insPanelClose" class="ins-panel-close" type="button" aria-label="关闭 AI 面板">×</button>
+            </header>
+            <div id="insPanelMessages" class="ins-assistant-messages" role="log" aria-live="polite">
+              <div class="ins-assistant-greeting">看板已经汇总当前项目数据。你可以让我重点分析某一类问题，结果会直接更新在 Dashboard 中。</div>
+              <div class="ins-assistant-suggestions">
+                <button type="button" data-ins-suggestion="分析本项目的主要进度风险并标出需要跟进的事项">进度与风险</button>
+                <button type="button" data-ins-suggestion="分析各清单中滞留或未完成的事项">滞留事项</button>
+                <button type="button" data-ins-suggestion="按状态和负责人梳理任务负荷，指出数据不足的部分">任务负荷</button>
+                <button type="button" data-ins-suggestion="检查清单数据质量、缺失和同步时效性">数据质量</button>
+              </div>
+            </div>
+            <form id="insChatForm" class="ins-assistant-form">
+              <label for="insQuestion" class="ins-input-label">向 AI 指定分析方向</label>
+              <textarea id="insQuestion" maxlength="1800" rows="3" placeholder="例如：重点分析延期风险，按清单对比…（Enter 发送）"></textarea>
+              <div class="ins-assistant-form-foot"><span id="insStatus" class="ins-status" role="status"></span><button id="insSend" class="ins-send" type="submit">分析 ↗</button></div>
+            </form>
+          </aside>
         </div>
         <div id="insGrantDialog" class="ins-grant-overlay" hidden>
           <div class="ins-grant-panel" role="dialog" aria-modal="true" aria-labelledby="insGrantTitle">
             <h3 id="insGrantTitle">AI 洞察权限管理</h3>
-            <p>项目管理员自动拥有权限。你可以额外授权本项目的普通成员。AI 实际能查询的数据还受项目访问权限限制；仅会在当前项目读取脱敏缓存。</p>
+            <p>项目管理员自动拥有权限；可额外授权项目成员。分析仅会访问当前登录人的数据权限范围。</p>
             <div id="insGrantMembers" class="ins-grant-members"></div>
             <div class="ins-grant-actions">
               <button id="insGrantClose" type="button" class="ins-tiny-button">取消</button>
@@ -1161,7 +1204,7 @@
 
   <script src="/file-preview.js?v=20261115q78b"></script>
   <script src="/app.js?v=20261115u1"></script>
-  <script src="/insights.js?v=20261115i1"></script>
+  <script src="/insights.js?v=20261115db1"></script>
   <script src="/mobile.js?v=20261115q78b"></script>
   <dialog id="pcAdminPromptDialog" class="pc-admin-dialog">
     <form method="dialog" id="pcAdminPromptForm">
