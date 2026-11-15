@@ -107,6 +107,18 @@ func (h *Handler) handleListByID(w http.ResponseWriter, r *http.Request) {
 			h.error(w, http.StatusBadRequest, "参数解析失败: "+err.Error())
 			return
 		}
+        // Verify both row and requested columns with the caller's Feishu token.
+        var allowedFields map[string]bool
+        if u:=userFrom(r);u!=nil&&u.Role!=model.RoleAdmin {
+          visible,scopeErr:=h.svc.ViewerSourceSnapshotUnderActor(u.OpenID,id)
+          if scopeErr!=nil{h.viewerScopeError(w,scopeErr);return}
+          rowAllowed:=false
+          for _,row:=range visible.Records{if row.RecordID==recordID{rowAllowed=true;break}}
+          if !rowAllowed{h.error(w,403,"无权访问该记录");return}
+          allowedFields=map[string]bool{}
+          for _,field:=range visible.Fields{allowedFields[field.Name]=true}
+          for name:=range req.Fields{if !allowedFields[name]{h.error(w,403,"无权修改该字段");return}}
+        }
 		rec, err := h.svc.UpdateListRecord(id, recordID, req.Fields)
 		if err != nil {
 			switch {
@@ -119,6 +131,13 @@ func (h *Handler) handleListByID(w http.ResponseWriter, r *http.Request) {
 			}
 			return
 		}
+        if allowedFields!=nil {
+          for name:=range rec.Fields{if !allowedFields[name]{delete(rec.Fields,name)}}
+          for name:=range rec.Links{if !allowedFields[name]{delete(rec.Links,name)}}
+          for name:=range rec.Images{if !allowedFields[name]{delete(rec.Images,name)}}
+          for name:=range rec.LinkIDs{if !allowedFields[name]{delete(rec.LinkIDs,name)}}
+          h.svc.InvalidateViewerScope(userFrom(r).OpenID,id)
+        }
 		h.json(w, http.StatusOK, map[string]interface{}{"code": 0, "msg": "已保存并回写多维表格", "data": map[string]interface{}{"record": rec}})
 		return
 	}
