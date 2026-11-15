@@ -8,7 +8,7 @@
   <title>iBPC 开发工作台 - 百胜集团人才发展与蓝筹数字化系统</title>
   <link rel="stylesheet" href="/style.css?v=20261115u1">
   <link rel="stylesheet" href="/mobile.css?v=20261115q78b">
-  <link rel="stylesheet" href="/insights.css?v=20261115db1">
+  <link rel="stylesheet" href="/insights.css?v=20261115compact2">
   <link rel="icon" type="image/png" sizes="32x32" href="/favicon-yumchina.png?v=20261102yum">
   <link rel="icon" type="image/png" sizes="64x64" href="/icons/icon-64.png?v=20261102yum">
   <link rel="icon" type="image/png" sizes="192x192" href="/icons/icon-192.png?v=20261102yum">
@@ -177,6 +177,7 @@
                   <div id="insAIProgress" class="ins-ai-progress" role="status">✦ AI 正在结合当前数据分析趋势与风险…</div>
                   <div id="insAISummary" class="ins-analysis-summary" hidden></div>
                   <div id="insAICards" class="ins-cards"></div>
+                  <button id="insCardsExpand" type="button" class="ins-cards-toggle" aria-expanded="false" hidden>展开更多分析</button>
                 </section>
                 <footer class="ins-report-footer">
                   <span>数据范围由登录账号及飞书源权限决定；AI 推断应结合原始记录复核。</span>
@@ -1204,7 +1205,7 @@
 
   <script src="/file-preview.js?v=20261115q78b"></script>
   <script src="/app.js?v=20261115u1"></script>
-  <script src="/insights.js?v=20261115db1"></script>
+  <script src="/insights.js?v=20261115compact2"></script>
   <script src="/mobile.js?v=20261115q78b"></script>
   <dialog id="pcAdminPromptDialog" class="pc-admin-dialog">
     <form method="dialog" id="pcAdminPromptForm">
