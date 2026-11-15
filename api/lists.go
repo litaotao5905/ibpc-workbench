@@ -193,7 +193,7 @@ func (h *Handler) handleListDef(w http.ResponseWriter, r *http.Request, id strin
           if _,err:=h.svc.ListDataForViewer(id,user.OpenID,false,false);err!=nil{h.viewerScopeError(w,err);return}
         }
         def:=h.svc.GetListDef(id)
-        if user.Role!=model.RoleAdmin {def.AppToken="";def.TableID="";def.ViewID="";def.SourceURL=""}
+        if user.Role!=model.RoleAdmin && !h.svc.ViewerScopeMockMode() {def.AppToken="";def.TableID="";def.ViewID="";def.SourceURL=""}
         h.json(w, http.StatusOK, map[string]interface{}{"code": 0, "data": map[string]interface{}{"list": def}})
 	case http.MethodPut:
 		u, ok := h.requireAdmin(w, r)
@@ -239,7 +239,7 @@ func (h *Handler) writeListData(w http.ResponseWriter, r *http.Request, id strin
 	}
     if c == nil { h.error(w, http.StatusServiceUnavailable, "清单尚未同步"); return }
     def := h.svc.GetListDef(id)
-    if user.Role != model.RoleAdmin { def.AppToken=""; def.TableID=""; def.ViewID=""; def.SourceURL="" }
+    if user.Role != model.RoleAdmin && !h.svc.ViewerScopeMockMode() { def.AppToken=""; def.TableID=""; def.ViewID=""; def.SourceURL="" }
 	h.json(w, http.StatusOK, map[string]interface{}{"code": 0, "data": map[string]interface{}{
 		"list": def, "fields": c.Fields, "records": c.Records,
 		"last_synced_at": c.LastSyncedAt, "last_error": c.LastError, "last_error_at": c.LastErrorAt, "syncing": syncing,
