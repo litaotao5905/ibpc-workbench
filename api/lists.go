@@ -8,6 +8,7 @@ import (
 	"time"
 
 	"ibpc-workbench/service"
+"ibpc-workbench/model"
 )
 
 // listSyncWait 手工同步 ?wait=1 时最多等待的时长
@@ -17,7 +18,10 @@ const listSyncWait = 60 * time.Second
 func (h *Handler) handleLists(w http.ResponseWriter, r *http.Request) {
 	switch r.Method {
 	case http.MethodGet:
-		h.json(w, http.StatusOK, map[string]interface{}{"code": 0, "data": map[string]interface{}{"lists": h.svc.ListDefs()}})
+		user := userFrom(r)
+    defs, err := h.svc.VisibleListDefs(user.OpenID, user.Role == model.RoleAdmin)
+    if err != nil { h.viewerScopeError(w,err); return }
+    h.json(w, http.StatusOK, map[string]interface{}{"code": 0, "data": map[string]interface{}{"lists": defs}})
 	case http.MethodPost:
 		u, ok := h.requireAdmin(w, r)
 		if !ok {
@@ -152,7 +156,7 @@ func (h *Handler) handleListByID(w http.ResponseWriter, r *http.Request) {
 			h.error(w, http.StatusMethodNotAllowed, "Method not allowed")
 			return
 		}
-		h.writeListData(w, id)
+		h.writeListData(w, r, id)
 	case "sync":
 		if r.Method != http.MethodPost {
 			h.error(w, http.StatusMethodNotAllowed, "Method not allowed")
@@ -162,7 +166,14 @@ func (h *Handler) handleListByID(w http.ResponseWriter, r *http.Request) {
 		if u := userFrom(r); u != nil {
 			openID = u.OpenID
 		}
-		started := h.svc.TriggerListSync(id, openID)
+		if user := userFrom(r); user != nil && user.Role != model.RoleAdmin {
+       // A member refreshes only their own Feishu-authorized snapshot.
+       // Never let a restricted user's read overwrite the privileged shared cache.
+       h.svc.InvalidateViewerScope(openID,id)
+       h.writeListData(w,r,id)
+       return
+    }
+    started := h.svc.TriggerListSync(id, openID)
 		if r.URL.Query().Get("wait") == "1" {
 			_ = http.NewResponseController(w).SetWriteDeadline(time.Now().Add(listSyncWait + 15*time.Second))
 			h.svc.WaitListSync(id, listSyncWait)
@@ -177,7 +188,13 @@ func (h *Handler) handleListByID(w http.ResponseWriter, r *http.Request) {
 func (h *Handler) handleListDef(w http.ResponseWriter, r *http.Request, id string) {
 	switch r.Method {
 	case http.MethodGet:
-		h.json(w, http.StatusOK, map[string]interface{}{"code": 0, "data": map[string]interface{}{"list": h.svc.GetListDef(id)}})
+		user:=userFrom(r)
+        if user.Role != model.RoleAdmin {
+          if _,err:=h.svc.ListDataForViewer(id,user.OpenID,false,false);err!=nil{h.viewerScopeError(w,err);return}
+        }
+        def:=h.svc.GetListDef(id)
+        if user.Role!=model.RoleAdmin {def.AppToken="";def.TableID="";def.ViewID="";def.SourceURL=""}
+        h.json(w, http.StatusOK, map[string]interface{}{"code": 0, "data": map[string]interface{}{"list": def}})
 	case http.MethodPut:
 		u, ok := h.requireAdmin(w, r)
 		if !ok {
@@ -212,14 +229,19 @@ func (h *Handler) handleListDef(w http.ResponseWriter, r *http.Request, id strin
 	}
 }
 
-func (h *Handler) writeListData(w http.ResponseWriter, id string) {
-	c, syncing, err := h.svc.ListData(id)
+func (h *Handler) writeListData(w http.ResponseWriter, r *http.Request, id string) {
+    user := userFrom(r)
+    c, err := h.svc.ListDataForViewer(id, user.OpenID, user.Role == model.RoleAdmin, false)
+    syncing := false
 	if err != nil {
-		h.error(w, http.StatusNotFound, err.Error())
+		h.viewerScopeError(w, err)
 		return
 	}
+    if c == nil { h.error(w, http.StatusServiceUnavailable, "清单尚未同步"); return }
+    def := h.svc.GetListDef(id)
+    if user.Role != model.RoleAdmin { def.AppToken=""; def.TableID=""; def.ViewID=""; def.SourceURL="" }
 	h.json(w, http.StatusOK, map[string]interface{}{"code": 0, "data": map[string]interface{}{
-		"list": h.svc.GetListDef(id), "fields": c.Fields, "records": c.Records,
+		"list": def, "fields": c.Fields, "records": c.Records,
 		"last_synced_at": c.LastSyncedAt, "last_error": c.LastError, "last_error_at": c.LastErrorAt, "syncing": syncing,
 	}})
 }
@@ -230,7 +252,9 @@ func (h *Handler) handleListItems(w http.ResponseWriter, r *http.Request) {
 		h.error(w, http.StatusMethodNotAllowed, "Method not allowed")
 		return
 	}
-	items := h.svc.AllListItems()
+user:=userFrom(r)
+    items,err := h.svc.AllListItemsForViewer(user.OpenID,user.Role == model.RoleAdmin)
+    if err!=nil {h.viewerScopeError(w,err);return}
 	if items == nil {
 		items = []service.ListItem{}
 	}
