@@ -32,8 +32,8 @@ func TestInsightToolSearchLimitedToProvidedSnapshot(t *testing.T){
  ds:=service.InsightDataset{ProjectID:"p1",Lists:[]service.InsightListSnapshot{
   {ID:"dev",Records:[]service.InsightRecord{{EvidenceID:"r:dev:1",Title:"任务一",Fields:map[string]string{"状态":"进行中"}}}},
  }}
- result,ids:=insightToolResult(nil,ds,"search_records",`{"query":"任务","list_id":"other","limit":1000}`)
+ result,ids:=insightToolResult(nil,ds,true,"search_records",`{"query":"任务","list_id":"other","limit":1000}`)
  if len(ids)!=0{t.Fatalf("cross-list records: %+v",result)}
- _,ids=insightToolResult(nil,ds,"search_records",`{"query":"任务","list_id":"dev"}`)
+ _,ids=insightToolResult(nil,ds,true,"search_records",`{"query":"任务","list_id":"dev"}`)
  if len(ids)!=1||ids[0]!="r:dev:1"{t.Fatalf("search results: %+v",ids)}
 }
