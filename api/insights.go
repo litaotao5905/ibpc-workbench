@@ -174,8 +174,9 @@ func insightParseAnswer(raw string,allowed map[string]model.InsightEvidence)(mod
   if len(c.Values)>12{c.Values=c.Values[:12]}
   if len(c.Labels)!=len(c.Values){c.Kind="note";c.Labels=nil;c.Values=nil}
   filtered:=[]string{}
+  seenOnCard:=map[string]bool{}
   for _,id:=range c.EvidenceIDs{
-   if _,ok:=allowed[id];ok&&!evidenceIDs[id]{filtered=append(filtered,id);evidenceIDs[id]=true}
+   if _,ok:=allowed[id];ok&&!seenOnCard[id]{filtered=append(filtered,id);evidenceIDs[id]=true;seenOnCard[id]=true}
   }
   c.EvidenceIDs=filtered
  }
