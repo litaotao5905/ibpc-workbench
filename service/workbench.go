@@ -1727,6 +1727,17 @@ func (s *WorkbenchService) CopyToWorkspace(actor Actor, req CopyToWorkspaceReq) 
 		_, u, err := s.imService.CopyDriveFile(l.Token, l.Kind, req.FolderID, name)
 		return name, u, err
 	case "im":
+        conv:=s.GetConversation(req.ConvID)
+        if conv==nil{return "","",fmt.Errorf("会话不存在")}
+        if !s.cfg.Snapshot().Server.Mock {
+          // CopyToWorkspace is called under the Feishu actor lock; do not
+          // invoke RequireChatMember (which would attempt to take it again).
+          current:=s.client.GetUserAuth()
+          if current==nil||current.OpenID!=actor.OpenID{return "","",ErrChatMembershipUnverified}
+          member,checkErr:=s.imService.IsInChat(conv.ChatID)
+          if checkErr!=nil{return "","",ErrChatMembershipUnverified}
+          if !member{return "","",ErrNotChatMember}
+        }
 		if name == "" {
 			name = req.Key
 		}
