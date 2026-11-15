@@ -260,6 +260,41 @@ const staticServer = http.createServer((req, res) => {
     await page.click('.nav-item[data-view="conversations"]');
     await page.waitForSelector('.thread-item');
 
+    // === Issue 77: Bordered card styling on conversation thread list ===
+    const threadCardMetrics = await page.evaluate(() => {
+      const items = [...document.querySelectorAll('#convThreadsList .thread-item')];
+      return items.map((el) => {
+        const cs = getComputedStyle(el);
+        const r = el.getBoundingClientRect();
+        return {
+          active: el.classList.contains('active'),
+          borderWidth: cs.borderTopWidth,
+          borderStyle: cs.borderTopStyle,
+          borderColor: cs.borderTopColor,
+          radius: cs.borderTopLeftRadius,
+          bg: cs.backgroundColor,
+          boxShadow: cs.boxShadow,
+          top: r.top,
+          bottom: r.bottom,
+          width: r.width,
+        };
+      });
+    });
+    assert.ok(threadCardMetrics.length >= 2, 'expected at least 2 thread items');
+    const activeCard = threadCardMetrics.find(x => x.active);
+    const idleCard = threadCardMetrics.find(x => !x.active);
+    assert.ok(activeCard && idleCard, 'expected both active and idle thread cards');
+    for (const c of threadCardMetrics) {
+      assert.equal(c.borderWidth, '1px', 'thread card border width should stay 1px');
+      assert.equal(c.borderStyle, 'solid', 'thread card border style should be solid');
+      assert.equal(c.radius, '6px', 'thread card radius should match config checklist (6px)');
+    }
+    assert.ok(threadCardMetrics[1].top - threadCardMetrics[0].bottom >= 5.5, 'thread cards should have >= 6px vertical gap');
+    assert.ok(Math.abs(activeCard.width - idleCard.width) <= 0.5, 'active thread card must not shift width');
+    assert.notEqual(activeCard.bg, idleCard.bg, 'active thread card bg should differ from idle card');
+    assert.notEqual(activeCard.borderColor, idleCard.borderColor, 'active thread card border should differ from idle card');
+    assert.notEqual(activeCard.boxShadow, 'none', 'active thread card should render inset indicator');
+
     // === Issue 63.3: Bind & Task items moved to upper bar ===
     const layoutBoxes = await page.evaluate(() => {
       const upper = document.querySelector('.chat-task-switcher-bar').getBoundingClientRect();
@@ -513,9 +548,32 @@ const staticServer = http.createServer((req, res) => {
       return top ? top.scrollWidth - top.clientWidth : 0;
     });
     assert.ok(overflow <= 2, `mobile header horizontal overflow too large: ${overflow}px`);
+    const mobileThreadList = await page.evaluate(() => {
+      const back = document.getElementById('mBackToThreads');
+      if (back && document.body.classList.contains('m-conv-chat')) back.click();
+      const list = document.getElementById('convThreadsList');
+      const items = [...document.querySelectorAll('#convThreadsList .thread-item')];
+      const first = items[0];
+      const second = items[1];
+      const cs = first ? getComputedStyle(first) : null;
+      return {
+        listOverflow: list ? list.scrollWidth - list.clientWidth : 999,
+        count: items.length,
+        borderWidth: cs?.borderTopWidth,
+        borderStyle: cs?.borderTopStyle,
+        paddingLeft: cs?.paddingLeft,
+        gap: first && second ? second.getBoundingClientRect().top - first.getBoundingClientRect().bottom : 0,
+      };
+    });
+    assert.ok(mobileThreadList.count >= 2, 'mobile thread list should show cards');
+    assert.ok(mobileThreadList.listOverflow <= 1, `mobile thread list overflowed horizontally: ${mobileThreadList.listOverflow}`);
+    assert.equal(mobileThreadList.borderWidth, '1px', 'mobile thread card border width should be 1px');
+    assert.equal(mobileThreadList.borderStyle, 'solid', 'mobile thread card border style should be solid');
+    assert.equal(mobileThreadList.paddingLeft, '10px', 'mobile thread card side padding should be 10px');
+    assert.ok(mobileThreadList.gap >= 5.5, 'mobile thread cards should keep >= 6px gap');
 
     assert.deepEqual(errors, [], `unexpected runtime errors: ${errors.join('; ')}`);
-    console.log('PASS: workbench conversation and project management regression (60–67, 69–70, 75)');
+    console.log('PASS: workbench conversation and project management regression (60–67, 69–70, 75, 77)');
   } finally {
     await browser.close();
     staticServer.close();

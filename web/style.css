@@ -704,19 +704,25 @@ input[type="checkbox"] { width: 14px; height: 14px; margin: 0; accent-color: var
   color: var(--text-3);
 }
 .conv-count-badge { font-variant-numeric: tabular-nums; }
-.conv-threads-list { flex: 1; min-height: 0; overflow-y: auto; padding: 0 8px 12px; }
+.conv-threads-list { flex: 1; min-height: 0; overflow-y: auto; padding: 2px 10px 12px; }
 
 .thread-item {
   display: flex;
   gap: 10px;
-  padding: 10px 8px;
-  border-radius: var(--radius-md);
+  padding: 10px;
+  border: 1px solid var(--border);
+  border-radius: var(--radius-sm);
+  background: var(--surface);
   cursor: pointer;
-  transition: background-color .12s;
+  transition: background-color .12s, border-color .12s, box-shadow .12s;
 }
-.thread-item + .thread-item { margin-top: 2px; }
-.thread-item:hover { background: var(--bg-hover); }
-.thread-item.active { background: var(--primary-bg); }
+.thread-item + .thread-item { margin-top: 6px; }
+.thread-item:hover:not(.active) { background: var(--bg-hover); border-color: var(--border-strong); }
+.thread-item.active {
+  background: var(--primary-bg);
+  border-color: color-mix(in srgb, var(--primary) 45%, var(--border));
+  box-shadow: inset 3px 0 0 var(--primary);
+}
 .thread-avatar-box { flex-shrink: 0; }
 .thread-avatar-img,
 .thread-avatar-fallback { width: 36px; height: 36px; border-radius: 50%; object-fit: cover; display: block; }
@@ -2128,8 +2134,14 @@ body.is-admin .member-only { display: none !important; }
 .thread-pin:hover { background: var(--bg-hover); color: var(--primary); }
 .thread-pin.on { color: var(--primary); }
 .thread-pin.on svg { fill: currentColor; }
-.thread-item.is-pinned { background: color-mix(in srgb, var(--primary-bg) 45%, transparent); }
-.thread-item.is-pinned.active { background: var(--primary-bg); }
+.thread-item.is-pinned:not(.active) {
+  background: color-mix(in srgb, var(--primary-bg) 45%, var(--surface));
+  border-color: color-mix(in srgb, var(--primary) 24%, var(--border));
+}
+.thread-item.is-pinned:hover:not(.active) {
+  background: color-mix(in srgb, var(--primary-bg) 70%, var(--surface));
+  border-color: color-mix(in srgb, var(--primary) 36%, var(--border));
+}
 .chat-topic-title { cursor: text; }
 .chat-topic-title:hover { background: var(--bg-hover); border-radius: 4px; }
 .chat-topic-title-input { width: 100%; box-sizing: border-box; font: inherit; font-weight: 600; padding: 1px 6px; border: 1px solid var(--primary); border-radius: 4px; outline: none; background: var(--surface, #fff); color: var(--text); }

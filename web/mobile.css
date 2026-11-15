@@ -319,7 +319,7 @@
   .conv-sidebar-header { padding: 12px; }
   .btn-new-chat { height: 44px; }
   .conv-tab-btn { height: 36px; }
-  .thread-item { min-height: 64px; padding: 12px 8px; }
+  .thread-item { min-height: 64px; padding: 12px 10px; }
 
   .m-back {
     display: inline-flex;
