@@ -100,6 +100,19 @@ func (s *WorkbenchService) InvalidateViewerScope(openID,listID string) {
  }
 }
 
+// RequestViewerScopeRefresh asks the next read to revalidate in the background,
+// without destroying the last verified personal snapshot on a transient error.
+func (s *WorkbenchService) RequestViewerScopeRefresh(openID,listID string) {
+ s.viewerMu.Lock()
+ defer s.viewerMu.Unlock()
+ key:=viewerScopeKey{OpenID:openID,ListID:listID}
+ if e,ok:=s.viewerScopes[key];ok {
+  e.Until=time.Time{}
+  e.NextAttempt=time.Time{}
+  s.viewerScopes[key]=e
+ }
+}
+
 // ListDataForViewer never uses a different person's cache or tenant token.
 // Normal reads return a verified user snapshot instantly after the first success;
 // a single background fetch refreshes it after 2m. After 30m without successful
