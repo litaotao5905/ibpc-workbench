@@ -601,7 +601,7 @@ func (h *Handler) handleBitableFields(w http.ResponseWriter, r *http.Request) {
 	}
 	fields := h.svc.GetBitableFields()
     u:=userFrom(r)
-    if u!=nil&&u.Role!=model.RoleAdmin {
+    if u!=nil&&!h.svc.ViewerScopeMockMode() {
       visible,err:=h.svc.ListDataForViewer(model.DevListID,u.OpenID,false,false)
       if err!=nil {h.viewerScopeError(w,err);return}
       names:=map[string]bool{}
