@@ -201,7 +201,7 @@ func (s *WorkbenchService) VisibleListDefs(openID string,systemAdmin bool)([]*mo
   }
   // Do not disclose the manager's original link or source tokens.
   copy:=*d
-  copy.AppToken="";copy.TableID="";copy.ViewID="";copy.SourceURL=""
+  if !s.cfg.Snapshot().Server.Mock {copy.AppToken="";copy.TableID="";copy.ViewID="";copy.SourceURL=""}
   out=append(out,&copy)
  }
  return out,nil
