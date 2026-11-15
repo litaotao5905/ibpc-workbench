@@ -84,6 +84,13 @@ async function insightOpen(force=false){
   const project=INS.access.project_id||'default';
   if(INS.busy&&!force)return;
   if(!force&&INS.bootstrapped&&INS.projectId===project)return;
+  if(INS.projectId && INS.projectId!==project){
+    // Never leave another project's temporary analysis visible after a switch.
+    const panel=insNode('insPanelMessages');
+    panel.replaceChildren();
+    panel.append(insEl('div','ins-assistant-greeting','这是当前项目的临时 AI 分析，分析记录不会保存。'));
+    insTogglePanel(false);
+  }
   INS.projectId=project;
   INS.bootstrapped=false;
   insNode('insProjectName').textContent=INS.access.project_name||'当前项目';
