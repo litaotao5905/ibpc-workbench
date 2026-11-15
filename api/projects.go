@@ -27,7 +27,7 @@ func (h *Handler) handleProjects(w http.ResponseWriter, r *http.Request) {
 			}
 			project.GroupChatID, project.GroupName = h.svc.ProjectChat(project)
 			if !admin {
-				project.MemberIDs, project.AdminIDs = nil, nil
+				project.MemberIDs, project.AdminIDs, project.InsightMemberIDs = nil, nil, nil
 				project.AppToken, project.TableID, project.GroupChatID = "", "", ""
 				project.BitableSettings = nil
 			}
@@ -75,6 +75,8 @@ func (h *Handler) handleProjects(w http.ResponseWriter, r *http.Request) {
 			if p.AdminIDs == nil || user.Role != model.RoleAdmin {
 				p.AdminIDs = old.AdminIDs
 			}
+			// Dashboard access grants are managed only by the dedicated insight permission endpoint.
+			p.InsightMemberIDs = old.InsightMemberIDs
 		}
 		if err := h.svc.SaveProjectBackground(actor, &p, uploads, req.RemoveBackgroundIDs); err != nil {
 			h.error(w, http.StatusBadRequest, err.Error())
