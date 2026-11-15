@@ -46,9 +46,9 @@ func TestViewerScopeIsolatesFeishuActorsAndCachesOnlyUserResults(t *testing.T){
  svc,store,cfg:=newMockServiceWithCfg(t)
  cfg.Server.Mock=false
  cfg.Feishu.BaseURL=srv.URL
- _,err:=store.CreateListDef(model.ListDef{ID:"scope",Name:"仅授权清单",AppToken:"bascnX",TableID:"tblX",TitleField:"标题"})
+ def,err:=store.CreateListDef(model.ListDef{Name:"仅授权清单",AppToken:"bascnX",TableID:"tblX",TitleField:"标题"})
  if err!=nil{t.Fatal(err)}
- if err=store.SaveListData("scope",[]model.ListField{{Name:"标题",Type:1}},[]model.ListRecord{
+ if err=store.SaveListData(def.ID,[]model.ListField{{Name:"标题",Type:1}},[]model.ListRecord{
   {RecordID:"recA",Fields:map[string]string{"标题":"privileged A"}},
   {RecordID:"recB",Fields:map[string]string{"标题":"privileged B"}},
  },time.Now());err!=nil{t.Fatal(err)}
@@ -57,32 +57,32 @@ func TestViewerScopeIsolatesFeishuActorsAndCachesOnlyUserResults(t *testing.T){
  }{
   if err:=svc.accountStore.SaveUserAuth(&model.FeishuUserAuth{OpenID:x.id,AccessToken:x.token,ExpiresAt:time.Now().Add(time.Hour)});err!=nil{t.Fatal(err)}
  }
- a,err:=svc.ListDataForViewer("scope","ou_scope_A",false,false)
+ a,err:=svc.ListDataForViewer(def.ID,"ou_scope_A",false,false)
  if err!=nil{t.Fatal(err)}
  if len(a.Records)!=1||a.Records[0].RecordID!="recA"||len(a.Fields)!=1{t.Fatalf("A access scope mismatch: %+v",a)}
- b,err:=svc.ListDataForViewer("scope","ou_scope_B",false,false)
+ b,err:=svc.ListDataForViewer(def.ID,"ou_scope_B",false,false)
  if err!=nil{t.Fatal(err)}
  if len(b.Records)!=1||b.Records[0].RecordID!="recB"||len(b.Fields)!=2{t.Fatalf("B access scope mismatch: %+v",b)}
- shared,_,_:=svc.ListData("scope")
+ shared,_,_:=svc.ListData(def.ID)
  if len(shared.Records)!=2{t.Fatalf("user refresh poisoned shared cache: %+v",shared)}
  mu.Lock();before:=calls["token-A"];mu.Unlock()
  a.Records[0].Fields["标题"]="MUTATED"
- again,err:=svc.ListDataForViewer("scope","ou_scope_A",false,false)
+ again,err:=svc.ListDataForViewer(def.ID,"ou_scope_A",false,false)
  if err!=nil{t.Fatal(err)}
  mu.Lock();after:=calls["token-A"];mu.Unlock()
  if before!=after{t.Fatal("second request did not hit user-only cache")}
  if again.Records[0].Fields["标题"]=="MUTATED"{t.Fatal("caller mutated cached snapshot")}
- svc.InvalidateViewerScope("ou_scope_A","scope")
- _,err=svc.ListDataForViewer("scope","ou_scope_A",false,false)
+ svc.InvalidateViewerScope("ou_scope_A",def.ID)
+ _,err=svc.ListDataForViewer(def.ID,"ou_scope_A",false,false)
  if err!=nil{t.Fatal(err)}
  mu.Lock();refetched:=calls["token-A"];mu.Unlock()
  if refetched<=after{t.Fatal("invalidating scope did not refetch")}
  mu.Lock();deny=true;mu.Unlock()
- svc.InvalidateViewerScope("ou_scope_A","scope")
- if _,err:=svc.ListDataForViewer("scope","ou_scope_A",false,false);!errors.Is(err,ErrViewerDataUnavailable){
+ svc.InvalidateViewerScope("ou_scope_A",def.ID)
+ if _,err:=svc.ListDataForViewer(def.ID,"ou_scope_A",false,false);!errors.Is(err,ErrViewerDataUnavailable){
   t.Fatalf("user permission error must not fall back to privileged cache: %v",err)
  }
- if _,err:=svc.ListDataForViewer("scope","unknown_user",false,false);!errors.Is(err,ErrViewerAuthRequired){
+ if _,err:=svc.ListDataForViewer(def.ID,"unknown_user",false,false);!errors.Is(err,ErrViewerAuthRequired){
   t.Fatalf("missing user auth must fail closed: %v",err)
  }
 }
