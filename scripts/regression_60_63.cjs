@@ -295,6 +295,44 @@ const staticServer = http.createServer((req, res) => {
     assert.notEqual(activeCard.borderColor, idleCard.borderColor, 'active thread card border should differ from idle card');
     assert.notEqual(activeCard.boxShadow, 'none', 'active thread card should render inset indicator');
 
+    // === Issue 78: Scheme A (Titanium Gray + Graphite Primary + Brand Red Active) ===
+    await page.waitForFunction(() => {
+      const el = document.querySelector('.nav-item.active');
+      return el && getComputedStyle(el).color === 'rgb(201, 37, 45)' && getComputedStyle(el).backgroundColor === 'rgb(253, 236, 238)';
+    });
+    const schemeA = await page.evaluate(async () => {
+      const meta = document.querySelector('meta[name="theme-color"]')?.content;
+      const mfResp = await fetch('/manifest.webmanifest?v=20261102yum');
+      const manifest = await mfResp.json();
+      const navCS = getComputedStyle(document.querySelector('.nav-item.active'));
+      const btnCS = getComputedStyle(document.getElementById('btnNewConvThread'));
+      const detailTabCS = getComputedStyle(document.querySelector('.detail-tab.active'));
+      const threadActiveCS = getComputedStyle(document.querySelector('#convThreadsList .thread-item.active'));
+      const loginHtml = await (await fetch('/login.html')).text();
+      return {
+        metaTheme: meta,
+        manifestTheme: manifest.theme_color,
+        manifestBg: manifest.background_color,
+        navColor: navCS.color,
+        navBg: navCS.backgroundColor,
+        btnBg: btnCS.backgroundColor,
+        detailTabColor: detailTabCS.color,
+        threadActiveBg: threadActiveCS.backgroundColor,
+        loginThemeMatch: loginHtml.includes('content="#F3F4F6"'),
+        loginGraphiteMatch: loginHtml.includes('--primary: #303943'),
+      };
+    });
+    assert.equal(schemeA.metaTheme, '#F3F4F6');
+    assert.equal(schemeA.manifestTheme, '#F3F4F6');
+    assert.equal(schemeA.manifestBg, '#F7F8FA');
+    assert.equal(schemeA.navColor, 'rgb(201, 37, 45)');
+    assert.equal(schemeA.navBg, 'rgb(253, 236, 238)');
+    assert.equal(schemeA.btnBg, 'rgb(48, 57, 67)');
+    assert.equal(schemeA.detailTabColor, 'rgb(201, 37, 45)');
+    assert.equal(schemeA.threadActiveBg, 'rgb(253, 236, 238)');
+    assert.equal(schemeA.loginThemeMatch, true);
+    assert.equal(schemeA.loginGraphiteMatch, true);
+
     // === Issue 63.3: Bind & Task items moved to upper bar ===
     const layoutBoxes = await page.evaluate(() => {
       const upper = document.querySelector('.chat-task-switcher-bar').getBoundingClientRect();
@@ -573,7 +611,7 @@ const staticServer = http.createServer((req, res) => {
     assert.ok(mobileThreadList.gap >= 5.5, 'mobile thread cards should keep >= 6px gap');
 
     assert.deepEqual(errors, [], `unexpected runtime errors: ${errors.join('; ')}`);
-    console.log('PASS: workbench conversation and project management regression (60–67, 69–70, 75, 77)');
+    console.log('PASS: workbench conversation and project management regression (60–67, 69–70, 75, 77, 78)');
   } finally {
     await browser.close();
     staticServer.close();

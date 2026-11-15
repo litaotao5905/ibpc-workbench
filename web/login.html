@@ -4,7 +4,7 @@
   <meta charset="UTF-8">
   <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
   <meta name="format-detection" content="telephone=no">
-  <meta name="theme-color" content="#3370FF">
+  <meta name="theme-color" content="#F3F4F6">
   <title>登录 · iBPC 开发工作台</title>
   <link rel="icon" type="image/png" sizes="32x32" href="/favicon-yumchina.png?v=20261102yum">
   <link rel="icon" type="image/png" sizes="64x64" href="/icons/icon-64.png?v=20261102yum">
@@ -13,14 +13,14 @@
   <link rel="manifest" href="/manifest.webmanifest?v=20261102yum">
   <style>
     :root {
-      --primary: #3370FF;
-      --primary-hover: #245BDB;
-      --bg: #F5F6F7;
+      --primary: #303943;
+      --primary-hover: #202832;
+      --bg: #F7F8FA;
       --surface: #fff;
-      --text: #1F2329;
-      --text-2: #646A73;
+      --text: #252B37;
+      --text-2: #667085;
       --text-3: #8F959E;
-      --border: #E5E6EB;
+      --border: #E5E7EB;
       --font: -apple-system, "PingFang SC", "Microsoft YaHei", sans-serif;
     }
     * { box-sizing: border-box; }
@@ -34,7 +34,7 @@
       justify-content: center;
       padding: calc(24px + env(safe-area-inset-top)) 16px calc(24px + env(safe-area-inset-bottom));
       background:
-        radial-gradient(900px 420px at 50% -10%, rgba(51, 112, 255, 0.16), transparent 60%),
+        radial-gradient(900px 420px at 50% -10%, rgba(48, 57, 67, 0.06), transparent 60%),
         var(--bg);
       font-family: var(--font);
       color: var(--text);
@@ -71,6 +71,7 @@
     }
     a.primary { background: var(--primary); color: #fff; }
     a.primary:hover { background: var(--primary-hover); }
+    a.btn:focus-visible, button.btn:focus-visible { outline: 2px solid var(--primary); outline-offset: 2px; }
     button.ghost {
       margin-top: 10px;
       background: #fff;
