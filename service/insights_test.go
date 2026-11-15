@@ -29,7 +29,7 @@ func TestInsightSessionStorageIsolation(t *testing.T) {
  if p1==p2{t.Fatal("two users share history path")}
  if filepath.Dir(p1)!=filepath.Join(dir,"insight-history"){t.Fatal("unexpected history location")}
  empty,err:=readInsightSessions(p1);if err!=nil||len(empty)!=0{t.Fatalf("new store: %#v %v",empty,err)}
- s:=NewInsightSession("风险分析")
+ s,err:=NewInsightSession("风险分析");if err!=nil{t.Fatal(err)}
  if !insightIDPattern.MatchString(s.ID){t.Fatalf("invalid ID: %s",s.ID)}
  s.Messages=[]model.InsightMessage{{Role:"user",Text:"分析任务",At:time.Now()}}
  if err:=writeInsightSessions(p1,[]model.InsightSession{s});err!=nil{t.Fatal(err)}
