@@ -150,6 +150,22 @@ func (s *IMService) ResolveChatID() (string, error) {
 	return "", fmt.Errorf("未找到名称为「%s」的飞书群（当前身份：%s）。请确认当前身份已在该群中，或在配置中填写 group_chat_id", targetName, s.client.currentIdentity())
 }
 
+// IsInChat checks whether the CURRENT user token's owner belongs to the group.
+// tenant_access_token would check the bot instead and must never be used here.
+func (s *IMService) IsInChat(chatID string)(bool,error) {
+ if !ValidLinkToken(chatID){return false,fmt.Errorf("飞书群 ID 无效")}
+ path:="/open-apis/im/v1/chats/"+url.PathEscape(chatID)+"/members/is_in_chat"
+ b,err:=s.client.DoUserRequest("GET",path,nil)
+ if err!=nil{return false,err}
+ data,err:=parseEnvelope(b,"确认本人是否在飞书群")
+ if err!=nil{return false,err}
+ var d struct{IsInChat *bool `json:"is_in_chat"`}
+ if err:=json.Unmarshal(data,&d);err!=nil||d.IsInChat==nil{
+  return false,fmt.Errorf("飞书群成员验证返回值缺失")
+ }
+ return *d.IsInChat,nil
+}
+
 // ChatInfo 飞书群（项目关联协同群时供选择）
 type ChatInfo struct {
 	ChatID string `json:"chat_id"`
