@@ -149,8 +149,9 @@ function insEvidence(card, answer) {
     if (!e) return;
     const b=insEl('button','ins-source',e.title || e.kind);
     b.type='button';b.title='查看来源：'+(e.title||'');
-    if (e.kind === 'record' && /^[\w-]{1,80}$/.test(e.list_id||'')) b.dataset.evidenceList=e.list_id;
+    if ((e.kind === 'record' || e.kind === 'list') && /^[\w-]{1,80}$/.test(e.list_id||'')) b.dataset.evidenceList=e.list_id;
     else if (e.kind==='conversation') b.dataset.evidenceConv=e.conversation_id || '1';
+    else if (e.kind==='background') {row.append(insEl('span','ins-source',e.title));return;}
     else return;
     row.append(b);
   });
