@@ -5,6 +5,7 @@ import (
  "net/http"
  "net/http/httptest"
  "testing"
+ "strings"
 )
 
 func TestInsightDashboardRequiresLoginAndDisablesHistory(t *testing.T) {
@@ -30,7 +31,9 @@ func TestInsightDashboardRequiresLoginAndDisablesHistory(t *testing.T) {
    Lists []struct{ID string `json:"id"`;Total int `json:"total"`} `json:"lists"`
  }}
  if err:=json.Unmarshal(w.Body.Bytes(),&out);err!=nil||out.Code!=0{t.Fatalf("invalid scoped dashboard: %v %s",err,w.Body.String())}
- if _,ok:=map[string]bool{"records":true}[out.Data.ProjectName];ok {t.Fatal("unexpected state")}
+ if strings.Contains(w.Body.String(),`"sample_records"`) || strings.Contains(w.Body.String(),`"messages"`) {
+  t.Fatal("dashboard summary must not expose record bodies or conversation messages")
+ }
  for _,p:=range []string{"/api/insights/sessions","/api/insights/sessions/ins_0123456789abcdef01234567"}{
    result:=request(p)
    if result.Code!=http.StatusGone{t.Errorf("history endpoint %s still available (%d): %s",p,result.Code,result.Body.String())}
