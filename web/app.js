@@ -857,7 +857,7 @@ const TASK_CACHE_KEY = 'ibpc.devlist.v1';
 // 上次停留的界面（视图、筛选、选中的开发项和会话）。localStorage 按 open_id 分开；
 // sessionStorage 只给同标签页的刷新用，好在拿到登录身份之前先把视图摆对。
 const UI_STATE_KEY = 'ibpc.uistate.v1';
-const UI_VIEWS = new Set(['tasks', 'conversations', 'settings', 'project-settings', 'system-settings', 'config-center']);
+const UI_VIEWS = new Set(['tasks', 'conversations', 'insights', 'settings', 'project-settings', 'system-settings', 'config-center']);
 // 可配置清单视图名为 list:<清单 ID>
 function isUIView(v) { return UI_VIEWS.has(v) || (typeof v === 'string' && /^list:[\w-]{1,80}$/.test(v)); }
 const UI_CONV_FILTERS = new Set(['all', 'current', 'general']);
@@ -1047,11 +1047,13 @@ async function init() {
   restoreDetailTab();
   installWorkspaceDrag();
   bindEvents();
+  if (typeof insightInit === 'function') insightInit();
   if (el.messageStream) new MutationObserver(() => { if (el.messageStream.querySelector('a.flink-pending')) scheduleLinkTitles(); }).observe(el.messageStream, { childList: true, subtree: true });
   const authed = await loadSession();
   if (!authed) return;
   window.addEventListener('message', onFeishuOAuthMessage);
   await loadProjects();
+  if (typeof insightUpdateAccess === 'function') void insightUpdateAccess();
   void loadMyPrompts();
   const restored = restoreUIPlace();
   setChatInputEnabled(false, '请先在左侧选择或新建会话');
@@ -1326,6 +1328,7 @@ function switchView(viewName, opts = {}) {
   el.viewTasks.classList.toggle('active', viewName === 'tasks');
   el.viewConversations.classList.toggle('active', viewName === 'conversations');
   document.getElementById('viewConfigCenter')?.classList.toggle('active', viewName === 'config-center');
+  document.getElementById('viewInsights')?.classList.toggle('active', viewName === 'insights');
   el.viewSettings.classList.toggle('active', viewName === 'settings' || viewName.endsWith('-settings'));
   if (el.viewSettings.classList.contains('active')) applySettingsScope(viewName);
 
@@ -1334,6 +1337,8 @@ function switchView(viewName, opts = {}) {
       renderTasksTable();
     } else if (viewName === 'config-center') {
       ccOpen();
+    } else if (viewName === 'insights') {
+      if (typeof insightOpen === 'function') void insightOpen();
     } else if (viewName === 'conversations') {
       loadAllConversations();
       renderTaskDetailSidebar();
