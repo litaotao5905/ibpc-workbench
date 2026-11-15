@@ -7115,7 +7115,7 @@ function glFinishManualSync() {
   const pending = gl.manualSync;
   if (!pending || pending.id !== gl.id || gl.data?.syncing) return;
   gl.manualSync = null;
-  if (gl.data?.last_error) {
+  if (gl.data?.last_error && !String(gl.data.last_error).startsWith('权限')) {
     showToast('同步失败: ' + gl.data.last_error, 'error');
     return;
   }
@@ -7227,7 +7227,7 @@ function glRender(opts = {}) {
   const errEl = document.getElementById('glError');
   if (errEl) {
     errEl.hidden = !d?.last_error;
-    errEl.textContent = d?.last_error ? `最近一次同步失败（${formatTime(d.last_error_at)}）：${d.last_error}` : '';
+    errEl.textContent = d?.last_error ? (String(d.last_error).startsWith('权限') ? d.last_error : `最近一次同步失败（${formatTime(d.last_error_at)}）：${d.last_error}`) : '';
   }
   if (!rebuildTable) return;
   const head = document.getElementById('glHead');
