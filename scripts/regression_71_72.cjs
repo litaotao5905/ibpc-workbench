@@ -125,11 +125,55 @@ const longQuestion = Array.from({ length: 24 }, (_, i) => `第 ${i + 1} 条需�
     assert(!chatRequests[2].body.includes('# SSH host example.test'));
     assert.equal(await page.locator('.cc-msg-user').nth(1).getByRole('button', { name: '收起' }).getAttribute('aria-expanded'), 'true');
 
+    const shortLayout = await page.evaluate(() => {
+      const box = document.getElementById('ccMsgs').getBoundingClientRect();
+      const userBubbles = document.querySelectorAll('.cc-msg-user .cc-bubble');
+      const shortUser = userBubbles[2].getBoundingClientRect();
+      const aiBubble = document.querySelectorAll('.cc-msg-ai .cc-bubble')[1].getBoundingClientRect();
+      const foldedUser = userBubbles[0].getBoundingClientRect();
+      return {
+        boxWidth: box.width,
+        boxLeft: box.left,
+        shortLeft: shortUser.left,
+        shortWidth: shortUser.width,
+        shortHeight: shortUser.height,
+        aiLeft: aiBubble.left,
+        foldedWidth: foldedUser.width,
+        overflowX: document.getElementById('ccMsgs').scrollWidth > document.getElementById('ccMsgs').clientWidth,
+      };
+    });
+    assert(Math.abs(shortLayout.shortLeft - shortLayout.aiLeft) <= 2, `user bubble should align left with AI (${shortLayout.shortLeft} vs ${shortLayout.aiLeft})`);
+    assert(shortLayout.shortWidth < shortLayout.boxWidth * 0.4, `short user bubble should fit content (${shortLayout.shortWidth} / ${shortLayout.boxWidth})`);
+    assert(shortLayout.shortHeight < 50, `single-line user bubble should not have blank vertical padding (${shortLayout.shortHeight})`);
+    assert(shortLayout.foldedWidth <= shortLayout.boxWidth * 0.87, `long user bubble exceeds max width (${shortLayout.foldedWidth} / ${shortLayout.boxWidth})`);
+    assert.equal(shortLayout.overflowX, false, 'ccMsgs should not overflow horizontally');
+
+    // Long unbreakable token + mobile viewport wrapping check
+    await composer.fill('https://example.com/' + 'a'.repeat(180));
+    await page.locator('#ccSend').click();
+    await page.waitForFunction(() => document.querySelectorAll('.cc-msg-user').length === 4);
+    const wrappedDesktop = await page.evaluate(() => {
+      const msgs = document.getElementById('ccMsgs');
+      const b = document.querySelectorAll('.cc-msg-user .cc-bubble')[3].getBoundingClientRect();
+      return { overflowX: msgs.scrollWidth > msgs.clientWidth, width: b.width, boxWidth: msgs.getBoundingClientRect().width };
+    });
+    assert.equal(wrappedDesktop.overflowX, false, 'unbreakable URL should wrap without horizontal overflow');
+    assert(wrappedDesktop.width <= wrappedDesktop.boxWidth * 0.87, 'wrapped URL bubble respects 86% max width');
+    await page.setViewportSize({ width: 390, height: 844 });
+    const mobileWrap = await page.evaluate(() => {
+      const msgs = document.getElementById('ccMsgs');
+      const b = document.querySelectorAll('.cc-msg-user .cc-bubble')[3].getBoundingClientRect();
+      return { overflowX: msgs.scrollWidth > msgs.clientWidth, width: b.width, boxWidth: msgs.getBoundingClientRect().width };
+    });
+    assert.equal(mobileWrap.overflowX, false, 'mobile ccMsgs should not overflow horizontally');
+    assert(mobileWrap.width <= mobileWrap.boxWidth + 1, 'mobile bubble stays inside container');
+    await page.setViewportSize({ width: 1440, height: 900 });
+
     await page.getByRole('button', { name: '确认生效' }).click();
     await page.locator('.cc-card-result').getByText('已生效').waitFor();
     assert.equal(applies, 1);
     assert.deepEqual(errors, []);
-    console.log('PASS: paste, uploader, removal, multipart retry, follow-up, confirmation, persistent folding');
+    console.log('PASS: paste, uploader, removal, multipart retry, follow-up, confirmation, persistent folding, left-aligned adaptive user bubbles');
   } finally {
     await browser.close();
     await new Promise(resolve => staticServer.close(resolve));

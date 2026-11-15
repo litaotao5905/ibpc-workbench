@@ -9527,9 +9527,7 @@ function ccProposalHTML(p) {
 function ccBubbleContent(m, i) {
   if (!m.content) return '';
   const html = m.role === 'user' ? escapeHTML(m.content) : renderMarkdown(m.content);
-  return `<div class="cc-message-content${m.expanded ? '' : ' is-folded'}" id="ccMessageContent${i}">${html}</div>
-    <button type="button" class="cc-fold" data-cc-fold="${i}" aria-controls="ccMessageContent${i}"
-      aria-expanded="${!!m.expanded}" hidden>${m.expanded ? '收起' : '展开全文'}</button>`;
+  return `<div class="cc-message-content${m.expanded ? '' : ' is-folded'}" id="ccMessageContent${i}">${html}</div><button type="button" class="cc-fold" data-cc-fold="${i}" aria-controls="ccMessageContent${i}" aria-expanded="${!!m.expanded}" hidden>${m.expanded ? '收起' : '展开全文'}</button>`;
 }
 
 function ccMeasureMessages() {
