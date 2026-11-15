@@ -30,6 +30,16 @@ function insightInit() {
   INS.loaded = true;
   form.addEventListener('submit', e => { e.preventDefault(); void insightAsk(); });
   insNode('insNew')?.addEventListener('click', () => {insNew();});
+  insNode('insMobileNew')?.addEventListener('click', () => {insNew();});
+  insNode('insMobileHistory')?.addEventListener('click', () => {
+    insNode('viewInsights').classList.toggle('ins-show-history');
+  });
+  insNode('viewInsights')?.querySelectorAll('[data-ins-suggestion]').forEach(b => {
+    b.addEventListener('click', () => {
+      insNode('insQuestion').value = b.dataset.insSuggestion || '';
+      void insightAsk();
+    });
+  });
   insNode('insManage')?.addEventListener('click', () => void insPermissions());
   insNode('insHistory')?.addEventListener('click', e => {
     const item = e.target.closest('button[data-session]');
@@ -112,6 +122,7 @@ async function insLoadSession(id) {
       else if (m.role === 'assistant') insRenderAnswer(m.answer || {summary:m.text,cards:[]});
     });
     insHighlight();
+    insNode('viewInsights').classList.remove('ins-show-history');
   } catch(e) {insError(e.message);}
 }
 async function insDeleteSession(id) {
@@ -145,13 +156,47 @@ function insEvidence(card, answer) {
   });
   return row.childNodes.length ? row : null;
 }
+function insLineChart(card) {
+  const labels=Array.isArray(card.labels)?card.labels:[];
+  const values=Array.isArray(card.values)?card.values:[];
+  if (labels.length<2||labels.length!==values.length) return null;
+  const nums=values.map(Number);
+  if (nums.some(v=>!Number.isFinite(v))) return null;
+  const svg=document.createElementNS('http://www.w3.org/2000/svg','svg');
+  svg.setAttribute('viewBox','0 0 400 170');
+  svg.setAttribute('role','img');
+  svg.setAttribute('aria-label','趋势图：'+labels.map((l,i)=>String(l)+' '+String(nums[i])).join('，'));
+  svg.classList.add('ins-line-chart');
+  const lo=Math.min(...nums),hi=Math.max(...nums);
+  const scale=hi===lo?1:hi-lo;
+  const pts=nums.map((v,i)=>[20+i*360/(nums.length-1),130-(v-lo)/scale*100]);
+  const axis=document.createElementNS('http://www.w3.org/2000/svg','line');
+  axis.setAttribute('x1','20');axis.setAttribute('y1','133');
+  axis.setAttribute('x2','380');axis.setAttribute('y2','133');
+  axis.setAttribute('stroke','#e5e7eb');svg.append(axis);
+  const poly=document.createElementNS('http://www.w3.org/2000/svg','polyline');
+  poly.setAttribute('points',pts.map(p=>p.join(',')).join(' '));
+  poly.setAttribute('fill','none');poly.setAttribute('stroke','#bc6169');
+  poly.setAttribute('stroke-width','3');poly.setAttribute('stroke-linejoin','round');
+  svg.append(poly);
+  pts.forEach(([x,y])=>{
+    const dot=document.createElementNS('http://www.w3.org/2000/svg','circle');
+    dot.setAttribute('cx',x);dot.setAttribute('cy',y);dot.setAttribute('r','4');
+    dot.setAttribute('fill','#bc6169');svg.append(dot);
+  });
+  return svg;
+}
 function insRenderCard(card, answer) {
   const kind=['metric','bar','line','list','note'].includes(card.kind)?card.kind:'note';
   const box=insEl('article','ins-card ins-card-'+kind);
   box.append(insEl('h4','ins-card-title',card.title||'分析发现'));
   if (kind==='metric'&&card.value) box.append(insEl('div','ins-metric-value',card.value));
   if (card.text) box.append(insEl('p','ins-card-text',card.text));
-  if ((kind==='bar'||kind==='line') && Array.isArray(card.labels)&&Array.isArray(card.values)&&card.labels.length===card.values.length) {
+  if (kind==='line') {
+    const chart=insLineChart(card);
+    if (chart) box.append(chart);
+  }
+  if (kind==='bar' && Array.isArray(card.labels)&&Array.isArray(card.values)&&card.labels.length===card.values.length) {
     const vals=card.values.map(Number).filter(v=>Number.isFinite(v)&&v>=0);
     const max=Math.max(...vals,1);
     vals.slice(0,10).forEach((value,i)=>{
