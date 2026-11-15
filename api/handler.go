@@ -207,6 +207,7 @@ func (h *Handler) RegisterRoutes(mux *http.ServeMux) {
 		{"/api/feishu/auth/token", (*Handler).handleManualToken, false},
 		{"/api/feishu/auth/clear", (*Handler).handleClearAuth, false},
 		{"/api/feishu/auth/test-bitable", (*Handler).handleTestBitable, false},
+		{"/api/feishu/data-scope-check",(*Handler).handleFeishuScopeCheck,false},
 		{"/api/user-avatars", (*Handler).handleUserAvatars, false},
 
 		{"/api/admin/users", (*Handler).handleAdminUsers, false},
@@ -360,7 +361,7 @@ func isLocalRead(r *http.Request) bool {
 	}
 	switch r.URL.Path {
 	case "/api/auth/me", "/api/config", "/api/projects", "/api/project-users", "/api/personal-config", "/api/project-config", "/api/project-profile",
-		"/api/bitable/fields", "/api/user-avatars",
+		"/api/bitable/fields", "/api/feishu/data-scope-check", "/api/user-avatars",
 		"/api/admin/users", "/api/system-config", "/api/ai-config", "/api/feishu/auth/status",
 		"/api/config-center/catalog", "/api/config-center/logs",
 		// 会话列表、置顶、可配置清单（定义 / 缓存数据 / 条目）、单元格同步状态、
