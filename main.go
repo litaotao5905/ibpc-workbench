@@ -117,6 +117,9 @@ func main() {
 	// 后台自动续期飞书个人授权（启动即执行一次，之后每 5 分钟；满 365 天需重新授权），随 ctx 退出
 	workbenchSvc.StartAuthKeeper(ctx)
 
+	// 已成功验证的用户数据权限快照：2分钟软到期，后台非阻塞刷新（全项目限流）。
+	workbenchSvc.StartViewerScopeKeeper(ctx)
+
 	// 可配置清单后台同步（启动即一次，之后每 5 分钟；每个清单独立）
 	workbenchSvc.StartListSyncLoop(ctx)
 	workbenchSvc.StartWorkspaceSyncLoop(ctx)
