@@ -8345,20 +8345,23 @@ async function loadProjects() {
 function renderProjectSelector() {
   const sel = document.getElementById("sbProjectSelect");
   if (!sel) return;
+  const row = sel.closest(".brand-project-row");
   if (!state.projects.length) {
     sel.innerHTML = '<option value="">暂无可用项目</option>';
     sel.title = '暂无可用项目';
     sel.setAttribute("aria-label", "暂无可用项目");
+    if (row) row.classList.add("is-empty");
     const sub = document.getElementById("sbProjectSub");
     if (sub) sub.textContent = "请联系管理员将您加入项目";
     return;
   }
+  if (row) row.classList.remove("is-empty");
   sel.innerHTML = state.projects.map(p => `<option value="${escapeHTML(p.id)}"${p.id === state.currentProject?.id ? " selected" : ""}>${escapeHTML(String(p.name || "").trim() || "未命名项目")}</option>`).join("");
   sel.title = String(state.currentProject?.name || "").trim() || "未命名项目";
   sel.setAttribute("aria-label", "当前项目：" + sel.title);
   const sub = document.getElementById("sbProjectSub");
   if (sub && state.currentProject) {
-    sub.textContent = state.currentProject.description || "项目工作台";
+    sub.textContent = "开发工作台";
   }
 }
 

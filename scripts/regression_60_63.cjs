@@ -333,6 +333,68 @@ const staticServer = http.createServer((req, res) => {
     assert.equal(schemeA.loginThemeMatch, true);
     assert.equal(schemeA.loginGraphiteMatch, true);
 
+    // === Issue 78 addendum: Sidebar brand header unification ===
+    const brandCheck = await page.evaluate(() => {
+      const sb = document.querySelector('.app-sidebar');
+      const brand = document.querySelector('.sidebar-brand');
+      const entry = document.querySelector('.brand-entry');
+      const logoImg = document.querySelector('.brand-logo-img');
+      const titleBox = document.querySelector('.brand-title');
+      const sel = document.getElementById('sbProjectSelect');
+      const sub = document.getElementById('sbProjectSub');
+      const chev = document.querySelector('.brand-chevron');
+      const sbRect = sb.getBoundingClientRect();
+      const logoRect = logoImg.getBoundingClientRect();
+      const titleRect = titleBox.getBoundingClientRect();
+      const selCS = getComputedStyle(sel);
+      const brandCS = getComputedStyle(brand);
+      const logoCS = getComputedStyle(logoImg);
+      const subCS = getComputedStyle(sub);
+      const chevCS = getComputedStyle(chev);
+      return {
+        sbWidth: Math.round(sbRect.width),
+        brandBg: brandCS.backgroundColor,
+        brandBorderBottom: `${brandCS.borderBottomWidth} ${brandCS.borderBottomColor}`,
+        logoSrc: logoImg.getAttribute('src'),
+        logoObjectFit: logoCS.objectFit,
+        logoSize: [Math.round(logoRect.width), Math.round(logoRect.height)],
+        alignedVertically: Math.abs((logoRect.top + logoRect.height / 2) - (titleRect.top + titleRect.height / 2)) < 4,
+        selBorderTop: selCS.borderTopWidth,
+        selBg: selCS.backgroundColor,
+        selFontSize: selCS.fontSize,
+        selFontWeight: selCS.fontWeight,
+        selColor: selCS.color,
+        selOverflow: sel.scrollWidth > sel.clientWidth + 2,
+        subDisplay: subCS.display,
+        subText: sub.textContent,
+        subFontSize: subCS.fontSize,
+        subColor: subCS.color,
+        chevDisplay: chevCS.display,
+        chevColor: chevCS.color,
+        entryOverflow: entry.scrollWidth > entry.clientWidth + 1,
+      };
+    });
+    assert.equal(brandCheck.sbWidth, 184);
+    assert.equal(brandCheck.brandBg, 'rgb(255, 255, 255)');
+    assert.equal(brandCheck.brandBorderBottom, '1px rgb(229, 231, 235)');
+    assert.equal(brandCheck.logoSrc, '/brand-yumchina.png?v=20261102yum');
+    assert.equal(brandCheck.logoObjectFit, 'contain');
+    assert.deepEqual(brandCheck.logoSize, [38, 38]);
+    assert.equal(brandCheck.alignedVertically, true);
+    assert.equal(brandCheck.selBorderTop, '0px');
+    assert.equal(brandCheck.selBg, 'rgba(0, 0, 0, 0)');
+    assert.equal(brandCheck.selFontSize, '14px');
+    assert.equal(brandCheck.selFontWeight, '600');
+    assert.equal(brandCheck.selColor, 'rgb(37, 43, 55)');
+    assert.equal(brandCheck.selOverflow, false);
+    assert.notEqual(brandCheck.subDisplay, 'none');
+    assert.equal(brandCheck.subText, '开发工作台');
+    assert.equal(brandCheck.subFontSize, '11px');
+    assert.equal(brandCheck.subColor, 'rgb(137, 147, 163)');
+    assert.notEqual(brandCheck.chevDisplay, 'none');
+    assert.equal(brandCheck.chevColor, 'rgb(152, 162, 179)');
+    assert.equal(brandCheck.entryOverflow, false);
+
     // === Issue 63.3: Bind & Task items moved to upper bar ===
     const layoutBoxes = await page.evaluate(() => {
       const upper = document.querySelector('.chat-task-switcher-bar').getBoundingClientRect();
