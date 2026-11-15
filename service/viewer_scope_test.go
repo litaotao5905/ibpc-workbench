@@ -63,6 +63,18 @@ func TestViewerScopeIsolatesFeishuActorsAndCachesOnlyUserResults(t *testing.T){
  b,err:=svc.ListDataForViewer(def.ID,"ou_scope_B",false,false)
  if err!=nil{t.Fatal(err)}
  if len(b.Records)!=1||b.Records[0].RecordID!="recB"||len(b.Fields)!=2{t.Fatalf("B access scope mismatch: %+v",b)}
+ var scoped []model.SourceItem
+ var summary *model.Task
+ svc.WithActor("ou_scope_A",func(){
+   scoped,summary,err=svc.ScopedSourceItemsUnderActor("ou_scope_A",[]model.SourceItem{{ListID:def.ID,RecordID:"recA"}})
+ })
+ if err!=nil{t.Fatal(err)}
+ if len(scoped)!=1||scoped[0].Title!="only-A"||summary==nil||summary.Title!="only-A"{
+  t.Fatalf("topic source not from user-visible record: %+v %+v",scoped,summary)
+ }
+ if len(summary.Fields)!=1||summary.Fields["标题"]!="only-A"{
+  t.Fatalf("topic contains hidden/shared fields: %+v",summary.Fields)
+ }
  shared,_,_:=svc.ListData(def.ID)
  if len(shared.Records)!=2{t.Fatalf("user refresh poisoned shared cache: %+v",shared)}
  mu.Lock();before:=calls["token-A"];mu.Unlock()
