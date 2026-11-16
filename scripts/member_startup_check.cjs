@@ -17,5 +17,5 @@ assert.ok(svc.includes('s.chatMembers.inflight[key]'), 'one remote check per gro
 assert.ok(svc.includes('ErrNotChatMember'), 'nonmembers are denied');
 assert.ok(im.includes('isInChatViaChatList'), 'missing is_in_chat scope uses user-only chat-list fallback');
 assert.ok(handler.includes('http.StatusForbidden,"当前账号不在该飞书群'), 'nonmembers rejected before serving cached threads');
-assert.ok(im.includes('s.client.DoUserRequest("GET",path,nil)'), 'membership check is always made under user token');
+assert.ok(im.includes('s.client.DoUserRequest("GET", path, nil)'), 'membership check is always made under user token');
 console.log('Member chat-access startup regression checks passed.');
