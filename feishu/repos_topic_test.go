@@ -12,8 +12,8 @@ import (
 func TestBuildTopicParagraphs_RepoNames(t *testing.T) {
 	doc := &SecureDocResult{DocToken: "doxABC"}
 	raw, _ := json.Marshal(buildTopicParagraphs(nil, "通用话题", "问个问题", doc, "陶雨", "后端", " ", "前端"))
-	if !strings.Contains(string(raw), "【本次涉及仓库】：后端、前端") {
-		t.Fatalf("应写出仓库名称: %s", raw)
+	if !strings.Contains(string(raw), "涉及仓库：后端、前端，开发连接信息见文档：doxABC") {
+		t.Fatalf("应写出仓库名称和连接文档 ID: %s", raw)
 	}
 	raw2, _ := json.Marshal(buildTopicParagraphs(nil, "通用话题", "问个问题", nil, "陶雨", "后端"))
 	if strings.Contains(string(raw2), "涉及仓库") {

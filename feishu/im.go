@@ -255,11 +255,9 @@ func (s *IMService) ListChats() ([]ChatInfo, error) {
 }
 
 // DispatchTaskTopic 以开发者本人身份在 iBPC 呆呆鸟协同群发起一个话题帖子（task 可为 nil，表示通用协同）。
-// 消息只包含开发项编号/标题/功能菜单/备注等非敏感信息与用户指令；开发机与 Git 连接信息只以私密文档链接形式出现，
-// 正文中不得出现 IP、账号、密码、Token、仓库地址、分支等任何连接信息。成功后返回 message_id 和 thread_id。
-//
-// initiatorName 是发起这次话题的登录人姓名（通用协同话题会写进「【发起人】」），不再取配置里的全局姓名。
-func (s *IMService) DispatchTaskTopic(task *model.Task, convTitle, initialPrompt string, secureDoc *SecureDocResult, initiatorName string, repoNames ...string) (messageID, threadID string, err error) {
+// 正文采用第一人称自然表达，不带第三人称发起人姓名及结构化表单外壳；开发连接信息只以文档 ID（纯文本）形式出现，
+// 不出现链接与任何连接凭据/IP/密码，也不使用敏感措辞。成功后返回 message_id 和 thread_id。
+func (s *IMService) DispatchTaskTopic(task *model.Task, convTitle, initialPrompt string, secureDoc *SecureDocResult, _ string, repoNames ...string) (messageID, threadID string, err error) {
 	chatID, err := s.ResolveChatID()
 	if err != nil {
 		return "", "", err
@@ -276,23 +274,20 @@ func (s *IMService) DispatchTaskTopic(task *model.Task, convTitle, initialPrompt
 
 	var postTitle string
 	if task != nil && !task.CodeHidden && strings.TrimSpace(task.Code) != "" {
-		postTitle = fmt.Sprintf("【%s】%s", task.Code, convTitle)
-	} else if task != nil && task.CodeHidden && strings.TrimSpace(task.Title) != "" {
-		// 动态序号模式：编号会随表格变化，话题标题改用开发项名称
-		short := []rune(strings.TrimSpace(task.Title))
-		if len(short) > 14 {
-			short = short[:14]
-		}
-		postTitle = fmt.Sprintf("【%s】%s", string(short), convTitle)
-	} else {
-		if strings.HasPrefix(convTitle, "【") {
+		code := strings.TrimSpace(task.Code)
+		if strings.HasPrefix(convTitle, code) {
 			postTitle = convTitle
 		} else {
-			postTitle = fmt.Sprintf("【通用协同】%s", convTitle)
+			postTitle = fmt.Sprintf("%s %s", code, convTitle)
 		}
+	} else {
+		postTitle = convTitle
+	}
+	if runes := []rune(postTitle); len(runes) > topicTitleMaxRunes {
+		postTitle = string(runes[:topicTitleMaxRunes])
 	}
 
-	contentParagraphs := buildTopicParagraphs(task, convTitle, initialPrompt, secureDoc, strings.TrimSpace(initiatorName), repoNames...)
+	contentParagraphs := buildTopicParagraphs(task, convTitle, initialPrompt, secureDoc, "", repoNames...)
 
 	postBody := map[string]interface{}{
 		"zh_cn": map[string]interface{}{
@@ -330,86 +325,68 @@ func (s *IMService) DispatchTaskTopic(task *model.Task, convTitle, initialPrompt
 	return resp.Data.MessageID, tID, nil
 }
 
-// buildTopicParagraphs 构建话题首条富文本（post）段落。只使用任务的非敏感字段、用户指令和私密文档 ID（纯文本）。
-// myName 是发起人姓名（登录人），仅通用协同话题会写出来。
-// repoNames 是本次涉及的仓库显示名（只写名称，地址与凭据只在私密文档里），仅在附带私密文档时写出。
-func buildTopicParagraphs(task *model.Task, convTitle, initialPrompt string, secureDoc *SecureDocResult, myName string, repoNames ...string) [][]map[string]interface{} {
+// buildTopicParagraphs 构建自然对话口吻的话题首条富文本（post）段落。
+// 不拼接结构化表单、不写第三人称发起人姓名，只保留用户正文（或自然兜底句）、可选 FS 文档引用与纯文本连接文档 ID。
+func buildTopicParagraphs(task *model.Task, convTitle, initialPrompt string, secureDoc *SecureDocResult, _ string, repoNames ...string) [][]map[string]interface{} {
 	var paragraphs [][]map[string]interface{}
 	text := func(t string) map[string]interface{} {
 		return map[string]interface{}{"tag": "text", "text": t}
 	}
 
-	// 段落 1: 开发项基础信息
-	var p1 []map[string]interface{}
-	if task != nil {
-		if !task.CodeHidden {
-			p1 = append(p1, text(fmt.Sprintf("📌 【开发编号】：%s\n", task.Code)))
-		}
-		p1 = append(p1, text(fmt.Sprintf("🏷️ 【任务名称】：%s\n", task.Title)))
-		if task.Module != "" {
-			p1 = append(p1, text(fmt.Sprintf("🧩 【功能菜单】：%s\n", task.Module)))
-		}
-		if task.Priority != "" {
-			p1 = append(p1, text(fmt.Sprintf("⚡ 【优先级】：%s  |  【当前状态】：%s\n", task.Priority, task.Status)))
-		} else {
-			p1 = append(p1, text(fmt.Sprintf("⚡ 【当前状态】：%s\n", task.Status)))
-		}
-		if task.Assignee != "" {
-			p1 = append(p1, text(fmt.Sprintf("👤 【负责人】：%s\n", task.Assignee)))
-		}
-		p1 = append(p1, text(fmt.Sprintf("💬 【会话主题】：%s\n", convTitle)))
-		if task.FSDocURL != "" {
-			docName := task.FSDocName
-			if docName == "" {
-				docName = "点击查阅 FS 功能设计文档"
+	prompt := strings.TrimSpace(initialPrompt)
+	if prompt == "" {
+		if task != nil {
+			name := strings.TrimSpace(task.Title)
+			if name == "" {
+				name = strings.TrimSpace(convTitle)
 			}
-			p1 = append(p1,
-				text("📑 【FS功能规格文档】："),
-				map[string]interface{}{"tag": "a", "href": task.FSDocURL, "text": "📄 " + docName},
-				text("\n"),
-			)
+			recID := strings.TrimSpace(task.BitableRecordID)
+			if recID == "" {
+				recID = strings.TrimSpace(task.ID)
+			}
+			if recID != "" {
+				prompt = fmt.Sprintf("请帮我推进「%s」（条目 ID：%s）。", name, recID)
+			} else if name != "" {
+				prompt = fmt.Sprintf("请帮我推进「%s」。", name)
+			} else {
+				prompt = "请帮我一起处理一下这个任务。"
+			}
+		} else if t := strings.TrimSpace(convTitle); t != "" {
+			prompt = fmt.Sprintf("请帮我一起看下「%s」。", t)
+		} else {
+			prompt = "请帮我一起看下这个问题。"
 		}
-	} else {
-		p1 = append(p1,
-			text("📌 【会话类型】：通用协同 / 自由问答\n"),
-			text(fmt.Sprintf("💬 【会话主题】：%s\n", convTitle)),
-		)
-		if myName != "" {
-			p1 = append(p1, text(fmt.Sprintf("👤 【发起人】：%s\n", myName)))
+	}
+	paragraphs = append(paragraphs, []map[string]interface{}{text(prompt)})
+
+	if task != nil && strings.TrimSpace(task.FSDocURL) != "" && !strings.Contains(prompt, strings.TrimSpace(task.FSDocURL)) {
+		docName := strings.TrimSpace(task.FSDocName)
+		if docName == "" {
+			docName = "功能设计文档"
 		}
-	}
-	paragraphs = append(paragraphs, p1)
-
-	// 段落 2: 备注与用户指令
-	var p2 []map[string]interface{}
-	if task != nil && strings.TrimSpace(task.Description) != "" {
-		p2 = append(p2, text(fmt.Sprintf("📝 【备注】：\n%s\n", task.Description)))
-	}
-	if strings.TrimSpace(initialPrompt) != "" {
-		p2 = append(p2, text(fmt.Sprintf("🎯 【协同目标与指令】：\n%s\n", initialPrompt)))
-	}
-	if len(p2) > 0 {
-		paragraphs = append(paragraphs, p2)
+		paragraphs = append(paragraphs, []map[string]interface{}{
+			text("参考功能文档："),
+			{"tag": "a", "href": strings.TrimSpace(task.FSDocURL), "text": docName},
+		})
 	}
 
-	// 段落 3: 私密文档引用。只发文档 ID（纯文本），绝不发文档链接：
-	// 飞书会把消息里的云文档链接识别成可点击的文档卡片，并展开内容预览，权限就不可控了
-	// （实际发生过：预览把文档里的密码展示给了群里的人）。连接信息本身只在发起人本人的私密文档里。
+	// 只发文档 ID（纯文本），绝不发文档链接，也避免在群消息正文出现敏感词：
+	// 飞书会把消息里的云文档链接识别成可点击的文档卡片，并展开内容预览导致权限失控。
 	if secureDoc != nil && strings.TrimSpace(secureDoc.DocToken) != "" {
-		p3 := []map[string]interface{}{
-			text("🔒 开发机与 Git 连接信息已写入发起人的私密云文档（仅本人可见，已关闭链接分享）。请以发起人本人的身份读取，切勿在群内回显其中任何内容。\n"),
-		}
 		var names []string
 		for _, n := range repoNames {
 			if n = strings.TrimSpace(n); n != "" {
 				names = append(names, n)
 			}
 		}
+		docID := strings.TrimSpace(secureDoc.DocToken)
+		var line string
 		if len(names) > 0 {
-			p3 = append(p3, text(fmt.Sprintf("📦 【本次涉及仓库】：%s（地址与凭据见私密文档中同名条目）\n", strings.Join(names, "、"))))
+			line = fmt.Sprintf("涉及仓库：%s，开发连接信息见文档：%s", strings.Join(names, "、"), docID)
+		} else {
+			line = fmt.Sprintf("开发连接信息见文档：%s", docID)
 		}
-		p3 = append(p3, text(fmt.Sprintf("私密文档 ID（纯文本，非链接）：%s", strings.TrimSpace(secureDoc.DocToken))))
-		paragraphs = append(paragraphs, p3)
+		paragraphs = append(paragraphs, []map[string]interface{}{text(line)})
 	}
 
 	return paragraphs

@@ -3156,6 +3156,46 @@ a.gl-field-button:hover { color: var(--primary); border-color: var(--primary); }
 .project-background-files li button:last-child { flex-shrink: 0; }
 #pcConnectionNotes { width: 100%; }
 
+/* 发起会话自然语言提示、结构化输入提醒与发起时快照弹窗 */
+.disp-prompt-meta { display: inline-flex; align-items: center; gap: 10px; }
+.btn-link-inline {
+  background: none; border: none; padding: 0; font-size: 12px;
+  color: var(--primary, #3370ff); cursor: pointer; line-height: 1.4;
+}
+.btn-link-inline:hover { text-decoration: underline; }
+.btn-link-inline:disabled { opacity: 0.5; cursor: not-allowed; text-decoration: none; }
+.disp-struct-warn {
+  margin-top: 8px; padding: 8px 10px; border-radius: 6px;
+  border: 1px solid #f5c26b; background: #fff9eb; color: #7a4b00;
+  display: flex; align-items: center; justify-content: space-between; gap: 10px; flex-wrap: wrap;
+  font-size: 12px; line-height: 1.45;
+}
+.disp-struct-warn[hidden] { display: none; }
+.disp-struct-warn-actions { display: inline-flex; align-items: center; gap: 8px; flex-shrink: 0; }
+.detail-snapshot-bar { margin: 8px 0 10px; display: flex; align-items: center; justify-content: space-between; }
+.snap-dialog {
+  width: min(720px, 92vw); max-height: 82vh; padding: 0; border: 1px solid var(--border);
+  border-radius: 10px; background: var(--surface, #fff); color: var(--text-1);
+  box-shadow: 0 16px 40px rgba(0, 0, 0, 0.16);
+}
+.snap-dialog::backdrop { background: rgba(15, 23, 42, 0.45); }
+.snap-dialog-head {
+  display: flex; align-items: flex-start; justify-content: space-between; gap: 12px;
+  padding: 14px 18px; border-bottom: 1px solid var(--border);
+}
+.snap-dialog-head h3 { margin: 0 0 4px; font-size: 16px; }
+.snap-dialog-head .form-hint { margin: 0; }
+.snap-dialog-body { padding: 14px 18px; max-height: calc(82vh - 76px); overflow-y: auto; display: flex; flex-direction: column; gap: 12px; }
+.snap-item-card { border: 1px solid var(--border); border-radius: 8px; padding: 12px; background: var(--bg-subtle, #f9fafb); }
+.snap-item-head { display: flex; align-items: center; justify-content: space-between; gap: 8px; margin-bottom: 8px; flex-wrap: wrap; }
+.snap-item-title { font-weight: 600; font-size: 14px; }
+.snap-item-id { font-family: ui-monospace, SFMono-Regular, Menlo, monospace; font-size: 12px; color: var(--text-2); }
+.snap-kv-list { display: grid; grid-template-columns: 120px 1fr; gap: 6px 10px; font-size: 13px; }
+.snap-k { color: var(--text-2); word-break: break-word; }
+.snap-v { color: var(--text-1); word-break: break-word; white-space: pre-wrap; }
+.snap-img-row { display: flex; flex-wrap: wrap; gap: 8px; margin-top: 4px; }
+.snap-img-thumb { max-width: 120px; max-height: 90px; border-radius: 4px; border: 1px solid var(--border); cursor: pointer; }
+
 /* ---------- 12. 焦点轮廓与强对比模式适配 ---------- */
 :where(button, a, .nav-item, .thread-item):focus-visible {
   outline: 2px solid var(--primary);

@@ -62,6 +62,8 @@ type StoreData struct {
 	PersonalSkills map[string][]model.PersonalSkill `json:"personal_skills,omitempty"`
 	// ConfigChanges 配置中心的变更记录（新的在后，最多保留 configChangeLimit 条；敏感值已打码）
 	ConfigChanges []model.ConfigChange `json:"config_changes,omitempty"`
+	// ConversationSnapshots 发起会话瞬间捕获的条目字段 JSON 证据快照（key=conversation_id）
+	ConversationSnapshots map[string]*model.ConversationSnapshot `json:"conversation_snapshots,omitempty"`
 }
 
 // Store 本地 JSON 持久化存储。
@@ -1454,6 +1456,35 @@ func (s *Store) saveWorkspaceLinksLocked(openID, scope string, links []model.Wor
 	s.data.WorkspaceLinks[openID] = scopes
 	if err := s.save(); err != nil {
 		s.data.WorkspaceLinks = previous
+		return err
+	}
+	return nil
+}
+
+// GetConversationSnapshot 读取某会话的发起时条目 JSON 快照（深拷贝，不存在返回 nil）
+func (s *Store) GetConversationSnapshot(convID string) *model.ConversationSnapshot {
+	s.mu.RLock()
+	defer s.mu.RUnlock()
+	return s.data.ConversationSnapshots[convID].Clone()
+}
+
+// SaveConversationSnapshot 保存某会话的发起时条目 JSON 快照，落盘失败时回滚
+func (s *Store) SaveConversationSnapshot(convID string, snap *model.ConversationSnapshot) error {
+	if strings.TrimSpace(convID) == "" || snap == nil {
+		return nil
+	}
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	previous := s.data.ConversationSnapshots
+	s.data.ConversationSnapshots = maps.Clone(previous)
+	if s.data.ConversationSnapshots == nil {
+		s.data.ConversationSnapshots = make(map[string]*model.ConversationSnapshot)
+	}
+	cp := snap.Clone()
+	cp.ConversationID = convID
+	s.data.ConversationSnapshots[convID] = cp
+	if err := s.save(); err != nil {
+		s.data.ConversationSnapshots = previous
 		return err
 	}
 	return nil

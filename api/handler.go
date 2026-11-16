@@ -162,6 +162,7 @@ func (h *Handler) RegisterRoutes(mux *http.ServeMux) {
 		{"/api/project-background-brief", (*Handler).handleProjectBackgroundBrief, false},
 		{"/api/bitable/fields", (*Handler).handleBitableFields, false},
 		{"/api/bitable/tables", (*Handler).handleBitableTables, false},
+		{"/api/dispatch-prompt-draft", (*Handler).handleDispatchPromptDraft, false},
 		{"/api/tasks-dispatch", (*Handler).handleDispatchTask, false},
 		{"/api/conversations", (*Handler).handleConversationsList, false},
 		{"/api/conversation-pins", (*Handler).handleConversationPins, false},
@@ -366,7 +367,7 @@ func (h *Handler) guard(next http.HandlerFunc, public bool) http.HandlerFunc {
 			return
 		}
 		if r.Method == http.MethodPost && (isConversationSummaryPath(r.URL.Path) || listAction == "ai-assist" || listAction == "sync" ||
-			r.URL.Path == "/api/project-profile/check" || r.URL.Path == "/api/project-background-brief" || r.URL.Path == "/api/projects") {
+			r.URL.Path == "/api/project-profile/check" || r.URL.Path == "/api/project-background-brief" || r.URL.Path == "/api/dispatch-prompt-draft" || r.URL.Path == "/api/projects") {
 			_ = http.NewResponseController(w).SetWriteDeadline(time.Now().Add(syncWriteTimeout))
 			next(w, r)
 			return
@@ -426,7 +427,7 @@ func isCachedMessageRead(r *http.Request) bool {
 	}
 	rest := strings.Trim(strings.TrimPrefix(r.URL.Path, prefix), "/")
 	parts := strings.Split(rest, "/")
-	return len(parts) == 2 && parts[0] != "" && parts[1] == "messages"
+	return len(parts) == 2 && parts[0] != "" && (parts[1] == "messages" || parts[1] == "snapshot")
 }
 
 // isMediaRead 媒体代理与会话资源下载接口优先无锁读本地磁盘缓存，仅在缓存未命中时在 service 层内部按需获取 actorMu，
@@ -657,6 +658,55 @@ type updateTaskStatusReq struct {
 	SyncToBitable bool             `json:"sync_to_bitable"`
 }
 
+func (h *Handler) handleConversationSnapshot(w http.ResponseWriter, r *http.Request, convID string) {
+	if r.Method != http.MethodGet {
+		h.error(w, http.StatusMethodNotAllowed, "Method not allowed")
+		return
+	}
+	snap, err := h.svc.GetConversationSnapshot(convID)
+	if err != nil {
+		h.serviceError(w, http.StatusNotFound, "获取会话快照失败: ", err)
+		return
+	}
+	h.json(w, http.StatusOK, map[string]interface{}{"code": 0, "data": snap})
+}
+
+func (h *Handler) handleDispatchPromptDraft(w http.ResponseWriter, r *http.Request) {
+	if r.Method != http.MethodPost {
+		h.error(w, http.StatusMethodNotAllowed, "Method not allowed")
+		return
+	}
+	var req struct {
+		SourceItems []model.SourceItem `json:"source_items"`
+		UserNote    string             `json:"user_note"`
+		Mode        string             `json:"mode"`
+	}
+	if err := json.NewDecoder(r.Body).Decode(&req); err != nil {
+		h.error(w, http.StatusBadRequest, "解析请求体失败: "+err.Error())
+		return
+	}
+	u := userFrom(r)
+	if u == nil {
+		h.error(w, http.StatusUnauthorized, "未登录")
+		return
+	}
+	var snaps []model.SnapshotItem
+	if len(req.SourceItems) > 0 {
+		if !h.svc.ViewerScopeMockMode() {
+			_, _, scopedSnaps, err := h.svc.ScopedSourceItemsWithSnapshots(u.OpenID, req.SourceItems)
+			if err != nil {
+				h.viewerScopeError(w, err)
+				return
+			}
+			snaps = scopedSnaps
+		} else {
+			snaps = h.svc.BuildLocalSnapshots(req.SourceItems)
+		}
+	}
+	res := h.svc.BuildDispatchPromptDraft(r.Context(), service.ActorFromUser(u), snaps, req.UserNote, req.Mode)
+	h.json(w, http.StatusOK, map[string]interface{}{"code": 0, "data": res})
+}
+
 func (h *Handler) handleDispatchTask(w http.ResponseWriter, r *http.Request) {
 	if r.Method != http.MethodPost {
 		h.error(w, http.StatusMethodNotAllowed, "Method not allowed")
@@ -696,11 +746,12 @@ func (h *Handler) handleDispatchTask(w http.ResponseWriter, r *http.Request) {
       }
       if req.SourceListID!=""&&req.SourceRecordID!=""{sources=append(sources,model.SourceItem{ListID:req.SourceListID,RecordID:req.SourceRecordID})}
       sources=append(sources,req.SourceItems...)
-      items,brief,err:=h.svc.ScopedSourceItemsUnderActor(user.OpenID,sources)
+      items,brief,snaps,err:=h.svc.ScopedSourceItemsWithSnapshots(user.OpenID,sources)
       if err!=nil{h.viewerScopeError(w,err);return}
       req.SourceItems=items
       req.TaskID="";req.TaskIDs=nil;req.SourceListID="";req.SourceRecordID=""
       req.AuthorizedTask=brief
+      req.AuthorizedSnapshots=snaps
     }
 	conv, initialMsg, err := h.svc.DispatchTask(service.ActorFromUser(userFrom(r)), req)
 	if err != nil {
@@ -810,6 +861,11 @@ func (h *Handler) handleConversations(w http.ResponseWriter, r *http.Request) {
 
 	if len(parts) == 2 && parts[1] == "summary" {
 		h.handleConversationSummary(w, r, convID)
+		return
+	}
+
+	if len(parts) == 2 && parts[1] == "snapshot" {
+		h.handleConversationSnapshot(w, r, convID)
 		return
 	}
 

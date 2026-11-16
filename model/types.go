@@ -298,7 +298,8 @@ type DispatchTaskReq struct {
 	SourceItems       []SourceItem `json:"source_items,omitempty"`     // 多个可配置清单条目
 	SkillIDs          []string     `json:"skill_ids,omitempty"`
 	// AuthorizedTask is set only by the authenticated server after Feishu ACL validation.
-	AuthorizedTask   *Task        `json:"-"`        // 本次附带的个人 Skill（本人在本项目登记的），链接追加到首条指令末尾
+	AuthorizedTask      *Task          `json:"-"` // 服务端鉴权后的主条目摘要
+	AuthorizedSnapshots []SnapshotItem `json:"-"` // 服务端鉴权后的全部关联条目快照（只含本人可见字段）
 }
 
 // DevListID 开发清单的固定清单 ID

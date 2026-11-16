@@ -4,6 +4,7 @@ import (
 	"crypto/sha256"
 	"errors"
 	"fmt"
+	"slices"
 	"strings"
 	"sync"
 	"time"
@@ -484,24 +485,32 @@ func (s *WorkbenchService) VerifySourcesUnderActor(openID string, items []model.
 // present in the authenticated user's Feishu API response. Never include values
 // from the shared administrator cache when creating a group topic.
 func (s *WorkbenchService) ScopedSourceItemsUnderActor(openID string, raw []model.SourceItem) ([]model.SourceItem, *model.Task, error) {
+	items, brief, _, err := s.ScopedSourceItemsWithSnapshots(openID, raw)
+	return items, brief, err
+}
+
+// ScopedSourceItemsWithSnapshots 返回调用人个人飞书权限范围内可见的条目、首条摘要和全部所选条目的快照。
+// 仅保留个人令牌实时查询可见的字段、链接与附件，绝不读取管理员共享缓存。
+func (s *WorkbenchService) ScopedSourceItemsWithSnapshots(openID string, raw []model.SourceItem) ([]model.SourceItem, *model.Task, []model.SnapshotItem, error) {
 	items := model.NormalizeSourceItems(raw)
 	if len(items) == 0 {
-		return items, nil, nil
+		return items, nil, nil, nil
 	}
 	visible := map[string]*model.ListCache{}
 	var brief *model.Task
+	snapshots := make([]model.SnapshotItem, 0, len(items))
 	for i := range items {
 		it := &items[i]
 		def := s.store.GetListDef(it.ListID)
 		if def == nil {
-			return nil, nil, ErrListNotFound
+			return nil, nil, nil, ErrListNotFound
 		}
 		c := visible[it.ListID]
 		if c == nil {
 			var err error
 			c, err = s.ViewerSourceSnapshotUnderActor(openID, it.ListID)
 			if err != nil {
-				return nil, nil, err
+				return nil, nil, nil, err
 			}
 			visible[it.ListID] = c
 		}
@@ -515,35 +524,89 @@ func (s *WorkbenchService) ScopedSourceItemsUnderActor(openID string, raw []mode
 			}
 		}
 		if rec == nil {
-			return nil, nil, ErrViewerDataUnavailable
+			return nil, nil, nil, ErrViewerDataUnavailable
 		}
 		titleField := listTitleField(def, c.Fields)
 		it.Title = rec.Fields[titleField]
 		if it.Title == "" {
 			it.Title = fmt.Sprintf("%s #%d", def.Name, seq)
 		}
+		allowedFields := map[string]bool{}
+		for _, field := range c.Fields {
+			allowedFields[field.Name] = true
+		}
+		snapItem := buildScopedSnapshotItem(def, rec, seq, it.Title, allowedFields, s.devCodeFromFields(def, rec.Fields, allowedFields))
+		snapshots = append(snapshots, snapItem)
 		if i == 0 {
+			code := snapItem.Code
+			if code == "" {
+				code = fmt.Sprintf("%s #%d", def.Name, seq)
+			}
 			brief = &model.Task{
 				ID: it.RecordID, BitableRecordID: it.RecordID,
-				Code:   fmt.Sprintf("%s #%d", def.Name, seq),
+				Code:   code,
 				Title:  it.Title,
 				Fields: map[string]interface{}{},
-			}
-			allowedFields := map[string]bool{}
-			for _, field := range c.Fields {
-				allowedFields[field.Name] = true
 			}
 			if allowedFields[def.AssigneeField] {
 				brief.Assignee = rec.Fields[def.AssigneeField]
 			}
-			for key, val := range rec.Fields {
-				if allowedFields[key] {
-					brief.Fields[key] = val
-				}
+			for key, val := range snapItem.Fields {
+				brief.Fields[key] = val
 			}
 		}
 	}
-	return items, brief, nil
+	return items, brief, snapshots, nil
+}
+
+func (s *WorkbenchService) devCodeFromFields(def *model.ListDef, fields map[string]string, allowed map[string]bool) string {
+	if def == nil || def.Kind != model.ListKindDevelopment {
+		return ""
+	}
+	codeField := strings.TrimSpace(s.cfg.Snapshot().Bitable.FieldMapping.Code)
+	if codeField == "" || (allowed != nil && !allowed[codeField]) {
+		return ""
+	}
+	return strings.TrimSpace(fields[codeField])
+}
+
+func buildScopedSnapshotItem(def *model.ListDef, rec *model.ListRecord, seq int, title string, allowedFields map[string]bool, code string) model.SnapshotItem {
+	item := model.SnapshotItem{
+		ListID:           def.ID,
+		ListName:         def.Name,
+		AppToken:         def.AppToken,
+		TableID:          def.TableID,
+		RecordID:         rec.RecordID,
+		Seq:              seq,
+		Code:             code,
+		Title:            title,
+		LastModifiedTime: rec.LastModifiedTime,
+	}
+	for k, v := range rec.Fields {
+		if (allowedFields == nil || allowedFields[k]) && strings.TrimSpace(v) != "" {
+			if item.Fields == nil {
+				item.Fields = make(map[string]string)
+			}
+			item.Fields[k] = v
+		}
+	}
+	for k, v := range rec.Links {
+		if (allowedFields == nil || allowedFields[k]) && strings.TrimSpace(v) != "" {
+			if item.Links == nil {
+				item.Links = make(map[string]string)
+			}
+			item.Links[k] = v
+		}
+	}
+	for k, imgs := range rec.Images {
+		if (allowedFields == nil || allowedFields[k]) && len(imgs) > 0 {
+			if item.Images == nil {
+				item.Images = make(map[string][]model.ListImage)
+			}
+			item.Images[k] = slices.Clone(imgs)
+		}
+	}
+	return item
 }
 
 // Prevent a slow remote request for one user from preventing service writes for everyone.

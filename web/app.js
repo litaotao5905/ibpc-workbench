@@ -1182,6 +1182,24 @@ function bindEvents() {
   // 新建会话弹窗：关闭按钮 / 取消 / 点击遮罩 / Esc 关闭
   el.btnNewConvThread.addEventListener('click', openDispatchModal);
   el.btnCloseDispatchModal.addEventListener('click', closeDispatchModal);
+  el.detailPanelBody?.addEventListener('click', (e) => {
+    const snapBtn = e.target.closest('[data-action="view-conv-snapshot"]');
+    if (snapBtn && snapBtn.dataset.convId) {
+      void openConvSnapshotDialog(snapBtn.dataset.convId);
+      return;
+    }
+  });
+  document.getElementById('convSnapshotClose')?.addEventListener('click', () => {
+    document.getElementById('convSnapshotDialog')?.close?.();
+  });
+  document.getElementById('convSnapshotDialog')?.addEventListener('click', (e) => {
+    const img = e.target.closest('[data-snap-img]');
+    if (img && img.src) {
+      openImgViewer(img.src, img.dataset.snapImg || '');
+      return;
+    }
+    if (e.target === e.currentTarget) e.currentTarget.close?.();
+  });
   el.btnCancelDispatch.addEventListener('click', closeDispatchModal);
   el.dispatchModal.addEventListener('mousedown', (e) => {
     if (e.target === el.dispatchModal) closeDispatchModal();
@@ -4128,8 +4146,74 @@ function renderTaskDetailSidebar(opts = {}) {
     }
   }
 
-  el.detailPanelBody.innerHTML = selectorHTML + srcItemsDetailHTML([{ list_id: listId, record_id: recordId }]) + topicsHTML;
+  const curConvForSnap = currentConv();
+  const snapBarHTML = (curConvForSnap && convIsBound(curConvForSnap))
+    ? `<div class="detail-snapshot-bar"><span class="text-weak" style="font-size:12px;">发起时的条目存证</span><button type="button" class="btn-link-inline" data-action="view-conv-snapshot" data-conv-id="${escapeHTML(curConvForSnap.id)}">📋 查看发起时快照</button></div>`
+    : '';
+  el.detailPanelBody.innerHTML = selectorHTML + snapBarHTML + srcItemsDetailHTML([{ list_id: listId, record_id: recordId }]) + topicsHTML;
   syncFocusTaskSelect();
+}
+
+async function openConvSnapshotDialog(convId) {
+  const dialog = document.getElementById('convSnapshotDialog');
+  const meta = document.getElementById('convSnapshotMeta');
+  const body = document.getElementById('convSnapshotBody');
+  if (!dialog || !body || !convId) return;
+  if (meta) meta.textContent = '正在读取发起时存证快照…';
+  body.innerHTML = '<div class="text-weak">加载中…</div>';
+  if (typeof dialog.showModal === 'function') dialog.showModal();
+  try {
+    const { json } = await apiFetch('/api/conversations/' + encodeURIComponent(convId) + '/snapshot');
+    if (json.code !== 0) {
+      if (meta) meta.textContent = '';
+      body.innerHTML = `<div class="text-weak">${escapeHTML(json.msg || '读取快照失败')}</div>`;
+      return;
+    }
+    const snap = json.data;
+    if (!snap || !Array.isArray(snap.items) || !snap.items.length) {
+      if (meta) meta.textContent = '';
+      body.innerHTML = '<div class="text-weak">该会话没有保存条目快照（可能是早期会话或通用自由讨论）。</div>';
+      return;
+    }
+    const ts = snap.created_at ? new Date(snap.created_at).toLocaleString('zh-CN', { hour12: false }) : '';
+    if (meta) {
+      meta.textContent = `生成于 ${ts}，为发起瞬间的固化存证，不受后续多维表格修改影响（${snap.list_name || snap.list_id} · 表 ${snap.table_id || '-'}）`;
+    }
+    body.innerHTML = snap.items.map(it => {
+      const fields = it.fields || {};
+      const links = it.links || {};
+      const images = it.images || {};
+      const allKeys = Array.from(new Set([...Object.keys(fields), ...Object.keys(links), ...Object.keys(images)]));
+      const rows = allKeys.map(k => {
+        let valHtml = '';
+        if (links[k] && isSafeUrl(links[k])) {
+          valHtml = `<a href="${escapeHTML(links[k])}" target="_blank" rel="noopener noreferrer">${escapeHTML(fields[k] || links[k])}</a>`;
+        } else if (Array.isArray(images[k]) && images[k].length) {
+          valHtml = `<div class="snap-img-row">` + images[k].map(img => {
+            const name = escapeHTML(img.name || '附件');
+            return img.url
+              ? `<img class="snap-img-thumb" src="/api/media-proxy?url=${encodeURIComponent(img.url)}" alt="${name}" title="${name}" data-snap-img="${name}"/>`
+              : `<span>${name}</span>`;
+          }).join('') + `</div>`;
+        } else {
+          valHtml = escapeHTML(fields[k] || '');
+        }
+        return `<div class="snap-k">${escapeHTML(k)}</div><div class="snap-v">${valHtml || '-'}</div>`;
+      }).join('');
+      return `
+        <div class="snap-item-card">
+          <div class="snap-item-head">
+            <span class="snap-item-title">${escapeHTML((it.code ? it.code + ' ' : '') + (it.title || '未命名条目'))}</span>
+            <span class="snap-item-id">${escapeHTML(it.record_id)}</span>
+          </div>
+          <div class="snap-kv-list">${rows || '<div class="text-weak">无字段内容</div>'}</div>
+        </div>
+      `;
+    }).join('');
+  } catch (err) {
+    if (meta) meta.textContent = '';
+    body.innerHTML = `<div class="text-weak">${escapeHTML(err.message || '读取失败')}</div>`;
+  }
 }
 
 // 当前元素内是否有用户选中的文字（有选区时跳过轮询重绘，避免打断复制）
@@ -5739,6 +5823,9 @@ function openDispatchModal(opts = {}) {
   renderDispListSelect();
   state.dispTitleTouched = false;
   state.dispPromptTouched = false;
+  state.dispStructIgnored = false;
+  state.dispDraftAIState = '';
+  state.dispDraftSeq = (state.dispDraftSeq || 0) + 1;
   const search = document.getElementById('dispPickSearch');
   if (search) search.value = '';
   const list = document.getElementById('dispPickList');
@@ -5757,66 +5844,173 @@ function openDispatchModal(opts = {}) {
   document.getElementById('dispBackgroundBrief').disabled = false;
   document.getElementById('dispBackgroundBrief').textContent = '提炼项目背景并加入指令';
   el.dispatchModal.style.display = 'flex';
+  checkDispPromptStructure();
   setTimeout(() => { el.dispConvTitle.focus(); el.dispConvTitle.select(); }, 0);
 }
 
 // 兼容旧调用：来源模式已改为预选标签
 function setDispatchSourceMode() {}
 
-// 按已选条目生成默认标题与首条指令（用户手改过的字段不覆盖）
+function buildLocalUnstructuredPrompt(items) {
+  if (!items || !items.length) return '';
+  if (items.length === 1) {
+    const it = items[0];
+    if (it.list_id === DEV_LIST_ID) {
+      const task = (state.tasks || []).find(t => t.id === it.record_id);
+      if (task) {
+        const taskConvs = convsOfTask(task);
+        const existingCount = Math.max(taskConvs.length, task.conversation_count || 0);
+        const fsDoc = getTaskFSDoc(task);
+        const recId = task.bitable_record_id || task.id || it.record_id;
+        const name = (!task.code_hidden && task.code) ? `${task.code}「${task.title}」` : `「${task.title}」`;
+        const idTag = recId ? `（${recId}）` : '';
+        if (existingCount > 0) {
+          const prevTitle = taskConvs[0]?.title || '';
+          const parts = [`这是 ${name}${idTag} 的第 ${existingCount + 1} 轮跟进`];
+          if (prevTitle) parts[0] += `（上一轮讨论「${prevTitle}」）`;
+          if (task.handover_doc_url) parts.push(`交接文档见 ${task.handover_doc_url}`);
+          if (fsDoc.url) parts.push(`功能文档见 ${fsDoc.url}`);
+          parts.push('请接着上次的结果继续往下推进实现。');
+          return parts.join('，');
+        }
+        const desc = (task.description && task.description !== task.title) ? `，主要涉及 ${task.description}` : '';
+        const fsText = fsDoc.url ? `，功能文档在这里：${fsDoc.url}` : '';
+        return `请帮我推进 ${name}${idTag}${desc}${fsText}，先帮我结合代码梳理下实现思路和要改的地方。`;
+      }
+    }
+    const label = it.title || listNameOf(it.list_id);
+    const idTag = it.record_id ? `（${it.record_id}）` : '';
+    return `请帮我处理${listNameOf(it.list_id)}中的「${label}」${idTag}，先结合相关代码看下原因和改动方案。`;
+  }
+  const labels = items.map(it => {
+    const title = it.list_id === DEV_LIST_ID
+      ? ((state.tasks || []).find(x => x.id === it.record_id)?.title || it.title || it.record_id)
+      : (it.title || it.record_id);
+    return it.record_id ? `「${title}」（${it.record_id}）` : `「${title}」`;
+  });
+  return `请帮我一起处理${listNameOf(items[0].list_id)}里的这 ${items.length} 项：${labels.join('、')}。先结合对应代码看下具体情况和修改方案。`;
+}
+
+// 触发后端 AI 总结生成/润色（仅在未配置「我的提示词」或用户主动点击「AI 整理」时使用）
+async function requestDispAIDraft(items, userNote, mode, seq) {
+  if (!items.length && !userNote) return;
+  const aiBtn = document.getElementById('dispAiDraftBtn');
+  if (mode === 'polish' && aiBtn) aiBtn.disabled = true;
+  if (mode === 'generate') {
+    state.dispDraftAIState = 'loading';
+    renderDispPromptSource();
+  }
+  try {
+    const { json } = await apiFetch('/api/dispatch-prompt-draft', {
+      method: 'POST',
+      timeout: 18000,
+      body: JSON.stringify({
+        source_items: items.map(it => ({ list_id: it.list_id, record_id: it.record_id, title: it.title || '' })),
+        user_note: userNote || '',
+        mode: mode || 'generate',
+      }),
+    });
+    if (el.dispatchModal.style.display !== 'flex') return;
+    if (seq && seq !== state.dispDraftSeq) return;
+    if (mode === 'generate' && state.dispPromptTouched) return;
+    if (json.code !== 0) {
+      if (mode === 'polish') showToast(json.msg || 'AI 整理失败', 'error');
+      state.dispDraftAIState = 'fallback';
+      renderDispPromptSource();
+      return;
+    }
+    const d = json.data || {};
+    if (d.prompt) {
+      el.dispPrompt.value = d.prompt;
+      state.dispStructIgnored = false;
+      if (mode === 'polish') state.dispPromptTouched = true;
+      state.dispDraftAIState = d.ai_used ? 'ai' : 'fallback';
+      renderDispPromptSource();
+      checkDispPromptStructure();
+      if (mode === 'polish' && !d.ai_used && d.fallback_reason) {
+        showToast(d.fallback_reason, 'info');
+      }
+    }
+  } catch (err) {
+    if (mode === 'polish') showToast(err.message || 'AI 整理失败', 'error');
+    if (!seq || seq === state.dispDraftSeq) {
+      state.dispDraftAIState = 'fallback';
+      renderDispPromptSource();
+    }
+  } finally {
+    if (aiBtn) aiBtn.disabled = false;
+  }
+}
+
+// 按已选条目生成默认标题与首条指令（优先级：我的提示词 > AI 总结生成 > 无结构化自然兜底；用户手改过的字段不覆盖）
 function applyDispatchDefaults() {
   const items = state.dispItems || [];
   const keepTitle = state.dispTitleTouched ? el.dispConvTitle.value : null;
   const keepPrompt = state.dispPromptTouched ? el.dispPrompt.value : null;
+  const seq = (state.dispDraftSeq = (state.dispDraftSeq || 0) + 1);
+  state.dispDraftAIState = '';
   if (!items.length) {
     updateModalPromptForTask('');
     const gen = effectivePromptTpl(GENERAL_MENU_ID);
-    if (gen.tpl) el.dispPrompt.value = renderPromptFromTemplate(gen.tpl, { fields: {} }, [], '通用协同');
-    if (el.dispBindHint) el.dispBindHint.textContent = '未选择条目：作为通用协同 / 自由问答发起，之后可以在会话里再绑定。';
-  } else if (items.length === 1 && items[0].list_id === DEV_LIST_ID) {
-    updateModalPromptForTask(items[0].record_id); // 单条开发项：沿用现有模板
-  } else if (items.length === 1) {
-    const it = items[0];
-    el.dispConvTitle.value = truncRunes(it.title || listNameOf(it.list_id), 80);
-    if (el.dispPromptLabel) el.dispPromptLabel.textContent = '首次协同指令 / 提问内容：';
-    el.dispPrompt.value = it.prompt || `【${listNameOf(it.list_id)}】\n- ${srcItemText(it)}\n\n请协助处理上述事项：\n`;
-    if (el.dispBindHint) el.dispBindHint.textContent = '新建后该条目在其清单里可以看到这个会话。';
-  } else {
-    const first = items[0];
-    const firstTitle = first.list_id === DEV_LIST_ID ? ((state.tasks || []).find(t => t.id === first.record_id)?.title || first.title) : first.title;
-    el.dispConvTitle.value = multiItemTitle(firstTitle, items.length);
-    if (el.dispPromptLabel) el.dispPromptLabel.textContent = `多条目协同指令（${items.length} 项）：`;
-    const lines = items.map(it => {
-      if (it.list_id !== DEV_LIST_ID) return `- ${srcItemText(it)}`;
-      const t = (state.tasks || []).find(x => x.id === it.record_id);
-      if (!t) return `- 开发清单 · ${it.title || it.record_id}`;
-      let line = `- 开发清单 · ${t.code_hidden ? '' : '[' + t.code + '] '}${t.title || ''}`;
-      const fs = getTaskFSDoc(t);
-      if (fs.url) line += `\n  FS功能文档: ${fs.url}`;
-      if (t.description && t.description !== t.title) line += `\n  需求描述: ${t.description}`;
-      return line;
-    });
-    el.dispPrompt.value = `【多条目协同】\n关联条目（${items.length} 项）:\n${lines.join('\n')}\n\n请结合上述条目协助处理：\n`;
-    // 配了提示词的清单：逐条按模板渲染后拼接
-    const eff = effectivePromptTpl(first.list_id);
-    if (eff.tpl) {
-      const parts = items.map((it, i) => {
-        let body = it.prompt || '';
-        if (it.list_id === DEV_LIST_ID) {
-          const t = (state.tasks || []).find(x => x.id === it.record_id);
-          body = t ? renderDevTemplate(eff.tpl, t, { round: 1, fs: getTaskFSDoc(t).url || '' }) : `开发清单 · ${it.title || it.record_id}`;
-        }
-        return `--- [${i + 1}] ${dispItemLabel(it)} ---\n${body || srcItemText(it)}`;
-      });
-      el.dispPrompt.value = `【多条目协同（${items.length} 项）】\n\n${parts.join('\n\n')}`;
+    if (gen.tpl) {
+      el.dispPrompt.value = renderPromptFromTemplate(gen.tpl, { fields: {} }, [], '通用协同');
+    } else {
+      el.dispPrompt.value = '';
     }
-    if (el.dispBindHint) el.dispBindHint.textContent = `新建后 ${items.length} 个条目都能在各自清单里看到这个会话。`;
+    if (el.dispBindHint) el.dispBindHint.textContent = '未选择条目：自由讨论发起，之后也可以再绑定条目。';
+  } else {
+    if (items.length === 1 && items[0].list_id === DEV_LIST_ID) {
+      updateModalPromptForTask(items[0].record_id);
+    } else if (items.length === 1) {
+      const it = items[0];
+      el.dispConvTitle.value = truncRunes(it.title || listNameOf(it.list_id), 80);
+      if (el.dispPromptLabel) el.dispPromptLabel.textContent = '想让我做什么：';
+      const eff = effectivePromptTpl(it.list_id);
+      if (eff.source === 'mine' && eff.tpl) {
+        el.dispPrompt.value = it.prompt || renderPromptFromTemplate(eff.tpl, cachedRecordOf(it), cachedFieldsOf(it.list_id), listNameOf(it.list_id));
+      } else {
+        el.dispPrompt.value = it.prompt || buildLocalUnstructuredPrompt(items);
+      }
+      if (el.dispBindHint) el.dispBindHint.textContent = '新建后该条目在其清单里可以看到这个会话，条目快照会存入后台留存。';
+    } else {
+      const first = items[0];
+      const firstTitle = first.list_id === DEV_LIST_ID ? ((state.tasks || []).find(t => t.id === first.record_id)?.title || first.title) : first.title;
+      el.dispConvTitle.value = multiItemTitle(firstTitle, items.length);
+      if (el.dispPromptLabel) el.dispPromptLabel.textContent = `想让我做什么（已选 ${items.length} 项）：`;
+      const eff = effectivePromptTpl(first.list_id);
+      if (eff.source === 'mine' && eff.tpl) {
+        const parts = items.map(it => {
+          if (it.list_id === DEV_LIST_ID) {
+            const t = (state.tasks || []).find(x => x.id === it.record_id);
+            return t ? renderDevTemplate(eff.tpl, t, { round: 1, fs: getTaskFSDoc(t).url || '' }) : srcItemText(it);
+          }
+          return it.prompt || renderPromptFromTemplate(eff.tpl, cachedRecordOf(it), cachedFieldsOf(it.list_id), listNameOf(it.list_id));
+        });
+        el.dispPrompt.value = parts.join('\n\n');
+      } else {
+        el.dispPrompt.value = buildLocalUnstructuredPrompt(items);
+      }
+      if (el.dispBindHint) el.dispBindHint.textContent = `新建后 ${items.length} 个条目都能看到这个会话，条目快照会存入后台留存。`;
+    }
+    const curEff = effectivePromptTpl(dispMenuId());
+    if (!state.dispPromptTouched && curEff.source !== 'mine') {
+      void requestDispAIDraft(items, '', 'generate', seq);
+    }
   }
   if (keepTitle !== null) el.dispConvTitle.value = keepTitle;
   if (keepPrompt !== null) el.dispPrompt.value = keepPrompt;
   updateDispTitleCounter();
   renderDispPromptSource();
   renderDispatchSkills();
+  checkDispPromptStructure();
+}
+
+function cachedFieldsOf(listId) {
+  return SRC_DETAIL.data?.[listId]?.fields || [];
+}
+function cachedRecordOf(it) {
+  const recs = SRC_DETAIL.data?.[it.list_id]?.records || [];
+  return recs.find(r => r.record_id === it.record_id) || { fields: {} };
 }
 
 // 候选：只取指定清单的条目（开发清单=全部开发项；其他=该清单本地缓存条目，兜底已拉取的清单详情缓存）
@@ -5936,22 +6130,94 @@ function bindDispPicker() {
     setDispItems((state.dispItems || []).filter(it => dispItemKey(it) !== b.dataset.dispRemove));
   });
   el.dispConvTitle?.addEventListener('input', () => { state.dispTitleTouched = true; });
-  el.dispPrompt?.addEventListener('input', () => { state.dispPromptTouched = true; });
+  let structTimer = null;
+  el.dispPrompt?.addEventListener('input', () => {
+    state.dispPromptTouched = true;
+    state.dispDraftAIState = '';
+    clearTimeout(structTimer);
+    structTimer = setTimeout(checkDispPromptStructure, 260);
+  });
+  document.getElementById('dispAiDraftBtn')?.addEventListener('click', () => {
+    const items = state.dispItems || [];
+    const cur = (el.dispPrompt?.value || '').trim();
+    if (!items.length && !cur) {
+      showToast('请先选择条目或输入几句初步想法', 'info');
+      return;
+    }
+    void requestDispAIDraft(items, cur, cur ? 'polish' : 'generate', (state.dispDraftSeq = (state.dispDraftSeq || 0) + 1));
+  });
+  document.getElementById('dispStructToNatural')?.addEventListener('click', () => {
+    const items = state.dispItems || [];
+    const cur = (el.dispPrompt?.value || '').trim();
+    if (!cur) return;
+    void requestDispAIDraft(items, cur, 'polish', (state.dispDraftSeq = (state.dispDraftSeq || 0) + 1));
+  });
+  document.getElementById('dispStructIgnore')?.addEventListener('click', () => {
+    state.dispStructIgnored = true;
+    const w = document.getElementById('dispPromptStructWarn');
+    if (w) w.hidden = true;
+  });
+}
+
+// 检测输入是否过于模板化/AI 结构化（剥离代码块/URL/报错堆栈，避免误报）
+function detectStructuredPrompt(raw) {
+  let s = String(raw || '').trim();
+  if (!s) return { structured: false, reasons: [] };
+  s = s.replace(/```[\s\S]*?```/g, ' ')
+    .replace(/`[^`\n]+`/g, ' ')
+    .replace(/https?:\/\/\S+/g, ' ');
+  const lines = s.split('\n').filter(line => !/^\s*(?:at\s+\S+|Error:|Exception|panic:|goroutine\s+\d+)/i.test(line));
+  const clean = lines.join('\n').trim();
+  if (!clean) return { structured: false, reasons: [] };
+
+  const reasons = [];
+  if (/【[^】\r\n]{2,16}】/.test(clean)) {
+    reasons.push('【标签】');
+  }
+  const kvLines = lines.filter(l => /^\s*(?:角色|身份|背景|目标|任务|需求描述|开发编号|任务名称|会话类型|会话主题|发起人|约束|限制|要求|步骤|输出格式|注意事项|验收标准|协同目标与指令)\s*[：:]/.test(l));
+  if (kvLines.length >= 2) {
+    reasons.push('字段式键值罗列');
+  }
+  if (/[📌🏷️🧩⚡👤💬📑📝🎯🔒📦]/u.test(clean)) {
+    reasons.push('表单 Emoji 前缀');
+  }
+  const mdHeadings = lines.filter(l => /^\s*#{1,4}\s+\S/.test(l));
+  const cnOutline = lines.filter(l => /^\s*[一二三四五六七八九十]+[、.．]\s*\S/.test(l));
+  const listItems = lines.filter(l => /^\s*(?:[-*+]|\d+[.)])\s+\S/.test(l));
+  if (mdHeadings.length >= 2 || cnOutline.length >= 2 || (mdHeadings.length >= 1 && listItems.length >= 4) || listItems.length >= 6) {
+    reasons.push('多级大纲/分点框架');
+  }
+  const structured = reasons.includes('【标签】') || reasons.includes('表单 Emoji 前缀') || reasons.length >= 2;
+  return { structured, reasons };
+}
+
+function checkDispPromptStructure() {
+  const warnEl = document.getElementById('dispPromptStructWarn');
+  const textEl = document.getElementById('dispPromptStructWarnText');
+  if (!warnEl || !el.dispPrompt) return;
+  if (state.dispStructIgnored) {
+    warnEl.hidden = true;
+    return;
+  }
+  const { structured, reasons } = detectStructuredPrompt(el.dispPrompt.value);
+  warnEl.hidden = !structured;
+  if (structured && textEl) {
+    textEl.textContent = `当前内容偏模板化/结构化（检测到：${reasons.join('、')}），建议用平时跟同事说话的自然口语直接描述诉求，协同效果更好。`;
+  }
 }
 
 // 动态根据弹窗选中的开发项切换标题前缀与首条指令模板
 function updateModalPromptForTask(taskId) {
   if (!taskId) {
-    // 💡 不关联开发项（通用协同 / 自由问答）
     if (el.dispTaskCode) el.dispTaskCode.value = '';
     if (el.dispBindHint) el.dispBindHint.textContent = '未选择条目，新建后不绑定。之后可以在会话里再绑定。';
-    el.dispConvTitle.value = '通用研发协同问答';
+    el.dispConvTitle.value = '研发讨论';
     updateDispTitleCounter();
 
     if (el.dispPromptLabel) {
-      el.dispPromptLabel.textContent = '通用协同指令 / 提问内容（自由问答模式）';
+      el.dispPromptLabel.textContent = '想让我做什么：';
     }
-    el.dispPrompt.value = `【通用协同】\n\n请协助解答以下技术问题或方案设计：\n`;
+    el.dispPrompt.value = '';
     return;
   }
 
@@ -5959,20 +6225,19 @@ function updateModalPromptForTask(taskId) {
   if (!task) return;
 
   if (el.dispTaskCode) el.dispTaskCode.value = taskNo(task);
-  if (el.dispBindHint) el.dispBindHint.textContent = `新建后默认绑定到 ${taskNo(task)}，之后可以在会话里去掉或改绑。`;
+  if (el.dispBindHint) el.dispBindHint.textContent = `新建后默认绑定到 ${taskNo(task)}，条目快照将存库留存。`;
 
-  // 检测当前开发任务已有的会话数量，多个时默认带上序号（比如已有1个则新会话自动加上 -2，依次递增）
-  const taskConvs = convsOfTask(task); // 按最后发言时间倒序
+  // 检测当前开发任务已有的会话数量，多个时默认带上序号
+  const taskConvs = convsOfTask(task);
   const existingCount = Math.max(taskConvs.length, task.conversation_count || 0);
 
-  let baseTitle = `${taskRef(task)} 方案协同`;
+  let baseTitle = `${taskRef(task)} 讨论`;
   if (task.title) {
     baseTitle = task.code_hidden ? task.title : `${task.code} ${task.title}`.trim();
   }
 
   let defaultTitle = baseTitle;
   let nextSeq = 1;
-  // 当已有会话或发起多个会话时，默认带上递增序号（字符数扩展至 20 个字）
   if (existingCount >= 1) {
     let maxSeq = existingCount;
     taskConvs.forEach(c => {
@@ -5985,49 +6250,33 @@ function updateModalPromptForTask(taskId) {
     nextSeq = maxSeq + 1;
     const suffix = `-${nextSeq}`;
     const maxBaseLen = 20 - Array.from(suffix).length;
-    const truncatedBase = Array.from(baseTitle).length <= maxBaseLen 
-      ? baseTitle 
+    const truncatedBase = Array.from(baseTitle).length <= maxBaseLen
+      ? baseTitle
       : Array.from(baseTitle).slice(0, maxBaseLen).join('');
     defaultTitle = `${truncatedBase}${suffix}`;
   } else {
-    defaultTitle = Array.from(baseTitle).length <= 20 
-      ? baseTitle 
+    defaultTitle = Array.from(baseTitle).length <= 20
+      ? baseTitle
       : Array.from(baseTitle).slice(0, 20).join('');
   }
 
   el.dispConvTitle.value = defaultTitle;
   updateDispTitleCounter();
 
-  // 根据是否首次发起协同，自适应切换提示词模板与交接上下文
   const fsDoc = getTaskFSDoc(task);
   const isFirstRound = (existingCount === 0);
-
-  if (isFirstRound) {
-    if (el.dispPromptLabel) {
-      el.dispPromptLabel.textContent = '首次协同指令 / 提问内容（含FS功能文档）：';
-    }
-    const fsDocLine = fsDoc.url ? `FS功能文档: ${fsDoc.url}\n` : '';
-
-    el.dispPrompt.value = `【开发任务协同】\n${task.code_hidden ? '' : '开发编号: ' + task.code + '\n'}任务名称: ${task.title}\n${fsDocLine}需求描述: ${task.description || task.title}\n\n请先仔细研读上述FS功能文档与业务需求，梳理核心实现方案、表结构变更及接口逻辑！`;
-  } else {
-    if (el.dispPromptLabel) {
-      el.dispPromptLabel.textContent = `第 ${nextSeq} 轮协同指令 / 提问内容（已关联前期交接）：`;
-    }
-    // 寻找上一轮会话信息。注意：会话的 doc_url 是本人「开发机与 Git」私密凭据文档，
-    // 绝不能当作交接文档写进群里；没有真实的交接文档链接时就不写这一行，也不留占位文字。
-    const lastConv = taskConvs.length > 0 ? taskConvs[0] : null;
-    const prevConvTitle = lastConv?.title || `${taskRef(task)} 阶段协同`;
-    const handoverDocLine = task.handover_doc_url ? `交接文档: ${task.handover_doc_url}\n` : '';
-    const fsDocLine = fsDoc.url ? `FS功能文档: ${fsDoc.url}\n` : '';
-
-    el.dispPrompt.value = `【阶段协同与交接推进 - 第 ${nextSeq} 轮】\n${task.code_hidden ? '' : '开发编号: ' + task.code + '\n'}任务名称: ${task.title}\n前期会话: ${prevConvTitle}\n${handoverDocLine}${fsDocLine}\n本轮为增量阶段协同，请结合上一轮的产出成果，继续推进后续开发与实现。`;
+  if (el.dispPromptLabel) {
+    el.dispPromptLabel.textContent = isFirstRound ? '想让我做什么：' : `想让我做什么（第 ${nextSeq} 轮）：`;
   }
-  // 我的提示词 / 管理员提示词优先于上面的系统默认（问题46）
+
+  // 我的提示词优先；未配置个人提示词时先填无结构化自然口语，再由 AI 总结刷新
   const eff = effectivePromptTpl(DEV_LIST_ID);
-  if (eff.tpl) {
+  if (eff.source === 'mine' && eff.tpl) {
     el.dispPrompt.value = renderDevTemplate(eff.tpl, task, {
       round: nextSeq, prevConv: taskConvs[0]?.title || '', handover: task.handover_doc_url || '', fs: fsDoc.url || '',
     });
+  } else {
+    el.dispPrompt.value = buildLocalUnstructuredPrompt([{ list_id: DEV_LIST_ID, record_id: task.id, title: task.title }]);
   }
 }
 
@@ -6045,8 +6294,10 @@ async function appendProjectBackgroundBrief(event) {
     if (request !== state.dispBackgroundRequest || el.dispatchModal.style.display !== 'flex') return;
     if (json.code !== 0) throw new Error(json.msg || '无法整理项目背景');
     if (json.data?.brief) {
-      el.dispPrompt.value += '\n\n【项目背景参考】\n' + json.data.brief;
+      const prefix = el.dispPrompt.value.trim() ? '\n\n参考背景：' : '参考背景：';
+      el.dispPrompt.value += prefix + json.data.brief;
       state.dispPromptTouched = true;
+      checkDispPromptStructure();
     }
   } catch (err) {
     if (request === state.dispBackgroundRequest && el.dispatchModal.style.display === 'flex') showToast(err.message, 'error');
@@ -7952,18 +8203,20 @@ function glSyncSelBar() {
 function glDispatchSelected() {
   const def = glDef(gl.id);
   if (!def || !gl.data) return;
-  if (gl.sel.size === 0) { showToast('请先选择会话', 'info'); return; }
+  if (gl.sel.size === 0) { showToast('请先选择条目', 'info'); return; }
   const tf = glTitleField(def, gl.data.fields || []);
   const items = (gl.data.records || []).filter(r => gl.sel.has(r.record_id))
     .map(r => {
       const title = (tf && String(r.fields?.[tf] || '').trim()) || glRecordNo(def, r.record_id);
-      const prompt = renderPromptFromTemplate(effectivePromptTpl(def.id).tpl, r, gl.data.fields || [], def.name);
+      const eff = effectivePromptTpl(def.id);
+      const prompt = (eff.source === 'mine' && eff.tpl)
+        ? renderPromptFromTemplate(eff.tpl, r, gl.data.fields || [], def.name)
+        : '';
       return { list_id: def.id, record_id: r.record_id, title, prompt };
     });
   if (items.length === 1) { glDispatch(items[0].record_id); return; }
   if (items.length) {
-    const combinedPrompt = `【${def.name} - 批量发起（${items.length}项）】\n\n` + items.map((it, idx) => `--- [条目 ${idx + 1}] ${it.title} ---\n${it.prompt}`).join('\n\n');
-    openDispatchModal({ listId: def.id, items, prompt: combinedPrompt });
+    openDispatchModal({ listId: def.id, items });
   }
 }
 
@@ -7993,8 +8246,10 @@ function glShowConvPop(anchor, recordId) {
 function renderPromptFromTemplate(tpl, rec, fields, defName) {
   if (tpl === undefined || tpl === null || tpl === '') tpl = '';
   if (!tpl) {
-    const lines = (fields || []).map(f => rec.fields?.[f.name] ? `${f.name}: ${rec.fields[f.name]}` : '').filter(Boolean).slice(0, 12);
-    return `【${defName}】\n${lines.join('\n')}\n\n请协助处理上述事项：\n`;
+    const recId = rec?.record_id || '';
+    const titleField = (fields || []).find(f => rec.fields?.[f.name]);
+    const title = titleField ? rec.fields[titleField.name] : defName;
+    return recId ? `请帮我处理「${title}」（${recId}）。` : `请帮我处理「${title}」。`;
   }
   let res = tpl.replace(/\{_清单名称\}/g, defName || '')
                .replace(/\{_当前用户\}/g, state.sessionUser?.name || state.user?.name || '');
@@ -8012,7 +8267,10 @@ function glDispatch(recordId) {
   if (!def || !rec) return;
   const tf = glTitleField(def, gl.data.fields || []);
   const title = (tf && String(rec.fields?.[tf] || '').trim()) || glRecordNo(def, rec.record_id);
-  const prompt = renderPromptFromTemplate(effectivePromptTpl(def.id).tpl, rec, gl.data.fields || [], def.name);
+  const eff = effectivePromptTpl(def.id);
+  const prompt = (eff.source === 'mine' && eff.tpl)
+    ? renderPromptFromTemplate(eff.tpl, rec, gl.data.fields || [], def.name)
+    : '';
   openDispatchModal({
     listId: def.id,
     items: [{ list_id: def.id, record_id: rec.record_id, title, prompt }],
@@ -9325,9 +9583,8 @@ function pcRenderPromptMenus() {
 
 function pcBuiltinDesc(m) {
   if (!m) return '';
-  if (m.kind === 'development') return '（未配置，使用系统默认：首轮列出编号、任务名称、FS 文档、需求描述；续轮带上前期会话与交接文档）';
-  if (m.kind === 'general') return '（系统默认：【通用协同】请协助解答以下技术问题或方案设计）';
-  return '（未配置，使用系统默认：列出该条目前 12 个有值的字段）';
+  if (m.kind === 'general') return '（未配置个人提示词：发起自由讨论时默认留空，按自然语言直接提问）';
+  return '（未配置个人提示词：选中条目后默认由 AI 总结为自然语言并带入唯一条目 ID，无 AI 时自动切换简洁自然兜底文案）';
 }
 
 function pcVarChips(m) {
@@ -9530,8 +9787,21 @@ function dispMenuId() { return (state.dispItems || []).length ? (state.dispListI
 function renderDispPromptSource() {
   const box = document.getElementById('dispPromptSource');
   if (!box) return;
+  if (state.dispPromptTouched) {
+    box.textContent = '已手动修改';
+    return;
+  }
   const src = effectivePromptTpl(dispMenuId()).source;
-  box.textContent = state.dispPromptTouched ? '已手动修改' : ({ mine: '使用：我的提示词', admin: '使用：管理员提示词', builtin: '使用：系统默认' })[src];
+  if (src === 'mine') {
+    box.textContent = '使用：我的提示词';
+    return;
+  }
+  if ((state.dispItems || []).length > 0) {
+    if (state.dispDraftAIState === 'loading') { box.textContent = 'AI 正在整理自然语言…'; return; }
+    if (state.dispDraftAIState === 'ai') { box.textContent = '由 AI 自动总结（自然交互）'; return; }
+    if (state.dispDraftAIState === 'fallback') { box.textContent = '使用：自然语言默认文案'; return; }
+  }
+  box.textContent = ({ admin: '使用：管理员提示词', builtin: '使用：自然语言默认' })[src] || '';
 }
 
 // 开发清单模板渲染：系统变量 + 开发项字段（未知变量原样保留，便于发现）

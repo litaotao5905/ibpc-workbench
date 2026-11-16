@@ -312,6 +312,14 @@ func (s *WorkbenchService) GetConversation(convID string) *model.Conversation {
 	return s.store.GetConversationByID(convID)
 }
 
+// GetConversationSnapshot 获取某会话发起时的关联条目 JSON 快照（只读本地存证）
+func (s *WorkbenchService) GetConversationSnapshot(convID string) (*model.ConversationSnapshot, error) {
+	if s.store.GetConversationByID(convID) == nil {
+		return nil, storage.ErrConversationNotFound
+	}
+	return s.store.GetConversationSnapshot(convID), nil
+}
+
 // ForceStartupSync 服务启动时强制刷新多维表格字段定义与任务记录
 func (s *WorkbenchService) ForceStartupSync() {
 	if !s.cfg.Snapshot().Bitable.Enabled {
@@ -763,40 +771,61 @@ func (s *WorkbenchService) DispatchTask(actor Actor, req model.DispatchTaskReq) 
 	if err := s.store.AddConversation(conv); err != nil {
 		return nil, nil, fmt.Errorf("保存新会话失败: %w", err)
 	}
+	// 落盘本次关联条目的 JSON 证据快照（不在飞书群消息中出现）；线上模式只接受鉴权后快照，Mock 模式读取本地缓存
+	var snapItems []model.SnapshotItem
+	if len(srcItems) > 0 {
+		if len(req.AuthorizedSnapshots) > 0 {
+			snapItems = req.AuthorizedSnapshots
+		} else if s.ViewerScopeMockMode() {
+			snapItems = s.BuildLocalSnapshots(srcItems)
+		}
+		if len(snapItems) > 0 {
+			first := snapItems[0]
+			snapDoc := &model.ConversationSnapshot{
+				ConversationID: conv.ID,
+				CreatedAt:      now,
+				CreatedBy:      creatorID,
+				CreatedByName:  creatorName,
+				ListID:         first.ListID,
+				ListName:       first.ListName,
+				AppToken:       first.AppToken,
+				TableID:        first.TableID,
+				Items:          snapItems,
+			}
+			if err := s.store.SaveConversationSnapshot(conv.ID, snapDoc); err != nil {
+				log.Printf("⚠️ 保存发起会话快照失败 (会话 %s): %v", conv.ID, err)
+			}
+		}
+	}
+
 	if conv.TaskRowDirty {
 		// 新会话关联了开发清单条目：立即在「开发任务」表建行（失败下次同步重试）
 		s.syncTaskTable(conv.ID)
 	}
 
-	userContent := req.InitialPrompt
+	userContent := strings.TrimSpace(req.InitialPrompt)
 	if userContent == "" {
-		if task == nil {
-			var sb strings.Builder
-			sb.WriteString("【通用技术协同】\n")
-			sb.WriteString(fmt.Sprintf("会话主题: %s\n\n", title))
-			if secureDoc != nil {
-				sb.WriteString("请查收私密开发机与Git环境文档，并针对上述主题协助解答或梳理技术实现方案！")
-			} else {
-				sb.WriteString("请针对上述主题协助解答或梳理技术实现方案！")
-			}
-			userContent = sb.String()
+		if len(snapItems) > 0 {
+			userContent = buildNaturalFallbackPrompt(snapItems, "")
+		} else if task == nil {
+			userContent = fmt.Sprintf("请帮我一起看下「%s」。", title)
 		} else {
-			var sb strings.Builder
-			sb.WriteString("【清单条目协同】\n")
-			sb.WriteString(fmt.Sprintf("关联条目: %s %s\n", task.Code, task.Title))
-			if totalItems > 1 {
-				sb.WriteString(fmt.Sprintf("（共关联 %d 个条目）\n", totalItems))
+			recID := strings.TrimSpace(task.BitableRecordID)
+			if recID == "" {
+				recID = strings.TrimSpace(task.ID)
 			}
-			if task.Assignee != "" {
-				sb.WriteString(fmt.Sprintf("负责人: %s\n", task.Assignee))
-			}
-			sb.WriteString(fmt.Sprintf("会话主题: %s\n\n", title))
-			if secureDoc != nil {
-				sb.WriteString("请查收私密开发机与Git环境文档，并结合上述条目推进！")
+			if recID != "" {
+				userContent = fmt.Sprintf("请帮我推进「%s」（条目 ID：%s）。", task.Title, recID)
 			} else {
-				sb.WriteString("请结合上述条目推进！")
+				userContent = fmt.Sprintf("请帮我推进「%s」。", task.Title)
 			}
-			userContent = sb.String()
+		}
+		if secureDoc != nil && strings.TrimSpace(secureDoc.DocToken) != "" {
+			if names := s.repoNames(actor, req.RepoIDs); len(names) > 0 {
+				userContent += fmt.Sprintf("\n\n涉及仓库：%s，开发连接信息见文档：%s", strings.Join(names, "、"), strings.TrimSpace(secureDoc.DocToken))
+			} else {
+				userContent += fmt.Sprintf("\n\n开发连接信息见文档：%s", strings.TrimSpace(secureDoc.DocToken))
+			}
 		}
 	}
 
