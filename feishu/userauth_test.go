@@ -50,7 +50,7 @@ func TestGenerateOAuthURL_ContainsAllScopes(t *testing.T) {
 	if got := u.Query().Get("scope"); got != OAuthScopes {
 		t.Fatalf("scope = %q, want %q", got, OAuthScopes)
 	}
-	for _, sc := range []string{"offline_access", "im:message", "im:message.send_as_user", "im:message:readonly", "im:chat:read", "docx:document", "docs:permission.setting:write_only", "bitable:app"} {
+	for _, sc := range []string{"offline_access", "im:message", "im:message.send_as_user", "im:message:readonly", "im:chat:read", "im:chat.members:read", "docx:document", "docs:permission.setting:write_only", "bitable:app"} {
 		if !strings.Contains(" "+OAuthScopes+" ", " "+sc+" ") {
 			t.Fatalf("OAuthScopes missing %s", sc)
 		}
