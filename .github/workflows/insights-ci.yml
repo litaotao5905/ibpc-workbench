@@ -23,3 +23,5 @@ jobs:
         run: node scripts/insights_layout_check.cjs
       - name: Conversation pin interaction smoke test
         run: node scripts/chat_pin_ui_check.cjs
+      - name: Member startup and chat permission smoke test
+        run: node scripts/member_startup_check.cjs
