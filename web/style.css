@@ -3175,7 +3175,13 @@ a.gl-field-button:hover { color: var(--primary); border-color: var(--primary); }
 #pcConnectionNotes { width: 100%; }
 
 /* 发起会话自然语言提示、结构化输入提醒与发起时快照弹窗 */
-.disp-prompt-meta { display: inline-flex; align-items: center; gap: 10px; }
+.disp-prompt-meta { display: inline-flex; align-items: center; gap: 10px; flex-wrap: wrap; }
+.disp-bg-check {
+  display: inline-flex; align-items: center; gap: 4px; margin: 0;
+  font-size: 12px; font-weight: 400; color: var(--text-2); cursor: pointer; user-select: none;
+}
+.disp-bg-check[hidden] { display: none !important; }
+.disp-bg-check input { margin: 0; cursor: pointer; }
 .disp-prompt-wrap { position: relative; }
 .disp-prompt-wrap.is-ai-loading textarea {
   color: transparent;

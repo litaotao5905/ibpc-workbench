@@ -677,9 +677,10 @@ func (h *Handler) handleDispatchPromptDraft(w http.ResponseWriter, r *http.Reque
 		return
 	}
 	var req struct {
-		SourceItems []model.SourceItem `json:"source_items"`
-		UserNote    string             `json:"user_note"`
-		Mode        string             `json:"mode"`
+		SourceItems       []model.SourceItem `json:"source_items"`
+		UserNote          string             `json:"user_note"`
+		Mode              string             `json:"mode"`
+		IncludeBackground bool               `json:"include_background"`
 	}
 	if err := json.NewDecoder(r.Body).Decode(&req); err != nil {
 		h.error(w, http.StatusBadRequest, "解析请求体失败: "+err.Error())
@@ -703,7 +704,7 @@ func (h *Handler) handleDispatchPromptDraft(w http.ResponseWriter, r *http.Reque
 			snaps = h.svc.BuildLocalSnapshots(req.SourceItems)
 		}
 	}
-	res := h.svc.BuildDispatchPromptDraft(r.Context(), service.ActorFromUser(u), snaps, req.UserNote, req.Mode)
+	res := h.svc.BuildDispatchPromptDraft(r.Context(), service.ActorFromUser(u), snaps, req.UserNote, req.Mode, req.IncludeBackground)
 	h.json(w, http.StatusOK, map[string]interface{}{"code": 0, "data": res})
 }
 

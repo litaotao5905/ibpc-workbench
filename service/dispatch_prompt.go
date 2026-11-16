@@ -75,9 +75,9 @@ func (s *WorkbenchService) BuildLocalSnapshots(items []model.SourceItem) []model
 	return out
 }
 
-// BuildDispatchPromptDraft 根据当前用户有权看到的条目快照（及可选手写补充）生成简短标题（≤20字）与第一人称自然交互消息。
+// BuildDispatchPromptDraft 根据当前用户有权看到的条目快照（及可选手写补充、项目背景）生成简短标题（≤20字）与第一人称自然交互消息。
 // 禁用思考模式以防推理模型消耗完输出 token；若未配置 AI 或调用超时/失败，降级为无结构化自然语句（始终保留唯一 record_id）。
-func (s *WorkbenchService) BuildDispatchPromptDraft(ctx context.Context, _ Actor, snapshots []model.SnapshotItem, userNote, mode string) DispatchPromptDraftResult {
+func (s *WorkbenchService) BuildDispatchPromptDraft(ctx context.Context, _ Actor, snapshots []model.SnapshotItem, userNote, mode string, includeBackground ...bool) DispatchPromptDraftResult {
 	note := strings.TrimSpace(userNote)
 	mode = strings.ToLower(strings.TrimSpace(mode))
 	if mode == "" {
@@ -87,8 +87,16 @@ func (s *WorkbenchService) BuildDispatchPromptDraft(ctx context.Context, _ Actor
 			mode = "generate"
 		}
 	}
+	wantBg := len(includeBackground) > 0 && includeBackground[0]
 
-	if len(snapshots) == 0 && note == "" {
+	var bgContext string
+	if wantBg {
+		if msg, ok, err := s.projectBackgroundMessage(""); err == nil && ok && strings.TrimSpace(msg.Content) != "" {
+			bgContext = clipRunes(msg.Content, 1500)
+		}
+	}
+
+	if len(snapshots) == 0 && note == "" && bgContext == "" {
 		return DispatchPromptDraftResult{
 			Prompt:    "",
 			AIUsed:    false,
@@ -100,7 +108,7 @@ func (s *WorkbenchService) BuildDispatchPromptDraft(ctx context.Context, _ Actor
 	defer cancel()
 
 	temp := 0.35
-	promptBody := buildDispatchDraftUserPrompt(snapshots, note, mode)
+	promptBody := buildDispatchDraftUserPrompt(snapshots, note, mode, bgContext)
 	reply, err := s.AIChat(aiCtx, []ChatMessage{
 		{Role: "system", Content: dispatchDraftSystemPrompt},
 		{Role: "user", Content: promptBody},
@@ -153,8 +161,13 @@ const dispatchDraftSystemPrompt = `你正在帮一名研发同事提炼一个飞
    - 把输入中给出的真实 record_id 和 table_id 自然放入句中或句末括号内（禁止编造占位符，必须原样写出输入里提供的真实 ID）；若字段中带设计文档/FS 链接 URL，也请保留真实 URL。
    - 若输入包含同事自己的草稿或补充要求，将其诉求自然融进总结里，不编造条目里没有的事实。`
 
-func buildDispatchDraftUserPrompt(snapshots []model.SnapshotItem, userNote, mode string) string {
+func buildDispatchDraftUserPrompt(snapshots []model.SnapshotItem, userNote, mode, bgContext string) string {
 	var sb strings.Builder
+	if bgContext != "" {
+		sb.WriteString("项目背景补充参考（仅挑与本次诉求相关的技术栈、约束或上下文自然带入，绝不输出密码/Token 等敏感信息）：\n")
+		sb.WriteString(bgContext)
+		sb.WriteString("\n\n")
+	}
 	if mode == "polish" && userNote != "" {
 		sb.WriteString("下面是同事自己写的草稿或模板文本，请提炼成 20 字以内标题，并将正文改写为第一人称、去模板化、自然精炼的总结口吻：\n")
 		sb.WriteString(clipRunes(userNote, 1200))

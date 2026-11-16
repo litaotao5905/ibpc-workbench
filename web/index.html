@@ -6,7 +6,7 @@
   <meta name="format-detection" content="telephone=no">
   <meta name="theme-color" content="#F3F4F6">
   <title>iBPC 开发工作台 - 百胜集团人才发展与蓝筹数字化系统</title>
-  <link rel="stylesheet" href="/style.css?v=20261116nat4">
+  <link rel="stylesheet" href="/style.css?v=20261116nat5">
   <link rel="stylesheet" href="/mobile.css?v=20261115q78b">
   <link rel="stylesheet" href="/insights.css?v=20261115compact2">
   <link rel="icon" type="image/png" sizes="32x32" href="/favicon-yumchina.png?v=20261102yum">
@@ -1167,7 +1167,11 @@
               <label id="dispPromptLabel" for="dispPrompt">想让我做什么</label>
               <div class="disp-prompt-meta">
                 <span class="label-sub" id="dispPromptSource"></span>
-                <button type="button" class="btn-link-inline" id="dispAiDraftBtn" title="由 AI 总结所选条目或润色当前内容">✨ AI 整理</button>
+                <label class="disp-bg-check" id="dispBackgroundGroup" hidden title="勾选后将在生成/整理时结合项目背景资料">
+                  <input type="checkbox" id="dispIncludeBg" />
+                  <span>带上项目背景</span>
+                </label>
+                <button type="button" class="btn-link-inline" id="dispAiDraftBtn" title="由 AI 重新生成或润色当前内容">✨ 重新生成</button>
               </div>
             </div>
             <div class="disp-prompt-wrap" id="dispPromptWrap">
@@ -1185,9 +1189,6 @@
                 <button type="button" class="btn-link-inline" id="dispStructIgnore">忽略</button>
               </div>
             </div>
-          </div>
-          <div class="form-group" id="dispBackgroundGroup" hidden>
-            <button type="button" class="btn btn-secondary btn-sm" id="dispBackgroundBrief">加入项目背景</button>
           </div>
           <div class="checkbox-group">
             <label>
@@ -1234,7 +1235,7 @@
       <span id="convContextPinLabel">置顶会话</span>
     </button>
   </div>
-  <script src="/app.js?v=20261116nat4"></script>
+  <script src="/app.js?v=20261116nat5"></script>
   <script src="/insights.js?v=20261115compact2"></script>
   <script src="/mobile.js?v=20261115q78b"></script>
   <dialog id="convSnapshotDialog" class="snap-dialog" aria-labelledby="convSnapshotTitle">

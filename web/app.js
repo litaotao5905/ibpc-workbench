@@ -1252,7 +1252,7 @@ function bindEvents() {
     });
   }
   el.btnConfirmDispatch.addEventListener('click', handleConfirmDispatch);
-  document.getElementById('dispBackgroundBrief').addEventListener('click', appendProjectBackgroundBrief);
+  document.getElementById('dispIncludeBg')?.addEventListener('change', onDispIncludeBgChange);
   if (el.dispAttachProfile) el.dispAttachProfile.addEventListener('change', syncDispatchRepoVisibility);
   document.addEventListener('click', (e) => {
     if (e.target.closest('[data-repo-add]')) {
@@ -5836,15 +5836,17 @@ function openDispatchModal(opts = {}) {
     if (menu && !menu.hidden) renderDispPicker();
   });
   renderDispatchRepos();
+  syncDispatchRepoVisibility();
   renderDevDocStatus();
   loadDevDoc();
   state.dispSkillsTouched = false;
   loadMyPrompts().then(changed => { if (changed && el.dispatchModal.style.display === 'flex') applyDispatchDefaults(); });
   const project = state.currentProject;
   document.getElementById('dispBackgroundGroup').hidden = !(project?.background_files?.length || project?.description);
+  const bgChk = document.getElementById('dispIncludeBg');
+  if (bgChk) bgChk.checked = false;
+  state.dispBgAppendedText = '';
   state.dispBackgroundRequest = (state.dispBackgroundRequest || 0) + 1;
-  document.getElementById('dispBackgroundBrief').disabled = false;
-  document.getElementById('dispBackgroundBrief').textContent = '加入项目背景';
   el.dispatchModal.style.display = 'flex';
   checkDispPromptStructure();
   setTimeout(() => { el.dispConvTitle.focus(); el.dispConvTitle.select(); }, 0);
@@ -5906,25 +5908,27 @@ function setDispAILoading(on, text) {
   }
 }
 
-// 触发后端 AI 总结生成/润色（仅在未配置「我的提示词」或用户主动点击「AI 整理」时使用）
+// 触发后端 AI 总结生成/润色（仅在未配置「我的提示词」或用户主动点击「重新生成」时使用）
 async function requestDispAIDraft(items, userNote, mode, seq) {
-  if (!items.length && !userNote) {
+  const includeBg = !!document.getElementById('dispIncludeBg')?.checked;
+  if (!items.length && !userNote && !includeBg) {
     setDispAILoading(false);
     return;
   }
   const aiBtn = document.getElementById('dispAiDraftBtn');
   if (aiBtn) aiBtn.disabled = true;
   state.dispDraftAIState = 'loading';
-  setDispAILoading(true, mode === 'polish' ? 'AI 正在润色为自然口语…' : 'AI 正在总结所选条目…');
+  setDispAILoading(true, mode === 'polish' ? 'AI 正在润色为自然口语…' : 'AI 正在总结生成…');
   renderDispPromptSource();
   try {
     const { json } = await apiFetch('/api/dispatch-prompt-draft', {
       method: 'POST',
-      timeout: 18000,
+      timeout: 22000,
       body: JSON.stringify({
         source_items: items.map(it => ({ list_id: it.list_id, record_id: it.record_id, title: it.title || '' })),
         user_note: userNote || '',
         mode: mode || 'generate',
+        include_background: includeBg,
       }),
     });
     if (el.dispatchModal.style.display !== 'flex') return;
@@ -6231,11 +6235,13 @@ function bindDispPicker() {
   document.getElementById('dispAiDraftBtn')?.addEventListener('click', () => {
     const items = state.dispItems || [];
     const cur = (el.dispPrompt?.value || '').trim();
-    if (!items.length && !cur) {
-      showToast('请先选择条目或输入几句初步想法', 'info');
+    const usePolish = !!state.dispPromptTouched && !!cur;
+    const includeBg = !!document.getElementById('dispIncludeBg')?.checked;
+    if (!items.length && !cur && !includeBg) {
+      showToast('请先选择条目、勾选带上项目背景，或先写几句想法', 'info');
       return;
     }
-    void requestDispAIDraft(items, cur, cur ? 'polish' : 'generate', (state.dispDraftSeq = (state.dispDraftSeq || 0) + 1));
+    void requestDispAIDraft(items, usePolish ? cur : '', usePolish ? 'polish' : 'generate', (state.dispDraftSeq = (state.dispDraftSeq || 0) + 1));
   });
   document.getElementById('dispStructToNatural')?.addEventListener('click', () => {
     const items = state.dispItems || [];
@@ -6390,28 +6396,50 @@ function closeDispatchModal() {
   el.dispatchModal.style.display = 'none';
 }
 
-async function appendProjectBackgroundBrief(event) {
-  const button = event.currentTarget;
-  const request = state.dispBackgroundRequest;
-  button.disabled = true;
-  button.textContent = '正在整理项目背景…';
+async function onDispIncludeBgChange(event) {
+  const chk = event.currentTarget;
+  const items = state.dispItems || [];
+  const eff = effectivePromptTpl(dispMenuId());
+  const useAIAuto = !state.dispPromptTouched && eff.source !== 'mine';
+  if (useAIAuto) {
+    const seq = (state.dispDraftSeq = (state.dispDraftSeq || 0) + 1);
+    if (items.length > 0 || chk.checked) {
+      void requestDispAIDraft(items, '', 'generate', seq);
+    } else {
+      setDispAILoading(false);
+      el.dispPrompt.value = '';
+      renderDispPromptSource();
+    }
+    return;
+  }
+  if (!chk.checked) {
+    if (state.dispBgAppendedText && el.dispPrompt?.value.includes(state.dispBgAppendedText)) {
+      el.dispPrompt.value = el.dispPrompt.value.replace(state.dispBgAppendedText, '').trim();
+      state.dispBgAppendedText = '';
+    }
+    return;
+  }
+  const request = (state.dispBackgroundRequest = (state.dispBackgroundRequest || 0) + 1);
+  chk.disabled = true;
   try {
-    const {json} = await apiFetch('/api/project-background-brief', {method: 'POST', timeout: 34000});
+    const { json } = await apiFetch('/api/project-background-brief', { method: 'POST', timeout: 34000 });
     if (request !== state.dispBackgroundRequest || el.dispatchModal.style.display !== 'flex') return;
     if (json.code !== 0) throw new Error(json.msg || '无法整理项目背景');
-    if (json.data?.brief) {
+    if (json.data?.brief && chk.checked) {
       const prefix = el.dispPrompt.value.trim() ? '\n\n参考背景：' : '参考背景：';
-      el.dispPrompt.value += prefix + json.data.brief;
+      const seg = prefix + json.data.brief;
+      state.dispBgAppendedText = seg;
+      el.dispPrompt.value += seg;
       state.dispPromptTouched = true;
       checkDispPromptStructure();
     }
   } catch (err) {
-    if (request === state.dispBackgroundRequest && el.dispatchModal.style.display === 'flex') showToast(err.message, 'error');
-  } finally {
-    if (request === state.dispBackgroundRequest) {
-      button.disabled = false;
-      button.textContent = '加入项目背景';
+    if (request === state.dispBackgroundRequest && el.dispatchModal.style.display === 'flex') {
+      chk.checked = false;
+      showToast(err.message, 'error');
     }
+  } finally {
+    if (request === state.dispBackgroundRequest) chk.disabled = false;
   }
 }
 
