@@ -1083,7 +1083,8 @@ async function init() {
     loadConvPins(),
     loadBitableFields(),
     loadLists(),
-    loadListItems(),
+    // AllListItemsForViewer scans EVERY source table. Load on demand when
+    // opening task bindings/pickers instead of multiplying cold-login calls.
   ]);
   await Promise.allSettled([tasksPromise, conversationsPromise]);
   void extras.then(() => {
