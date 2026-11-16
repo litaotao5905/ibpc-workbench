@@ -110,6 +110,11 @@ code, .mono { font-family: var(--font-mono); }
 .text-weak { color: var(--text-3); font-size: var(--fs-small); }
 .text-danger { color: var(--danger-text); font-weight: 500; }
 .text-success { color: var(--success); }
+.status-error,
+[role="status"].is-error {
+  color: var(--danger-text);
+  font-weight: 500;
+}
 
 /* ---------- 3. 通用组件 ---------- */
 .btn {

@@ -13,7 +13,6 @@ import (
 	"time"
 
 	"ibpc-workbench/service"
-"ibpc-workbench/model"
 )
 
 func (h *Handler) handleNewListRecord(w http.ResponseWriter, r *http.Request, id string) {
@@ -41,14 +40,27 @@ func (h *Handler) handleNewListRecord(w http.ResponseWriter, r *http.Request, id
 	if r.MultipartForm != nil {
 		attachmentField = r.FormValue("attachment_field")
 	}
-    if u:=userFrom(r);u!=nil&&!h.svc.ViewerScopeMockMode() {
-      visible,scopeErr:=h.svc.ViewerSourceSnapshotUnderActor(u.OpenID,id)
-      if scopeErr!=nil{h.viewerScopeError(w,scopeErr);return}
-      allowed:=map[string]bool{}
-      for _,field:=range visible.Fields{allowed[field.Name]=true}
-      for name:=range req.Fields {if !allowed[name]{h.error(w,403,"无权新增该字段");return}}
-      if attachmentField!=""&&!allowed[attachmentField]{h.error(w,403,"无权上传到该字段");return}
-    }
+	if u := userFrom(r); u != nil && !h.svc.ViewerScopeMockMode() {
+		visible, scopeErr := h.svc.ViewerSourceSnapshotUnderActor(u.OpenID, id)
+		if scopeErr != nil {
+			h.viewerScopeError(w, scopeErr)
+			return
+		}
+		allowed := map[string]bool{}
+		for _, field := range visible.Fields {
+			allowed[field.Name] = true
+		}
+		for name := range req.Fields {
+			if !allowed[name] {
+				h.error(w, 403, "无权新增该字段")
+				return
+			}
+		}
+		if attachmentField != "" && !allowed[attachmentField] {
+			h.error(w, 403, "无权上传到该字段")
+			return
+		}
+	}
 	record, err := h.svc.CreateListRecordWithAttachments(id, req.ClientToken, req.Fields, attachmentField, files)
 	if err != nil {
 		h.listRecordError(w, err)
@@ -58,12 +70,6 @@ func (h *Handler) handleNewListRecord(w http.ResponseWriter, r *http.Request, id
 }
 
 func (h *Handler) handleListAIAssist(w http.ResponseWriter, r *http.Request, id string) {
-    // The legacy assistant reads the shared administrator schema. Until it is
-    // migrated to a per-user snapshot, deny member access rather than leak columns.
-    if u:=userFrom(r);u!=nil&&u.Role!=model.RoleAdmin&&!h.svc.ViewerScopeMockMode(){
-      h.error(w,http.StatusForbidden,"该功能正在适配飞书字段权限，暂不向普通成员开放");return
-    }
-
 	if r.Method != http.MethodPost {
 		h.error(w, http.StatusMethodNotAllowed, "Method not allowed")
 		return
@@ -88,8 +94,17 @@ func (h *Handler) handleListAIAssist(w http.ResponseWriter, r *http.Request, id 
 	}
 	ctx, cancel := context.WithTimeout(r.Context(), 170*time.Second)
 	defer cancel()
-	fields, err := h.svc.AssistListRecordWithAttachments(ctx, id, req.Text, files, req.History...)
+	var fields map[string]string
+	if u := userFrom(r); u != nil && !h.svc.ViewerScopeMockMode() {
+		fields, err = h.svc.AssistListRecordForViewer(ctx, u.OpenID, id, req.Text, files, req.History...)
+	} else {
+		fields, err = h.svc.AssistListRecordWithAttachments(ctx, id, req.Text, files, req.History...)
+	}
 	if err != nil {
+		if errors.Is(err, service.ErrViewerAuthRequired) || errors.Is(err, service.ErrViewerDataUnavailable) {
+			h.viewerScopeError(w, err)
+			return
+		}
 		h.listRecordError(w, err)
 		return
 	}

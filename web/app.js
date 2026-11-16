@@ -6362,12 +6362,13 @@ async function loadProjectDevDoc() {
     pc.doc = json.data || {exists: false};
     renderProjectDevDoc();
   } catch (err) {
-    if (id === pcProjectId()) document.getElementById('pcDevDocStatus').textContent = err.message;
+    if (id === pcProjectId()) setStatusMessage('pcDevDocStatus', err.message, true);
   }
 }
 
 function renderProjectDevDoc() {
   const status = document.getElementById('pcDevDocStatus');
+  if (status) status.classList.remove('is-error');
   const input = document.getElementById('pcDevDocURL');
   const save = document.getElementById('pcDevDocSave');
   const current = pc.doc?.exists && !pc.doc.from_history;
@@ -7649,7 +7650,7 @@ function glOpenEdit(recordId = '', definition = glDef(gl.id), data = gl.data) {
   document.getElementById('glAssistDrop').hidden = !!recordId;
   document.getElementById('glAttachmentField').replaceChildren(...attachmentFields.map(f => new Option(f.name, f.name)));
   document.getElementById('glAssistText').value = '';
-  document.getElementById('glAssistStatus').textContent = '';
+  setStatusMessage('glAssistStatus', '', false);
   document.getElementById('glAssistRun').disabled = false;
   const title = rec?.fields?.[glTitleField(def, data?.fields || [])] || def.name;
   document.getElementById('glEditTitle').textContent = rec ? `编辑：${title}` : `新建条目 · ${def.name}`;
@@ -7743,6 +7744,13 @@ function glRenderAttachments(preferDefault = false) {
   document.getElementById('glAssistPreviews').replaceChildren(...nodes);
 }
 
+function setStatusMessage(elOrId, text = '', isError = false) {
+  const target = typeof elOrId === 'string' ? document.getElementById(elOrId) : elOrId;
+  if (!target) return;
+  target.textContent = text || '';
+  target.classList.toggle('is-error', !!(text && isError));
+}
+
 function glAddAttachments(files) {
   if (!glEditState.listId || glEditState.recordId || glEditState.saving) return;
   const status = document.getElementById('glAssistStatus');
@@ -7752,7 +7760,7 @@ function glAddAttachments(files) {
   const combined = [...existing, ...next];
   if (combined.length > 5 || combined.some(file => file.size === 0) ||
       combined.reduce((total, file) => total + file.size, 0) > 20 * 1024 * 1024) {
-    status.textContent = '最多添加 5 个非空附件，合计不能超过 20 MB';
+    setStatusMessage(status, '最多添加 5 个非空附件，合计不能超过 20 MB', true);
     return;
   }
   const previewTypes = new Set(['image/png', 'image/jpeg', 'image/gif', 'image/webp']);
@@ -7762,7 +7770,7 @@ function glAddAttachments(files) {
   glEditState.clientToken = '';
   glRenderPendingAttachments();
   const hasField = document.getElementById('glAttachmentField').options.length > 0;
-  status.textContent = hasField ? '已暂存到左侧待识别区，点击「识别并填入」后归入右侧附件字段' : '该清单没有附件字段，文件可用于识别，保存时需先移除';
+  setStatusMessage(status, hasField ? '已暂存到左侧待识别区，点击「识别并填入」后归入右侧附件字段' : '该清单没有附件字段，文件可用于识别，保存时需先移除', false);
 }
 
 function glAttachmentBody(values, extraEntries = []) {
@@ -7793,20 +7801,23 @@ async function glAssistEdit() {
   const pendingSnap = [...glEditState.pendingFiles];
   const hasInput = text || pendingSnap.length > 0 || glEditState.files.length > 0;
   if (!hasInput || !listId || btn.disabled || glEditState.saving) {
-    if (!hasInput) status.textContent = '填写需求描述或添加附件';
+    if (!hasInput) setStatusMessage(status, '填写需求描述或添加附件', true);
     return;
   }
   const inputs = [...document.querySelectorAll('#glEditBody [data-gledit-name]')];
   const before = inputs.map(input => input.value);
   btn.disabled = true;
   aiFormChat('glAssistChat', 'user', text || '识别已添加的附件');
-  status.textContent = '正在识别字段…';
+  setStatusMessage(status, '正在识别字段…', false);
   try {
-    const {json} = await apiFetch('/api/lists/' + encodeURIComponent(listId) + '/ai-assist', {
+    const {status: httpStatus, json} = await apiFetch('/api/lists/' + encodeURIComponent(listId) + '/ai-assist', {
       method: 'POST', timeout: 175000, body: glAttachmentBody({text: text || '请识别附件中当前标注的内容', history: glEditState.history}, pendingSnap),
     });
     if (generation !== glEditState.generation || glEditState.saving) return;
-    if (json.code !== 0) throw new Error(json.msg || 'AI 识别失败');
+    if (json.code !== 0) {
+      handleNeedAuth(httpStatus, json, 'AI 智能填单');
+      throw new Error(json.msg || 'AI 识别失败');
+    }
     let filled = 0;
     const fields = json.data?.fields || {};
     inputs.forEach((input, index) => {
@@ -7824,13 +7835,14 @@ async function glAssistEdit() {
       glRenderPendingAttachments();
       glRenderAttachments(!hadRightFiles);
     }
-    status.textContent = filled ? '已回填 ' + filled + ' 个字段，请核对后保存' : '没有可回填的字段，可补充描述后重试';
+    const doneText = filled ? '已回填 ' + filled + ' 个字段，请核对后保存' : '没有可回填的字段，可补充描述后重试';
+    setStatusMessage(status, doneText, false);
     glEditState.history.push({role: 'user', content: text || '识别已添加的附件'}, {role: 'assistant', content: JSON.stringify(fields)});
     glEditState.history = glEditState.history.slice(-18);
-    aiFormChat('glAssistChat', 'assistant', status.textContent);
+    aiFormChat('glAssistChat', 'assistant', doneText);
     document.getElementById('glAssistText').value = '';
   } catch (error) {
-    if (generation === glEditState.generation) status.textContent = error.message;
+    if (generation === glEditState.generation) setStatusMessage(status, error.message, true);
   } finally {
     if (generation === glEditState.generation) btn.disabled = false;
   }
@@ -8044,7 +8056,7 @@ function bindGenericLists() {
     if (removed?.preview) URL.revokeObjectURL(removed.preview);
     glEditState.clientToken = '';
     glRenderPendingAttachments();
-    if (!glEditState.pendingFiles.length && !glEditState.files.length) document.getElementById('glAssistStatus').textContent = '';
+    if (!glEditState.pendingFiles.length && !glEditState.files.length) setStatusMessage('glAssistStatus', '', false);
   });
   document.getElementById('glAssistPreviews')?.addEventListener('click', event => {
     const button = event.target.closest('[data-remove-attachment]');
@@ -8053,7 +8065,7 @@ function bindGenericLists() {
     if (removed?.preview) URL.revokeObjectURL(removed.preview);
     glEditState.clientToken = '';
     glRenderAttachments();
-    if (!glEditState.pendingFiles.length && !glEditState.files.length) document.getElementById('glAssistStatus').textContent = '';
+    if (!glEditState.pendingFiles.length && !glEditState.files.length) setStatusMessage('glAssistStatus', '', false);
   });
   document.getElementById('glAttachmentField')?.addEventListener('change', () => { glEditState.clientToken = ''; });
   const search = document.getElementById('glSearch');
@@ -8294,7 +8306,7 @@ function bindConversationSummary() {
       if (chosenField) body.summary_field = chosenField;
     }
     busy = action;
-    status.textContent = action === 'generate' ? '正在读取话题消息并生成总结…' : '正在写入多维表格…';
+    setStatusMessage(status, action === 'generate' ? '正在读取话题消息并生成总结…' : '正在写入多维表格…', false);
     update();
     try {
       const url = '/api/conversations/' + encodeURIComponent(convId) + '/summary';
@@ -8305,7 +8317,7 @@ function bindConversationSummary() {
         text.value = json.data.summary;
         aiFormChat('conversationSummaryChat', 'assistant', text.value);
         document.getElementById('conversationSummaryInstructions').value = '';
-        status.textContent = '';
+        setStatusMessage(status, '', false);
       } else {
         dialog.close();
         showToast('会话总结已写入多维表格', 'success');
@@ -8313,7 +8325,7 @@ function bindConversationSummary() {
         else if (gl.id === selected.listId) void glFetch();
       }
     } catch (error) {
-      if (request === requestId && dialog.open) status.textContent = error.message;
+      if (request === requestId && dialog.open) setStatusMessage(status, error.message, true);
     } finally {
       if (request === requestId) {
         busy = '';
@@ -8332,7 +8344,7 @@ function bindConversationSummary() {
     }
     convId = conv.id;
     busy = '';
-    status.textContent = '';
+    setStatusMessage(status, '', false);
     text.value = '';
     document.getElementById('conversationSummaryInstructions').value = '';
     document.getElementById('conversationSummaryChat').replaceChildren();

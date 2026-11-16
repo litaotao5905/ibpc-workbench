@@ -87,12 +87,16 @@ async function openFilePreview(file, kind) {
   body.replaceChildren();
   toolbar.replaceChildren();
   status.textContent = '正在加载预览…';
+  status.classList.remove('is-error');
   previewController?.abort();
   const controller = new AbortController();
   previewController = controller;
   const {signal} = controller;
   const deadline = setTimeout(() => {
-    if (!signal.aborted) status.textContent = '文件预览超时，可以下载原文件';
+    if (!signal.aborted) {
+      status.textContent = '文件预览超时，可以下载原文件';
+      status.classList.add('is-error');
+    }
     controller.abort();
   }, 90000);
   if (!modal.open) modal.showModal();
@@ -110,6 +114,7 @@ async function openFilePreview(file, kind) {
       frame.src = url;
       body.replaceChildren(frame);
       status.textContent = '';
+      status.classList.remove('is-error');
       return;
     }
     if (kind === 'text') {
@@ -121,13 +126,19 @@ async function openFilePreview(file, kind) {
     if (signal.aborted) return;
     if (kind === 'docx') {
       await renderPreviewWord(body, buffer, file.name, signal);
-      if (!signal.aborted) status.textContent = '';
+      if (!signal.aborted) {
+        status.textContent = '';
+        status.classList.remove('is-error');
+      }
       return;
     }
     await loadPreviewLibrary('/vendor/xlsx.full.min.js');
     if (!signal.aborted) renderPreviewSheet(body, toolbar, status, buffer);
   } catch (err) {
-    if (!signal.aborted) status.textContent = err.message || '无法预览，可以下载原文件';
+    if (!signal.aborted) {
+      status.textContent = err.message || '无法预览，可以下载原文件';
+      status.classList.add('is-error');
+    }
   } finally {
     clearTimeout(deadline);
   }

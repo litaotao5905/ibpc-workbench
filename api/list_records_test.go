@@ -23,19 +23,20 @@ func TestListRecordCreateAndAIAssist(t *testing.T) {
 	var creates atomic.Int32
 	remote := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		w.Header().Set("Content-Type", "application/json")
-        // The new scope gate requires an actual user-token GET before any write.
-        if r.Method==http.MethodGet {
-          switch {
-          case strings.HasSuffix(r.URL.Path,"/tables"):
-            fmt.Fprint(w,`{"code":0,"data":{"items":[]}}`)
-          case strings.HasSuffix(r.URL.Path,"/fields"):
-            fmt.Fprint(w,`{"code":0,"data":{"items":[{"field_name":"标题","type":1},{"field_name":"数量","type":2},{"field_name":"日期","type":5},{"field_name":"优先级","type":3,"property":{"options":[{"name":"高"},{"name":"低"}]}},{"field_name":"公式列","type":20}]}}`)
-          case strings.HasSuffix(r.URL.Path,"/records"):
-            fmt.Fprint(w,`{"code":0,"data":{"items":[]}}`)
-          default:http.NotFound(w,r)
-          }
-          return
-        }
+		// The new scope gate requires an actual user-token GET before any write.
+		if r.Method == http.MethodGet {
+			switch {
+			case strings.HasSuffix(r.URL.Path, "/tables"):
+				fmt.Fprint(w, `{"code":0,"data":{"items":[]}}`)
+			case strings.HasSuffix(r.URL.Path, "/fields"):
+				fmt.Fprint(w, `{"code":0,"data":{"items":[{"field_name":"标题","type":1},{"field_name":"数量","type":2},{"field_name":"日期","type":5},{"field_name":"优先级","type":3,"property":{"options":[{"name":"高"},{"name":"低"}]}},{"field_name":"公式列","type":20}]}}`)
+			case strings.HasSuffix(r.URL.Path, "/records"):
+				fmt.Fprint(w, `{"code":0,"data":{"items":[]}}`)
+			default:
+				http.NotFound(w, r)
+			}
+			return
+		}
 		switch r.URL.Path {
 		case "/chat/completions":
 			var input struct{ Messages []service.ChatMessage }
@@ -130,18 +131,19 @@ func TestListRecordAttachmentDraftAndSave(t *testing.T) {
 	var assists, uploads, creates atomic.Int32
 	remote := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		w.Header().Set("Content-Type", "application/json")
-        if r.Method==http.MethodGet {
-          switch {
-          case strings.HasSuffix(r.URL.Path,"/tables"):
-            fmt.Fprint(w,`{"code":0,"data":{"items":[]}}`)
-          case strings.HasSuffix(r.URL.Path,"/fields"):
-            fmt.Fprint(w,`{"code":0,"data":{"items":[{"field_name":"标题","type":1},{"field_name":"截图","type":17}]}}`)
-          case strings.HasSuffix(r.URL.Path,"/records"):
-            fmt.Fprint(w,`{"code":0,"data":{"items":[]}}`)
-          default:http.NotFound(w,r)
-          }
-          return
-        }
+		if r.Method == http.MethodGet {
+			switch {
+			case strings.HasSuffix(r.URL.Path, "/tables"):
+				fmt.Fprint(w, `{"code":0,"data":{"items":[]}}`)
+			case strings.HasSuffix(r.URL.Path, "/fields"):
+				fmt.Fprint(w, `{"code":0,"data":{"items":[{"field_name":"标题","type":1},{"field_name":"截图","type":17}]}}`)
+			case strings.HasSuffix(r.URL.Path, "/records"):
+				fmt.Fprint(w, `{"code":0,"data":{"items":[]}}`)
+			default:
+				http.NotFound(w, r)
+			}
+			return
+		}
 		switch r.URL.Path {
 		case "/chat/completions":
 			assists.Add(1)
@@ -268,5 +270,110 @@ func TestListRecordAttachmentDraftAndSave(t *testing.T) {
 	}
 	if uploads.Load() != 3 || creates.Load() != 2 || len(store.GetListCache(list.ID).Records) != 1 {
 		t.Fatalf("retry should reuse uploads and cache one record, got %d uploads and %d create calls", uploads.Load(), creates.Load())
+	}
+}
+
+func TestListAIAssistUsesMemberVisibleFieldsOnly(t *testing.T) {
+	remote := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("Content-Type", "application/json")
+		if r.Method == http.MethodGet {
+			auth := r.Header.Get("Authorization")
+			switch {
+			case strings.HasSuffix(r.URL.Path, "/tables"):
+				fmt.Fprint(w, `{"code":0,"data":{"items":[]}}`)
+			case strings.HasSuffix(r.URL.Path, "/fields"):
+				if auth != "Bearer tok-member" {
+					w.WriteHeader(403)
+					fmt.Fprint(w, `{"code":1254302,"msg":"forbidden"}`)
+					return
+				}
+				// Member only sees 标题 and 状态(待处理), NOT 管理员隐藏列 or option 已关闭.
+				fmt.Fprint(w, `{"code":0,"data":{"items":[{"field_name":"标题","type":1},{"field_name":"状态","type":3,"property":{"options":[{"name":"待处理"}]}}]}}`)
+			case strings.HasSuffix(r.URL.Path, "/records"):
+				fmt.Fprint(w, `{"code":0,"data":{"items":[]}}`)
+			default:
+				http.NotFound(w, r)
+			}
+			return
+		}
+		if r.URL.Path == "/chat/completions" {
+			var input struct{ Messages []service.ChatMessage }
+			if err := json.NewDecoder(r.Body).Decode(&input); err != nil || len(input.Messages) < 2 {
+				t.Errorf("invalid model payload: %v", err)
+				w.WriteHeader(400)
+				return
+			}
+			userPrompt := input.Messages[1].Content
+			if strings.Contains(userPrompt, "管理员隐藏列") || strings.Contains(userPrompt, "已关闭") {
+				t.Errorf("member AI prompt leaked hidden admin column/option: %s", userPrompt)
+			}
+			if !strings.Contains(userPrompt, "待处理") {
+				t.Errorf("member AI prompt missing visible option: %s", userPrompt)
+			}
+			_ = json.NewEncoder(w).Encode(map[string]any{"choices": []any{map[string]any{"message": map[string]string{
+				"content": `{"标题":"成员可见报错","状态":"待处理","管理员隐藏列":"泄露值"}`,
+			}}}})
+			return
+		}
+		http.NotFound(w, r)
+	}))
+	defer remote.Close()
+
+	dir := t.TempDir()
+	cfg := &config.AppConfig{Server: config.ServerConfig{DataDir: dir}, Feishu: config.FeishuConfig{BaseURL: remote.URL}}
+	store, err := storage.NewStore(dir)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := store.SaveAIConfig(model.AIConfig{BaseURL: remote.URL, APIKey: "k", Model: "m"}); err != nil {
+		t.Fatal(err)
+	}
+	memberID := "ou_member_assist_1"
+	if _, err := store.UpsertWorkbenchUser(memberID, "成员A", model.RoleMember); err != nil {
+		t.Fatal(err)
+	}
+	if err := store.SaveUserAuth(&model.FeishuUserAuth{OpenID: memberID, AccessToken: "tok-member", ExpiresAt: time.Now().Add(time.Hour)}); err != nil {
+		t.Fatal(err)
+	}
+	list, err := store.CreateListDef(model.ListDef{Name: "问题清单", Editable: true, AppToken: "appM", TableID: "tblM"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	// Shared admin cache contains hidden column & option that member must never see.
+	adminFields := []model.ListField{
+		{Name: "标题", Type: 1},
+		{Name: "状态", Type: 3, Options: []string{"待处理", "已关闭"}},
+		{Name: "管理员隐藏列", Type: 1},
+	}
+	if err := store.SaveListData(list.ID, adminFields, nil, time.Now()); err != nil {
+		t.Fatal(err)
+	}
+
+	h := NewHandler(cfg, service.NewWorkbenchService(cfg, store))
+	h.assumeUser = &model.WorkbenchUser{OpenID: memberID, Name: "成员A", Role: model.RoleMember}
+	mux := http.NewServeMux()
+	h.RegisterRoutes(mux)
+
+	w := do(mux, http.MethodPost, "/api/lists/"+list.ID+"/ai-assist", `{"text":"页面打不开"}`, nil)
+	if w.Code != http.StatusOK {
+		t.Fatalf("expected member ai-assist 200, got %d %s", w.Code, w.Body.String())
+	}
+	if got := str(getPath(t, w, "data", "fields", "标题")); got != "成员可见报错" {
+		t.Fatalf("unexpected 标题: %q", got)
+	}
+	if got := str(getPath(t, w, "data", "fields", "状态")); got != "待处理" {
+		t.Fatalf("unexpected 状态: %q", got)
+	}
+	if strings.Contains(w.Body.String(), "管理员隐藏列") {
+		t.Fatalf("response leaked hidden column: %s", w.Body.String())
+	}
+
+	// Unauthenticated Feishu personal token fails closed with 401 need_auth.
+	if err := store.DeleteUserAuth(memberID); err != nil {
+		t.Fatal(err)
+	}
+	w2 := do(mux, http.MethodPost, "/api/lists/"+list.ID+"/ai-assist", `{"text":"页面打不开"}`, nil)
+	if w2.Code != http.StatusUnauthorized {
+		t.Fatalf("expected 401 when member has no Feishu auth, got %d %s", w2.Code, w2.Body.String())
 	}
 }

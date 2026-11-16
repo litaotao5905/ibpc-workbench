@@ -159,6 +159,33 @@ func (s *WorkbenchService) AssistListRecordWithAttachments(ctx context.Context, 
 	if err != nil {
 		return nil, err
 	}
+	return s.assistListRecord(ctx, def, fields, input, files, history...)
+}
+
+// AssistListRecordForViewer runs AI field extraction using only the fields and options
+// visible to the authenticated Feishu user, never consulting the shared administrator cache.
+func (s *WorkbenchService) AssistListRecordForViewer(ctx context.Context, openID, id, input string, files []ListAttachment, history ...ChatMessage) (map[string]string, error) {
+	if s.cfg.Snapshot().Server.Mock {
+		return s.AssistListRecordWithAttachments(ctx, id, input, files, history...)
+	}
+	def := s.store.GetListDef(id)
+	if def == nil {
+		return nil, ErrListNotFound
+	}
+	if !def.Editable {
+		return nil, ErrListNotEditable
+	}
+	visible, err := s.ListDataForViewer(id, openID, false, false)
+	if err != nil {
+		return nil, err
+	}
+	if len(visible.Fields) == 0 {
+		return nil, fmt.Errorf("%w：请先同步清单字段", ErrListRecordInput)
+	}
+	return s.assistListRecord(ctx, def, visible.Fields, input, files, history...)
+}
+
+func (s *WorkbenchService) assistListRecord(ctx context.Context, def *model.ListDef, fields []model.ListField, input string, files []ListAttachment, history ...ChatMessage) (map[string]string, error) {
 	input = strings.TrimSpace(input)
 	if utf8.RuneCountInString(input) > 8000 || (input == "" && len(files) == 0) {
 		return nil, fmt.Errorf("%w：请填写至多 8000 字的描述或添加附件", ErrListRecordInput)
