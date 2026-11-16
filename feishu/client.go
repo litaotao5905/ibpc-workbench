@@ -117,6 +117,10 @@ func IsPermissionError(err error) bool {
 	return errors.As(err, &apiErr) && apiErr.HTTPStatus == http.StatusForbidden
 }
 
+// IsUserTokenInvalidError lets identity-bound callers retry once through the
+// regular personal-token refresh path instead of treating expiry as no membership.
+func IsUserTokenInvalidError(err error) bool { return isTokenInvalidErr(err) }
+
 // IsBitableNotFound identifies resource access hidden behind a Feishu 404.
 // Such responses are never treated as transient network failures.
 func IsBitableNotFound(err error) bool {
