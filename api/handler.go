@@ -333,10 +333,19 @@ func (h *Handler) guard(next http.HandlerFunc, public bool) http.HandlerFunc {
           var membershipErr error
           if h.checkChatMember!=nil {membershipErr=h.checkChatMember(user.OpenID,groupID)} else {membershipErr=h.svc.RequireChatMember(user.OpenID,groupID)}
           if err:=membershipErr;err!=nil{
+            w.Header().Set("Cache-Control","private, no-store")
             if errors.Is(err,service.ErrNotChatMember){
               h.error(w,http.StatusForbidden,"当前账号不在该飞书群，无法查看或操作会话");return
             }
-            h.error(w,http.StatusServiceUnavailable,"暂时无法核实飞书群成员身份，请重新授权或稍后重试");return
+            if errors.Is(err,service.ErrChatMembershipNeedsAuth){
+              h.json(w,http.StatusUnauthorized,map[string]any{"code":codeNeedAuth,"need_auth":true,
+                "msg":"当前账号缺少有效的飞书个人授权，请在个人中心重新授权后再查看会话"});return
+            }
+            if errors.Is(err,service.ErrChatMembershipAppScope){
+              h.error(w,http.StatusServiceUnavailable,
+                "应用缺少飞书群信息或群成员查询权限，请管理员检查开放平台权限并重新发布应用");return
+            }
+            h.error(w,http.StatusServiceUnavailable,"飞书群成员身份暂时无法验证，请检查飞书服务或稍后重试");return
           }
         }
 		// 只读本地数据不能排在飞书令牌锁后面。后台同步（开发清单、话题消息、新消息检查）会占着这把锁打飞书。
