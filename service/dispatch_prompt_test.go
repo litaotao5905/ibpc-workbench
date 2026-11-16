@@ -12,7 +12,7 @@ import (
 	"ibpc-workbench/model"
 )
 
-func TestDispatchPromptDraft_AIGeneratedAndPreservesIDs(t *testing.T) {
+func TestDispatchPromptDraft_AIGeneratedJSONTitleAndPreservesIDs(t *testing.T) {
 	svc, store := newMockService(t)
 	var seenPrompt string
 	remote := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
@@ -26,11 +26,11 @@ func TestDispatchPromptDraft_AIGeneratedAndPreservesIDs(t *testing.T) {
 			}
 		}
 		w.Header().Set("Content-Type", "application/json")
-		// Intentionally omit rec_B and include stray 【...】 tag to verify sanitizer + missing ID repair
+		// Test fenced JSON, oversized title (>20 runes) clamped cleanly, and missing rec_B repaired
 		_ = json.NewEncoder(w).Encode(map[string]any{
 			"choices": []any{map[string]any{
 				"message": map[string]any{
-					"content": "【协同请求】请帮我核对筛选条件与导出枚举（rec_A），先从列表接口排查。",
+					"content": "```json\n{\"title\":\"这是一个超过二十个字的超级冗长会话标题测试截取逻辑\",\"prompt\":\"【协同请求】请帮我核对筛选条件与导出枚举（rec_A），先从列表接口排查。\"}\n```",
 				},
 			}},
 		})
@@ -57,6 +57,9 @@ func TestDispatchPromptDraft_AIGeneratedAndPreservesIDs(t *testing.T) {
 	res := svc.BuildDispatchPromptDraft(context.Background(), testMemberA, snaps, "", "generate")
 	if !res.AIUsed || res.ItemCount != 2 {
 		t.Fatalf("expected AIUsed=true and ItemCount=2, got %+v", res)
+	}
+	if len([]rune(res.Title)) == 0 || len([]rune(res.Title)) > 20 {
+		t.Fatalf("expected title 1..20 runes, got %d (%q)", len([]rune(res.Title)), res.Title)
 	}
 	if strings.Contains(res.Prompt, "【") || strings.Contains(res.Prompt, "】") {
 		t.Fatalf("sanitized prompt should strip 【...】 tags: %s", res.Prompt)

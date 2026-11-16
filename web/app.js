@@ -5700,8 +5700,8 @@ async function pollConversationList() {
 function updateDispTitleCounter() {
   if (!el.dispConvTitle || !el.dispTitleCounter) return;
   const len = Array.from(el.dispConvTitle.value).length;
-  el.dispTitleCounter.textContent = `${len}/80 字`;
-  el.dispTitleCounter.classList.toggle('is-over', len > 80);
+  el.dispTitleCounter.textContent = `${len}/20 字`;
+  el.dispTitleCounter.classList.toggle('is-over', len > 20);
 }
 
 // 从任务中智能提取 FS 功能文档链接
@@ -5920,6 +5920,10 @@ async function requestDispAIDraft(items, userNote, mode, seq) {
       return;
     }
     const d = json.data || {};
+    if (d.title && !state.dispTitleTouched) {
+      el.dispConvTitle.value = truncRunes(d.title, 20);
+      updateDispTitleCounter();
+    }
     if (d.prompt) {
       el.dispPrompt.value = d.prompt;
       state.dispStructIgnored = false;
@@ -5963,7 +5967,7 @@ function applyDispatchDefaults() {
       updateModalPromptForTask(items[0].record_id);
     } else if (items.length === 1) {
       const it = items[0];
-      el.dispConvTitle.value = truncRunes(it.title || listNameOf(it.list_id), 80);
+      el.dispConvTitle.value = truncRunes(it.title || listNameOf(it.list_id), 20);
       if (el.dispPromptLabel) el.dispPromptLabel.textContent = '想让我做什么：';
       const eff = effectivePromptTpl(it.list_id);
       if (eff.source === 'mine' && eff.tpl) {
@@ -6320,7 +6324,7 @@ async function handleConfirmDispatch() {
     return;
   }
   if (Array.from(convTitle).length > 20) {
-    showToast('会话主题不能超过 80 个字（飞书群话题规范）', 'error');
+    showToast('会话主题不能超过 20 个字', 'error');
     return;
   }
 
