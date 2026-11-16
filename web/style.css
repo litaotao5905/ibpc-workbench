@@ -3189,6 +3189,7 @@ a.gl-field-button:hover { color: var(--primary); border-color: var(--primary); }
   background-size: 200% 100%;
   animation: dispShimmer 1.4s ease-in-out infinite;
 }
+.disp-prompt-wrap.is-ai-loading textarea::placeholder { color: transparent; }
 .disp-ai-loading {
   position: absolute; inset: 0; border-radius: 6px;
   display: flex; align-items: center; justify-content: center; gap: 8px;

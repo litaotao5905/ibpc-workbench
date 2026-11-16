@@ -5849,7 +5849,12 @@ function openDispatchModal(opts = {}) {
   state.dispBackgroundRequest = (state.dispBackgroundRequest || 0) + 1;
   el.dispatchModal.style.display = 'flex';
   checkDispPromptStructure();
-  setTimeout(() => { el.dispConvTitle.focus(); el.dispConvTitle.select(); }, 0);
+  setTimeout(() => {
+    if (el.dispConvTitle && el.dispConvTitle.value) {
+      el.dispConvTitle.focus();
+      el.dispConvTitle.select();
+    }
+  }, 0);
 }
 
 // 兼容旧调用：来源模式已改为预选标签
