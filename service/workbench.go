@@ -820,11 +820,14 @@ func (s *WorkbenchService) DispatchTask(actor Actor, req model.DispatchTaskReq) 
 				userContent = fmt.Sprintf("请帮我推进「%s」。", task.Title)
 			}
 		}
-		if secureDoc != nil && strings.TrimSpace(secureDoc.DocToken) != "" {
+	}
+	if secureDoc != nil && strings.TrimSpace(secureDoc.DocToken) != "" {
+		docID := strings.TrimSpace(secureDoc.DocToken)
+		if !strings.Contains(userContent, docID) {
 			if names := s.repoNames(actor, req.RepoIDs); len(names) > 0 {
-				userContent += fmt.Sprintf("\n\n涉及仓库：%s，开发连接信息见文档：%s", strings.Join(names, "、"), strings.TrimSpace(secureDoc.DocToken))
+				userContent += fmt.Sprintf("\n\n涉及仓库：%s，开发连接信息见文档：%s", strings.Join(names, "、"), docID)
 			} else {
-				userContent += fmt.Sprintf("\n\n开发连接信息见文档：%s", strings.TrimSpace(secureDoc.DocToken))
+				userContent += fmt.Sprintf("\n\n开发连接信息见文档：%s", docID)
 			}
 		}
 	}

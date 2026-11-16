@@ -133,6 +133,9 @@ func TestDispatchTask_SavesJSONSnapshotAndUnstructuredMessage(t *testing.T) {
 	if strings.Contains(msg.Content, "{") || strings.Contains(msg.Content, "私密") {
 		t.Fatalf("outgoing message should not contain raw JSON or sensitive words: %s", msg.Content)
 	}
+	if !strings.Contains(msg.Content, "开发连接信息见文档：") {
+		t.Fatalf("local initial message should include doc ID reference when attach_dev_profile=true: %s", msg.Content)
+	}
 
 	snap, err := svc.GetConversationSnapshot(conv.ID)
 	if err != nil || snap == nil || len(snap.Items) != 1 {

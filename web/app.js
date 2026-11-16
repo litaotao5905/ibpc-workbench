@@ -5828,11 +5828,13 @@ function openDispatchModal(opts = {}) {
   state.dispDraftSeq = (state.dispDraftSeq || 0) + 1;
   const search = document.getElementById('dispPickSearch');
   if (search) search.value = '';
-  const list = document.getElementById('dispPickList');
-  if (list) list.hidden = true;
+  setDispPickMenuOpen(false);
   applyDispatchDefaults();
   renderDispPicker();
-  loadListItems().then(() => { if (list && !list.hidden) renderDispPicker(); });
+  loadListItems().then(() => {
+    const menu = document.getElementById('dispPickMenu');
+    if (menu && !menu.hidden) renderDispPicker();
+  });
   renderDispatchRepos();
   renderDevDocStatus();
   loadDevDoc();
@@ -6087,33 +6089,67 @@ function dispCandidates() {
   return candidatesOfList(state.dispListId || DEV_LIST_ID);
 }
 
+function setDispPickMenuOpen(open) {
+  const menu = document.getElementById('dispPickMenu');
+  const trigger = document.getElementById('dispPickTrigger');
+  if (!menu) return;
+  menu.hidden = !open;
+  if (trigger) trigger.setAttribute('aria-expanded', open ? 'true' : 'false');
+  if (open) {
+    renderDispPicker();
+    const search = document.getElementById('dispPickSearch');
+    if (search) setTimeout(() => search.focus(), 0);
+  }
+}
+
 function renderDispPicker() {
+  const trigger = document.getElementById('dispPickTrigger');
+  const summaryEl = document.getElementById('dispPickSummary');
+  const clearBtn = document.getElementById('dispPickClear');
+  const menu = document.getElementById('dispPickMenu');
   const tagsEl = document.getElementById('dispPickTags');
   const listEl = document.getElementById('dispPickList');
   const search = document.getElementById('dispPickSearch');
   const items = state.dispItems || [];
+  const listName = listNameOf(state.dispListId || DEV_LIST_ID);
+
+  if (trigger) trigger.classList.toggle('is-bound', items.length > 0);
+  if (clearBtn) clearBtn.hidden = !items.length;
+  if (summaryEl) {
+    if (!items.length) {
+      summaryEl.textContent = `${listName} · 不关联条目（自由讨论）`;
+    } else if (items.length === 1) {
+      summaryEl.textContent = `${listName} · ${dispItemLabel(items[0])}`;
+    } else {
+      summaryEl.textContent = `${listName} · 已选 ${items.length} 项（${items.slice(0, 2).map(dispItemLabel).join('、')}${items.length > 2 ? '…' : ''}）`;
+    }
+  }
   if (tagsEl) {
     tagsEl.innerHTML = items.map(it => {
       const label = dispItemLabel(it);
-      return `<span class="topic-bind-tag${it.list_id === DEV_LIST_ID ? '' : ' is-src'}" title="${escapeHTML(label)}">${escapeHTML(truncRunes(label, 40))}<button type="button" class="topic-bind-tag-x" data-disp-remove="${escapeHTML(dispItemKey(it))}" aria-label="移除 ${escapeHTML(label)}">×</button></span>`;
+      return `<span class="topic-bind-tag${it.list_id === DEV_LIST_ID ? '' : ' is-src'}" title="${escapeHTML(label)}">${escapeHTML(truncRunes(label, 32))}<button type="button" class="topic-bind-tag-x" data-disp-remove="${escapeHTML(dispItemKey(it))}" aria-label="移除 ${escapeHTML(label)}">×</button></span>`;
     }).join('');
   }
-  if (!listEl || listEl.hidden) return;
+  if (!listEl || (menu && menu.hidden)) return;
   const q = String(search ? search.value : '').trim().toLowerCase();
   const sel = new Set(items.map(dispItemKey));
-  const cands = dispCandidates().filter(c => !sel.has(dispItemKey(c)) && (!q
+  const cands = dispCandidates().filter(c => !q
     || String(c.title).toLowerCase().includes(q)
     || String(c._code).toLowerCase().includes(q)
-    || c._seq === q.replace(/^#/, '')));
+    || c._seq === q.replace(/^#/, ''));
   const shown = cands.slice(0, 60);
   listEl.innerHTML = shown.length
-    ? shown.map(c => `
+    ? shown.map(c => {
+        const key = dispItemKey(c);
+        const checked = sel.has(key) ? ' checked' : '';
+        return `
         <label class="topic-bind-opt" title="${escapeHTML(c.title)}">
-          <input type="checkbox" data-disp-pick="${escapeHTML(dispItemKey(c))}">
+          <input type="checkbox" data-disp-pick="${escapeHTML(key)}"${checked}>
           <span class="topic-bind-opt-code">${escapeHTML(c._code)}</span>
           <span class="topic-bind-opt-title">${escapeHTML(c.title || '（无标题）')}</span>
-        </label>`).join('') + (cands.length > shown.length ? `<div class="topic-bind-empty">还有 ${cands.length - shown.length} 项，请输入关键词缩小范围</div>` : '')
-    : `<div class="topic-bind-empty">${q ? '没有匹配的条目' : `「${escapeHTML(listNameOf(state.dispListId || DEV_LIST_ID))}」没有可选条目`}</div>`;
+        </label>`;
+      }).join('') + (cands.length > shown.length ? `<div class="topic-bind-empty">还有 ${cands.length - shown.length} 项，请输入关键词缩小范围</div>` : '')
+    : `<div class="topic-bind-empty">${q ? '没有匹配的条目' : `「${escapeHTML(listName)}」没有可选条目`}</div>`;
 }
 
 function setDispItems(items) {
@@ -6123,61 +6159,61 @@ function setDispItems(items) {
 }
 
 function bindDispPicker() {
+  const trigger = document.getElementById('dispPickTrigger');
+  const menu = document.getElementById('dispPickMenu');
   const search = document.getElementById('dispPickSearch');
   const listEl = document.getElementById('dispPickList');
   const tagsEl = document.getElementById('dispPickTags');
   const listSel = document.getElementById('dispListSelect');
-  const pickBox = search?.closest('.disp-pick');
-  if (!search || !listEl) return;
-  const show = () => { listEl.hidden = false; renderDispPicker(); };
+  const pickBox = document.getElementById('dispPick');
+  if (!search || !listEl || !menu || !trigger) return;
+
+  trigger.addEventListener('click', (e) => {
+    e.stopPropagation();
+    setDispPickMenuOpen(menu.hidden);
+  });
   listSel?.addEventListener('change', e => {
     const nextListId = e.target.value || DEV_LIST_ID;
     state.dispListId = nextListId;
     search.value = '';
-    // 切换清单后立即展开并刷新该清单的候选项，无需再点一次搜索框
-    listEl.hidden = false;
     setDispItems([]); // 切换清单清空已选条目，避免跨清单
+    setDispPickMenuOpen(true);
     if (nextListId !== DEV_LIST_ID) {
       void loadListItems().then(() => {
-        if (!listEl.hidden && state.dispListId === nextListId) renderDispPicker();
+        if (!menu.hidden && state.dispListId === nextListId) renderDispPicker();
       });
     }
   });
-  search.addEventListener('focus', show);
-  search.addEventListener('click', show);
-  search.addEventListener('input', show);
+  search.addEventListener('input', () => renderDispPicker());
+  document.getElementById('dispPickDone')?.addEventListener('click', () => setDispPickMenuOpen(false));
+  document.getElementById('dispPickClear')?.addEventListener('click', () => setDispItems([]));
+
   let pickLeaveTimer = null;
   pickBox?.addEventListener('mouseenter', () => clearTimeout(pickLeaveTimer));
   pickBox?.addEventListener('mouseleave', () => {
     clearTimeout(pickLeaveTimer);
     pickLeaveTimer = setTimeout(() => {
-      if (!listEl.hidden) {
-        listEl.hidden = true;
-        if (document.activeElement === search) search.blur();
-      }
-    }, 120);
+      if (!menu.hidden) setDispPickMenuOpen(false);
+    }, 160);
   });
   document.addEventListener('click', e => {
-    if (listEl.hidden || !e.target.isConnected) return;
-    if ((pickBox && pickBox.contains(e.target)) || (listSel && listSel.contains(e.target))) return;
-    listEl.hidden = true;
+    if (menu.hidden || !e.target.isConnected) return;
+    if (pickBox && pickBox.contains(e.target)) return;
+    setDispPickMenuOpen(false);
   });
-  document.addEventListener('focusin', e => {
-    if (listEl.hidden) return;
-    if ((pickBox && pickBox.contains(e.target)) || (listSel && listSel.contains(e.target))) return;
-    listEl.hidden = true;
-  });
-  listEl.addEventListener('mousedown', e => e.preventDefault()); // 点选时不让搜索框失焦
   listEl.addEventListener('click', e => {
     const lab = e.target.closest('.topic-bind-opt');
     if (!lab) return;
     e.preventDefault();
     const key = lab.querySelector('[data-disp-pick]')?.dataset.dispPick;
     const c = dispCandidates().find(x => dispItemKey(x) === key);
-    if (!c) return;
-    if (c.list_id !== (state.dispListId || DEV_LIST_ID)) return;
-    setDispItems([...(state.dispItems || []), { list_id: c.list_id, record_id: c.record_id, title: c.title }]);
-    search.focus();
+    if (!c || c.list_id !== (state.dispListId || DEV_LIST_ID)) return;
+    const cur = state.dispItems || [];
+    const exists = cur.some(it => dispItemKey(it) === key);
+    const next = exists
+      ? cur.filter(it => dispItemKey(it) !== key)
+      : [...cur, { list_id: c.list_id, record_id: c.record_id, title: c.title }];
+    setDispItems(next);
   });
   tagsEl?.addEventListener('click', e => {
     const b = e.target.closest('[data-disp-remove]');
@@ -6350,6 +6386,7 @@ function updateModalPromptForTask(taskId) {
 function closeDispatchModal() {
   state.dispDraftSeq = (state.dispDraftSeq || 0) + 1;
   setDispAILoading(false);
+  setDispPickMenuOpen(false);
   el.dispatchModal.style.display = 'none';
 }
 
@@ -6565,9 +6602,12 @@ function renderDispatchRepos() {
 }
 
 function syncDispatchRepoVisibility() {
-  if (!el.dispRepoGroup) return;
   const attach = el.dispAttachProfile ? el.dispAttachProfile.checked : true;
-  el.dispRepoGroup.hidden = !attach || !el.dispRepoList.children.length;
+  if (el.dispRepoGroup) {
+    el.dispRepoGroup.hidden = !attach || !el.dispRepoList.children.length;
+  }
+  const docCard = document.getElementById('dispDevDocCard');
+  if (docCard) docCard.hidden = !attach;
 }
 
 function selectedDispatchRepoIds() {
@@ -7136,21 +7176,24 @@ function shortDocUrl(url) {
 
 function renderDevDocStatus() {
   const d = state.devDoc;
+  const modalBtn = document.getElementById('dispDevDocBtn');
   let html;
   if (!d) {
     html = '<span class="text-weak">正在查询…</span>';
   } else if (d.exists) {
-    // 直接显示文档链接（仅本人可见的飞书云文档）；from_history=取自最近一次附带连接信息发起的会话（早期版本没有复用记录）
     const when = isValidTime(d.created_at) ? formatDateTime(d.created_at) : '';
     const label = d.from_history
-      ? `最近一次发起话题时附带${when ? `（${escapeHTML(when)}）` : ''}`
-      : `已生成${when ? `于 ${escapeHTML(when)}` : ''}`;
+      ? `最近附带${when ? `（${escapeHTML(when)}）` : ''}`
+      : `已就绪${when ? `（${escapeHTML(when)}）` : ''}`;
+    const linkText = d.doc_id || shortDocUrl(d.url);
     const link = d.url && isSafeUrl(d.url)
-      ? `<a href="${escapeHTML(d.url)}" target="_blank" rel="noopener noreferrer" class="dev-doc-link" title="${escapeHTML(d.url)}">${escapeHTML(shortDocUrl(d.url))} ${ICONS.ext}</a>`
-      : '';
+      ? `<a href="${escapeHTML(d.url)}" target="_blank" rel="noopener noreferrer" class="dev-doc-link" title="${escapeHTML(d.url)}">${escapeHTML(linkText)} ${ICONS.ext}</a>`
+      : (d.doc_id ? `<span class="dev-doc-link">${escapeHTML(d.doc_id)}</span>` : '');
     html = `<span class="dev-doc-ok">${label}</span>${link}`;
+    if (modalBtn) modalBtn.textContent = '重新生成';
   } else {
-    html = '<span class="text-weak">尚未生成，可点「重新生成」，或下次附带连接信息发起话题时自动生成</span>';
+    html = '<span class="text-weak">发送时将自动生成并把文档 ID 写入正文</span>';
+    if (modalBtn) modalBtn.textContent = '立即生成';
   }
   [el.dispDevDocStatus, el.settingsDevDocStatus].forEach(node => {
     if (node) node.innerHTML = html;
@@ -7158,7 +7201,7 @@ function renderDevDocStatus() {
 }
 
 async function rotateDevDoc(btn) {
-  if (!confirm('确定要重新生成私密云文档吗？\n\n将按最新保存的开发机与 Git 配置立即生成新文档；生成成功后新文档成为有效版本，旧文档作废。文档仅本人可见，群聊中不会出现任何连接信息。')) {
+  if (state.devDoc?.exists && !confirm('确定要重新生成连接信息文档吗？\n\n将按最新配置生成新文档，旧文档将作废。')) {
     return;
   }
   const buttons = document.querySelectorAll('[data-action="rotate-dev-doc"]');

@@ -1316,11 +1316,15 @@ func (h *Handler) devDocInfo(r *http.Request) map[string]interface{} {
 	info := map[string]interface{}{
 		"exists":       ok,
 		"url":          "",
+		"doc_id":       "",
 		"created_at":   nil,
 		"from_history": ok && fromHistory,
 	}
 	if ok {
 		info["url"] = docURL
+		if i := strings.LastIndex(strings.TrimRight(docURL, "/"), "/"); i >= 0 {
+			info["doc_id"] = strings.TrimSpace(strings.TrimRight(docURL, "/")[i+1:])
+		}
 		if !createdAt.IsZero() {
 			info["created_at"] = createdAt
 		}
