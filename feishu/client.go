@@ -123,11 +123,12 @@ func IsMissingScopeError(err error) bool {
 		return false
 	}
 	var apiErr *apiError
-	if errors.As(err, &apiErr) && apiErr.Code == 99991679 {
+	if errors.As(err, &apiErr) && (apiErr.Code == 99991672 || apiErr.Code == 99991676 || apiErr.Code == 99991679) {
 		return true
 	}
 	lower := strings.ToLower(err.Error())
-	return strings.Contains(lower, "99991679") ||
+	return strings.Contains(lower, "99991672") || strings.Contains(lower,"99991676") ||
+        strings.Contains(lower, "99991679") ||
 		strings.Contains(lower, "action_privilege_required") ||
 		strings.Contains(lower, "scope required") ||
 		strings.Contains(err.Error(), "应用未获取所需的用户授权")
