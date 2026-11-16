@@ -175,6 +175,10 @@ func (s *IMService) IsInChatWithToken(chatID, accessToken string) (bool, error) 
  path:="/open-apis/im/v1/chats/"+url.PathEscape(chatID)+"/members/is_in_chat"
  b,err:=s.client.DoRequestWithToken("GET",path,nil,accessToken)
  if err!=nil{return false,err}
+ // Some Feishu endpoints respond HTTP 200 with a nonzero token code.
+ // Route those through the normal refresh path instead of treating the
+ // result as missing membership.
+ if bodyTokenInvalid(b){return false,ErrUserAuthExpired}
  data,err:=parseEnvelope(b,"确认本人是否在飞书群")
  if err!=nil{return false,err}
  var d struct{IsInChat *bool `json:"is_in_chat"`}
