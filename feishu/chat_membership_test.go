@@ -39,7 +39,7 @@ func TestIsInChatFallsBackToUserChatsOnMissingScope(t *testing.T) {
 	isInChatCalls := 0
 	mux.HandleFunc("/open-apis/im/v1/chats/"+target+"/members/is_in_chat", func(w http.ResponseWriter, r *http.Request) {
 		isInChatCalls++
-		writeJSON(w, 400, map[string]any{"code": 99991679, "msg": "Unauthorized. required: [im:chat:readonly]"})
+		writeJSON(w, 400, map[string]any{"code": 99991672, "msg": "Application missing required scope: im:chat.members:read"})
 	})
 	mux.HandleFunc("/open-apis/im/v1/chats/"+other+"/members/is_in_chat", func(w http.ResponseWriter, r *http.Request) {
 		writeJSON(w, 400, map[string]any{"code": 99991679, "msg": "Unauthorized. required: [im:chat:readonly]"})
