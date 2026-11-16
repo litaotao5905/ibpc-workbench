@@ -462,6 +462,20 @@ function setupMarkedRenderer() {
   marked.use({
     gfm: true,
     breaks: true,
+    tokenizer: {
+      // 仅将双波浪号 ~~...~~ 识别为删除线，避免 "C-196~C-217 ... C-196~C-222" 等单波浪号范围被误画删除线
+      del(src) {
+        const cap = /^~~(?=[^\s~])([\s\S]*?[^\s~])~~(?=[^~]|$)/.exec(src);
+        if (cap) {
+          return {
+            type: 'del',
+            raw: cap[0],
+            text: cap[1],
+            tokens: this.lexer.inlineTokens(cap[1]),
+          };
+        }
+      },
+    },
     renderer: {
       // 允许安全的分隔符与换行标签，其余一律按文本转义
       html(tokenOrHtml) {
