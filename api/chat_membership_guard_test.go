@@ -3,6 +3,7 @@ package api
 import (
  "net/http"
  "net/http/httptest"
+ "strings"
  "testing"
 
  "ibpc-workbench/service"
@@ -26,6 +27,18 @@ func TestFeishuChatMembershipProtectsListsMessagesAndFiles(t *testing.T){
  w:=httptest.NewRecorder()
  mux.ServeHTTP(w,httptest.NewRequest(http.MethodGet,"/api/conversations",nil))
  if w.Code!=http.StatusServiceUnavailable{t.Errorf("unverified group membership should not expose cached threads: %d",w.Code)}
+ h.checkChatMember=func(string,string)error{return service.ErrChatMembershipNeedsAuth}
+ w=httptest.NewRecorder()
+ mux.ServeHTTP(w,httptest.NewRequest(http.MethodGet,"/api/conversations",nil))
+ if w.Code!=http.StatusUnauthorized||!strings.Contains(w.Body.String(),`"need_auth":true`){
+  t.Errorf("missing Feishu user authorization should be actionable 401: %d %s",w.Code,w.Body.String())
+ }
+ h.checkChatMember=func(string,string)error{return service.ErrChatMembershipAppScope}
+ w=httptest.NewRecorder()
+ mux.ServeHTTP(w,httptest.NewRequest(http.MethodGet,"/api/conversations",nil))
+ if w.Code!=http.StatusServiceUnavailable||!strings.Contains(w.Body.String(),"应用"){
+  t.Errorf("application scope not distinguished from nonmember: %d %s",w.Code,w.Body.String())
+ }
  h.checkChatMember=func(string,string)error{return nil}
  w=httptest.NewRecorder()
  mux.ServeHTTP(w,httptest.NewRequest(http.MethodGet,"/api/conversations",nil))
