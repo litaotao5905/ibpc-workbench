@@ -774,6 +774,8 @@ function installDelegatedHandlers() {
         rotateDevDoc(actionEl);
       } else if (action === 'go-auth') {
         goToAuthPanel();
+      } else if (action === 'retry-conversations') {
+        void loadAllConversations();
       }
       return;
     }
@@ -1071,6 +1073,9 @@ async function init() {
   const tasksPromise = loadTasks();
   // 会话列表不依赖开发清单：与开发清单并行请求，省掉一个串行往返（渲染与选中仍等开发清单加载完）
   const convPrefetch = apiFetch('/api/conversations').catch(() => null);
+  // Display independently authorized conversations while a first-time Bitable
+  // user-scoped snapshot is still being fetched; do not gate chat on table load.
+  const conversationsPromise = loadAllConversations(convPrefetch);
   const extras = Promise.allSettled([
     loadConfig(),
     loadFeishuAuthStatus(),
@@ -1078,16 +1083,23 @@ async function init() {
     loadConvPins(),
     loadBitableFields(),
     loadLists(),
-    loadListItems(),
+    // AllListItemsForViewer scans EVERY source table. Load on demand when
+    // opening task bindings/pickers instead of multiplying cold-login calls.
   ]);
-  await tasksPromise;
+  await Promise.allSettled([tasksPromise, conversationsPromise]);
   void extras.then(() => {
     if (state.config) updateSidebarProfile(state.config);
     if (state.currentView === 'tasks' && !taskTableEditing()) renderTasksTable();
     if (state.currentView === 'conversations') renderTopicBinding();
   });
   loadDevDoc();
-  await loadAllConversations(convPrefetch);
+  // The list can be painted before development tasks are ready; update focus
+  // and bindings once both independent initial operations have settled.
+  if (state.currentView === 'conversations') {
+    filterAndRenderConversations();
+    renderTopicBinding();
+    renderTaskDetailSidebar();
+  }
   // 失效的开发项 / 会话已经在加载时丢掉了，把核对后的位置写回去。
   state.pendingConvRestore = false;
   if (restored) persistUIState();
@@ -3670,8 +3682,13 @@ function convMatchesActiveFilter(conv) {
 async function loadAllConversations(prefetched) {
   try {
     const res = (prefetched && await prefetched) || await apiFetch('/api/conversations');
-    const { json } = res;
+    const { json, ok, status } = res;
+    if (!ok || json?.code !== 0 || !Array.isArray(json?.data)) {
+      throw Object.assign(new Error(json?.msg || '会话权限检查失败或数据格式异常'), { status, needAuth: !!json?.need_auth });
+    }
     if (json.code === 0 && Array.isArray(json.data)) {
+      state.convAccessError = null;
+      state.convListSig = '';
       state.allConversations = json.data.map(c => (c.id === state.selectedConvId ? { ...c, has_new: false } : c));
       filterAndRenderConversations();
 
@@ -3707,15 +3724,23 @@ async function loadAllConversations(prefetched) {
     }
   } catch (err) {
     console.error('加载会话失败:', err);
-    // A member removed from the Feishu group must not keep the last locally
-    // rendered thread visible after the next protected API check.
+    // A remote check failure must not be silently interpreted as an empty group.
+    // Never expose old group messages while user's membership is unverified.
+    const hint = err.needAuth || err.status === 401
+      ? '个人飞书授权已失效，请在个人中心重新授权后重试。'
+      : err.status === 403
+        ? '当前账号不在这个项目关联的飞书群中，请先加入群聊。'
+        : (err.message && /权限|授权|群|应用/.test(err.message))
+          ? err.message
+          : '飞书群权限校验暂时不可用，请检查网络并重试。';
+    state.convAccessError = { status: err.status || 0, message: hint };
+    state.convListSig = '';
     state.allConversations = [];
     state.conversations = [];
     state.selectedConvId = null;
     filterAndRenderConversations();
     showNoConversationState();
-    if (err.status === 403) showToast('你不在当前项目的飞书群中，无法查看会话及附件', 'error');
-    else showToast('暂时无法验证飞书群权限，请重新授权或重试', 'error');
+    showToast(hint, 'error');
   }
 }
 
@@ -3763,6 +3788,17 @@ function renderConversationsList(force = false) {
   state.convListSig = sig;
 
   if (state.conversations.length === 0) {
+    if (state.convAccessError) {
+      el.convThreadsList.innerHTML = `
+        <div class="empty-state-sm conv-access-warning" role="alert">
+          ${ICONS.inbox}
+          <div class="empty-title">会话暂时无法访问</div>
+          <div class="empty-desc">${escapeHTML(state.convAccessError.message)}</div>
+          <button type="button" class="btn btn-secondary btn-sm" data-action="retry-conversations">重新验证</button>
+        </div>
+      `;
+      return;
+    }
     let emptyTip = '暂无关联群话题';
     if (state.convFilter === 'current') {
       const code = taskNo(state.selectedTask) || '当前开发项';
