@@ -8,7 +8,6 @@ import (
  "time"
 
  "ibpc-workbench/feishu"
- "ibpc-workbench/model"
 )
 
 var (
@@ -65,7 +64,7 @@ func (s *WorkbenchService) RequireChatMember(openID,chatID string)error{
   s.chatMembers.calls[key]=call
   s.chatMembers.Unlock()
 
-  member,err:=s.checkChatMemberForAuth(openID,chatID,auth)
+  member,err:=s.checkChatMemberForAuth(openID,chatID)
   current:=s.personalAuth(openID)
   if err==nil && (current==nil || viewerScopeAuthFingerprint(current)!=stamp) {
    err=ErrChatMembershipNeedsAuth
@@ -91,26 +90,12 @@ func (s *WorkbenchService) RequireChatMember(openID,chatID string)error{
  }
 }
 
-func (s *WorkbenchService) checkChatMemberForAuth(openID,chatID string,auth *model.FeishuUserAuth)(bool,error){
- if s.imService==nil{return false,ErrChatMembershipUnverified}
- // Valid access tokens can be used concurrently without mutating the global
- // Feishu client identity. Background Bitable sync no longer delays chat access.
- if auth.OpenID==openID && auth.AccessToken!="" &&
-    (auth.ExpiresAt.IsZero()||time.Until(auth.ExpiresAt)>time.Minute) {
-  member,err:=s.imService.IsInChatWithToken(chatID,auth.AccessToken)
-  if err==nil || !(feishu.IsUserTokenInvalidError(err)||errors.Is(err,feishu.ErrUserAuthExpired)){return member,err}
-  // A token may have been revoked before its recorded expiry: refresh once.
- }
- var member bool
- var err error
- s.WithActor(openID,func(){
-  current:=s.client.GetUserAuth()
-  if current==nil||(current.OpenID!=openID&&!(current.OpenID==""&&openID==model.SeedAdminOpenID)){
-   err=ErrChatMembershipNeedsAuth;return
-  }
-  member,err=s.imService.IsInChat(chatID)
- })
- return member,err
+// Per-user isolated Feishu client reuses the existing safe OAuth-refresh flow.
+// Unlike the old WithActor path, Bitable synchronization cannot block this call.
+func (s *WorkbenchService) checkChatMemberForAuth(openID,chatID string)(bool,error){
+ client,err:=s.actorClientFor(openID)
+ if err!=nil{return false,ErrChatMembershipNeedsAuth}
+ return feishu.NewIMService(client,s.cfg).IsInChat(chatID)
 }
 
 func chatMemberCheckError(err error)error{
@@ -120,9 +105,12 @@ func chatMemberCheckError(err error)error{
  }
  // Fly the distinct "application missing scope" error instead of claiming
  // "not a group member". Both are denied, but require different remediation.
+ if feishu.IsMissingScopeError(err){
+   return ErrChatMembershipNeedsAuth
+ }
  if feishu.IsPermissionError(err)||strings.Contains(err.Error(),"99991672")||
-    strings.Contains(err.Error(),"99991679")||strings.Contains(err.Error(),"99991676"){
-  return ErrChatMembershipAppScope
+    strings.Contains(err.Error(),"99991676"){
+   return ErrChatMembershipAppScope
  }
  return ErrChatMembershipUnverified
 }
