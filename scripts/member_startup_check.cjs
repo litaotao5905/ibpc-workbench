@@ -12,10 +12,10 @@ assert.ok(!start.includes('    loadListItems(),'), 'full multi-table scan not re
 assert.ok(app.includes('if (!ok || json?.code !== 0 || !Array.isArray(json?.data))'), 'HTTP 403/503 must not masquerade as empty conversations');
 assert.ok(app.includes('state.convAccessError = { status: err.status || 0, message: hint }'), 'denial has visible status');
 assert.ok(app.includes('data-action="retry-conversations"'), 'retry available without page reload');
-assert.ok(svc.includes('IsInChatWithToken(chatID,auth.AccessToken)'), 'Feishu membership uses current user token');
+assert.ok(svc.includes('s.actorClientFor(openID)'), 'membership uses isolated per-user OAuth client');
 assert.ok(svc.includes('if inFlight:=s.chatMembers.calls[key]'), 'one remote check per group/user on concurrent entry');
 assert.ok(svc.includes('ErrNotChatMember'), 'nonmembers are denied');
 assert.ok(svc.includes('ErrChatMembershipAppScope'), 'missing app scope is distinguished from not-a-member');
 assert.ok(handler.includes('http.StatusForbidden,"当前账号不在该飞书群'), 'nonmembers rejected before serving cached threads');
-assert.ok(im.includes('s.client.DoRequestWithToken("GET",path,nil,accessToken)'), 'membership check bypasses global identity switching');
+assert.ok(im.includes('s.client.DoUserRequest("GET",path,nil)'), 'membership check is always made under user token');
 console.log('Member chat-access startup regression checks passed.');
