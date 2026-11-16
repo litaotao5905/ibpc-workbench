@@ -7,8 +7,9 @@ import (
 	"strings"
 	"time"
 
+	"ibpc-workbench/feishu"
+	"ibpc-workbench/model"
 	"ibpc-workbench/service"
-"ibpc-workbench/model"
 )
 
 // listSyncWait 手工同步 ?wait=1 时最多等待的时长
@@ -19,9 +20,12 @@ func (h *Handler) handleLists(w http.ResponseWriter, r *http.Request) {
 	switch r.Method {
 	case http.MethodGet:
 		user := userFrom(r)
-    defs, err := h.svc.VisibleListDefs(user.OpenID, user.Role == model.RoleAdmin)
-    if err != nil { h.viewerScopeError(w,err); return }
-    h.json(w, http.StatusOK, map[string]interface{}{"code": 0, "data": map[string]interface{}{"lists": defs}})
+		defs, err := h.svc.VisibleListDefs(user.OpenID, user.Role == model.RoleAdmin)
+		if err != nil {
+			h.viewerScopeError(w, err)
+			return
+		}
+		h.json(w, http.StatusOK, map[string]interface{}{"code": 0, "data": map[string]interface{}{"lists": defs}})
 	case http.MethodPost:
 		u, ok := h.requireAdmin(w, r)
 		if !ok {
@@ -34,13 +38,29 @@ func (h *Handler) handleLists(w http.ResponseWriter, r *http.Request) {
 		}
 		d, err := h.svc.CreateList(service.ActorFromUser(u), in)
 		if err != nil {
-			h.error(w, http.StatusBadRequest, err.Error())
+			h.handleListWriteError(w, err)
 			return
 		}
 		h.json(w, http.StatusOK, map[string]interface{}{"code": 0, "msg": "清单已新增", "data": map[string]interface{}{"list": d}})
 	default:
 		h.error(w, http.StatusMethodNotAllowed, "Method not allowed")
 	}
+}
+
+func (h *Handler) handleListWriteError(w http.ResponseWriter, err error) {
+	if errors.Is(err, feishu.ErrUserAuthRequired) || errors.Is(err, feishu.ErrUserAuthExpired) {
+		h.serviceError(w, http.StatusUnauthorized, "", err)
+		return
+	}
+	if feishu.IsMissingScopeError(err) {
+		h.json(w, http.StatusUnauthorized, map[string]interface{}{
+			"code":      codeNeedAuth,
+			"need_auth": true,
+			"msg":       "当前飞书个人授权缺少知识库读取权限（wiki:wiki:readonly），请点击重新授权后再添加知识库内多维表格",
+		})
+		return
+	}
+	h.error(w, http.StatusBadRequest, err.Error())
 }
 
 // handleListsReorder POST {ids:[…]} 调整菜单顺序（管理员）
@@ -107,18 +127,36 @@ func (h *Handler) handleListByID(w http.ResponseWriter, r *http.Request) {
 			h.error(w, http.StatusBadRequest, "参数解析失败: "+err.Error())
 			return
 		}
-        // Verify both row and requested columns with the caller's Feishu token.
-        var allowedFields map[string]bool
-        if u:=userFrom(r);u!=nil&&!h.svc.ViewerScopeMockMode() {
-          visible,scopeErr:=h.svc.ViewerSourceSnapshotUnderActor(u.OpenID,id)
-          if scopeErr!=nil{h.viewerScopeError(w,scopeErr);return}
-          rowAllowed:=false
-          for _,row:=range visible.Records{if row.RecordID==recordID{rowAllowed=true;break}}
-          if !rowAllowed{h.error(w,403,"无权访问该记录");return}
-          allowedFields=map[string]bool{}
-          for _,field:=range visible.Fields{allowedFields[field.Name]=true}
-          for name:=range req.Fields{if !allowedFields[name]{h.error(w,403,"无权修改该字段");return}}
-        }
+		// Verify both row and requested columns with the caller's Feishu token.
+		var allowedFields map[string]bool
+		if u := userFrom(r); u != nil && !h.svc.ViewerScopeMockMode() {
+			visible, scopeErr := h.svc.ViewerSourceSnapshotUnderActor(u.OpenID, id)
+			if scopeErr != nil {
+				h.viewerScopeError(w, scopeErr)
+				return
+			}
+			rowAllowed := false
+			for _, row := range visible.Records {
+				if row.RecordID == recordID {
+					rowAllowed = true
+					break
+				}
+			}
+			if !rowAllowed {
+				h.error(w, 403, "无权访问该记录")
+				return
+			}
+			allowedFields = map[string]bool{}
+			for _, field := range visible.Fields {
+				allowedFields[field.Name] = true
+			}
+			for name := range req.Fields {
+				if !allowedFields[name] {
+					h.error(w, 403, "无权修改该字段")
+					return
+				}
+			}
+		}
 		rec, err := h.svc.UpdateListRecord(id, recordID, req.Fields)
 		if err != nil {
 			switch {
@@ -131,13 +169,29 @@ func (h *Handler) handleListByID(w http.ResponseWriter, r *http.Request) {
 			}
 			return
 		}
-        if allowedFields!=nil {
-          for name:=range rec.Fields{if !allowedFields[name]{delete(rec.Fields,name)}}
-          for name:=range rec.Links{if !allowedFields[name]{delete(rec.Links,name)}}
-          for name:=range rec.Images{if !allowedFields[name]{delete(rec.Images,name)}}
-          for name:=range rec.LinkIDs{if !allowedFields[name]{delete(rec.LinkIDs,name)}}
-          h.svc.InvalidateViewerScope(userFrom(r).OpenID,id)
-        }
+		if allowedFields != nil {
+			for name := range rec.Fields {
+				if !allowedFields[name] {
+					delete(rec.Fields, name)
+				}
+			}
+			for name := range rec.Links {
+				if !allowedFields[name] {
+					delete(rec.Links, name)
+				}
+			}
+			for name := range rec.Images {
+				if !allowedFields[name] {
+					delete(rec.Images, name)
+				}
+			}
+			for name := range rec.LinkIDs {
+				if !allowedFields[name] {
+					delete(rec.LinkIDs, name)
+				}
+			}
+			h.svc.InvalidateViewerScope(userFrom(r).OpenID, id)
+		}
 		h.json(w, http.StatusOK, map[string]interface{}{"code": 0, "msg": "已保存并回写多维表格", "data": map[string]interface{}{"record": rec}})
 		return
 	}
@@ -186,13 +240,13 @@ func (h *Handler) handleListByID(w http.ResponseWriter, r *http.Request) {
 			openID = u.OpenID
 		}
 		if user := userFrom(r); user != nil && !h.svc.ViewerScopeMockMode() {
-       // A member refreshes only their own Feishu-authorized snapshot.
-       // Never let a restricted user's read overwrite the privileged shared cache.
-       h.svc.RequestViewerScopeRefresh(openID,id)
-       h.writeListData(w,r,id)
-       return
-    }
-    started := h.svc.TriggerListSync(id, openID)
+			// A member refreshes only their own Feishu-authorized snapshot.
+			// Never let a restricted user's read overwrite the privileged shared cache.
+			h.svc.RequestViewerScopeRefresh(openID, id)
+			h.writeListData(w, r, id)
+			return
+		}
+		started := h.svc.TriggerListSync(id, openID)
 		if r.URL.Query().Get("wait") == "1" {
 			_ = http.NewResponseController(w).SetWriteDeadline(time.Now().Add(listSyncWait + 15*time.Second))
 			h.svc.WaitListSync(id, listSyncWait)
@@ -207,13 +261,21 @@ func (h *Handler) handleListByID(w http.ResponseWriter, r *http.Request) {
 func (h *Handler) handleListDef(w http.ResponseWriter, r *http.Request, id string) {
 	switch r.Method {
 	case http.MethodGet:
-		user:=userFrom(r)
-        if user.Role != model.RoleAdmin {
-          if _,err:=h.svc.ListDataForViewer(id,user.OpenID,false,false);err!=nil{h.viewerScopeError(w,err);return}
-        }
-        def:=h.svc.GetListDef(id)
-        if user.Role!=model.RoleAdmin && !h.svc.ViewerScopeMockMode() {def.AppToken="";def.TableID="";def.ViewID="";def.SourceURL=""}
-        h.json(w, http.StatusOK, map[string]interface{}{"code": 0, "data": map[string]interface{}{"list": def}})
+		user := userFrom(r)
+		if user.Role != model.RoleAdmin {
+			if _, err := h.svc.ListDataForViewer(id, user.OpenID, false, false); err != nil {
+				h.viewerScopeError(w, err)
+				return
+			}
+		}
+		def := h.svc.GetListDef(id)
+		if user.Role != model.RoleAdmin && !h.svc.ViewerScopeMockMode() {
+			def.AppToken = ""
+			def.TableID = ""
+			def.ViewID = ""
+			def.SourceURL = ""
+		}
+		h.json(w, http.StatusOK, map[string]interface{}{"code": 0, "data": map[string]interface{}{"list": def}})
 	case http.MethodPut:
 		u, ok := h.requireAdmin(w, r)
 		if !ok {
@@ -226,7 +288,7 @@ func (h *Handler) handleListDef(w http.ResponseWriter, r *http.Request, id strin
 		}
 		d, err := h.svc.UpdateList(service.ActorFromUser(u), id, in)
 		if err != nil {
-			h.error(w, http.StatusBadRequest, err.Error())
+			h.handleListWriteError(w, err)
 			return
 		}
 		h.json(w, http.StatusOK, map[string]interface{}{"code": 0, "msg": "清单已保存", "data": map[string]interface{}{"list": d}})
@@ -249,17 +311,27 @@ func (h *Handler) handleListDef(w http.ResponseWriter, r *http.Request, id strin
 }
 
 func (h *Handler) writeListData(w http.ResponseWriter, r *http.Request, id string) {
-    user := userFrom(r)
-    c, err := h.svc.ListDataForViewer(id, user.OpenID, user.Role == model.RoleAdmin, false)
-    syncing := false
-    if user!=nil&&!h.svc.ViewerScopeMockMode(){syncing=h.svc.ViewerScopeRefreshing(user.OpenID,id)}
+	user := userFrom(r)
+	c, err := h.svc.ListDataForViewer(id, user.OpenID, user.Role == model.RoleAdmin, false)
+	syncing := false
+	if user != nil && !h.svc.ViewerScopeMockMode() {
+		syncing = h.svc.ViewerScopeRefreshing(user.OpenID, id)
+	}
 	if err != nil {
 		h.viewerScopeError(w, err)
 		return
 	}
-    if c == nil { h.error(w, http.StatusServiceUnavailable, "清单尚未同步"); return }
-    def := h.svc.GetListDef(id)
-    if user.Role != model.RoleAdmin && !h.svc.ViewerScopeMockMode() { def.AppToken=""; def.TableID=""; def.ViewID=""; def.SourceURL="" }
+	if c == nil {
+		h.error(w, http.StatusServiceUnavailable, "清单尚未同步")
+		return
+	}
+	def := h.svc.GetListDef(id)
+	if user.Role != model.RoleAdmin && !h.svc.ViewerScopeMockMode() {
+		def.AppToken = ""
+		def.TableID = ""
+		def.ViewID = ""
+		def.SourceURL = ""
+	}
 	h.json(w, http.StatusOK, map[string]interface{}{"code": 0, "data": map[string]interface{}{
 		"list": def, "fields": c.Fields, "records": c.Records,
 		"last_synced_at": c.LastSyncedAt, "last_error": c.LastError, "last_error_at": c.LastErrorAt, "syncing": syncing,
@@ -272,9 +344,12 @@ func (h *Handler) handleListItems(w http.ResponseWriter, r *http.Request) {
 		h.error(w, http.StatusMethodNotAllowed, "Method not allowed")
 		return
 	}
-user:=userFrom(r)
-    items,err := h.svc.AllListItemsForViewer(user.OpenID,user.Role == model.RoleAdmin)
-    if err!=nil {h.viewerScopeError(w,err);return}
+	user := userFrom(r)
+	items, err := h.svc.AllListItemsForViewer(user.OpenID, user.Role == model.RoleAdmin)
+	if err != nil {
+		h.viewerScopeError(w, err)
+		return
+	}
 	if items == nil {
 		items = []service.ListItem{}
 	}

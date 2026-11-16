@@ -16,8 +16,9 @@ const oauthAuthorizeURL = "https://accounts.feishu.cn/open-apis/authen/v1/author
 // OAuthScopes 个人授权申请的全部 scope（空格分隔）：
 // offline_access 换取 refresh_token 以便后台续期；bitable 读写开发清单；
 // im:message + im:message.send_as_user 以本人身份发消息/回复话题；im:message:readonly、im:chat:read 读群消息与群列表；
-// docx:document 创建私密文档与写入块；docs:permission.setting:write_only 关闭私密文档的链接分享。
-const OAuthScopes = "offline_access bitable:app bitable:app:readonly im:message im:message.send_as_user im:message:readonly im:chat:read docx:document docs:permission.setting:write_only"
+// docx:document 创建私密文档与写入块；docs:permission.setting:write_only 关闭私密文档的链接分享；
+// wiki:wiki:readonly 解析知识库节点内的多维表格链接。
+const OAuthScopes = "offline_access bitable:app bitable:app:readonly im:message im:message.send_as_user im:message:readonly im:chat:read docx:document docs:permission.setting:write_only wiki:wiki:readonly"
 
 // DevDocOAuthScopes are requested only when a user enables private document updates.
 const DevDocOAuthScopes = "drive:drive.metadata:readonly docs:permission.setting:read docs:permission.member:retrieve"

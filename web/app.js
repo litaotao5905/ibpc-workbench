@@ -8464,12 +8464,12 @@ async function glSaveForm() {
   const btn = document.getElementById('glFSave');
   btn.disabled = true;
   try {
-    const { json } = await apiFetch(id ? `/api/lists/${encodeURIComponent(id)}` : '/api/lists', { method: id ? 'PUT' : 'POST', body: JSON.stringify(body), timeout: 30000 });
+    const { status, json } = await apiFetch(id ? `/api/lists/${encodeURIComponent(id)}` : '/api/lists', { method: id ? 'PUT' : 'POST', body: JSON.stringify(body), timeout: 30000 });
     if (json.code === 0) {
       document.getElementById('glAdminForm').hidden = true;
       showToast('已保存，正在后台同步', 'success');
       await loadLists();
-    } else {
+    } else if (!handleNeedAuth(status, json, '保存清单')) {
       showToast('保存失败: ' + (json.msg || ''), 'error');
     }
   } catch (e) {

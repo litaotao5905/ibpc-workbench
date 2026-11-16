@@ -2,7 +2,15 @@ package api
 
 import (
 	"net/http"
+	"net/http/httptest"
+	"strings"
 	"testing"
+	"time"
+
+	"ibpc-workbench/config"
+	"ibpc-workbench/model"
+	"ibpc-workbench/service"
+	"ibpc-workbench/storage"
 )
 
 func TestLists_PermissionsAndFlow(t *testing.T) {
@@ -50,5 +58,41 @@ func TestLists_PermissionsAndFlow(t *testing.T) {
 	}
 	if w := do(mux, http.MethodGet, "/api/lists/"+id+"/data", "", admin); w.Code != http.StatusNotFound {
 		t.Fatalf("删除后应 404: %d", w.Code)
+	}
+}
+
+func TestLists_WikiMissingScopePromptsReauth(t *testing.T) {
+	remote := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("Content-Type", "application/json")
+		if strings.HasPrefix(r.URL.Path, "/open-apis/wiki/v2/spaces/get_node") {
+			w.WriteHeader(http.StatusBadRequest)
+			_, _ = w.Write([]byte(`{"code":99991679,"msg":"Unauthorized. required one of these privileges: [wiki:wiki, wiki:wiki:readonly]"}`))
+			return
+		}
+		http.NotFound(w, r)
+	}))
+	defer remote.Close()
+
+	dir := t.TempDir()
+	cfg := &config.AppConfig{
+		Server: config.ServerConfig{DataDir: dir},
+		Feishu: config.FeishuConfig{BaseURL: remote.URL, AppID: "cli_test", AppSecret: "sec_test", GroupChatID: "oc_test"},
+	}
+	store, err := storage.NewStore(dir)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := store.SaveUserAuth(&model.FeishuUserAuth{OpenID: model.SeedAdminOpenID, AccessToken: "tok-old", ExpiresAt: time.Now().Add(time.Hour)}); err != nil {
+		t.Fatal(err)
+	}
+	h := NewHandler(cfg, service.NewWorkbenchService(cfg, store))
+	grantTestAdmin(h, nil)
+	mux := http.NewServeMux()
+	h.RegisterRoutes(mux)
+
+	body := `{"name":"问题清单","url":"https://u0vocx8xrmg.feishu.cn/wiki/Uoe0wFFZiibfPuk6RTYcJ1Zdnbb?table=tblzyWrbgF3tw3SB"}`
+	w := do(mux, http.MethodPost, "/api/lists", body, nil)
+	if w.Code != http.StatusUnauthorized || !strings.Contains(w.Body.String(), `"need_auth":true`) {
+		t.Fatalf("expected 401 need_auth on 99991679 wiki scope error, got %d %s", w.Code, w.Body.String())
 	}
 }
