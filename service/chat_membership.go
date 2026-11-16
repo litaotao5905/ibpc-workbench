@@ -98,7 +98,7 @@ func (s *WorkbenchService) checkChatMemberForAuth(openID,chatID string,auth *mod
  if auth.OpenID==openID && auth.AccessToken!="" &&
     (auth.ExpiresAt.IsZero()||time.Until(auth.ExpiresAt)>time.Minute) {
   member,err:=s.imService.IsInChatWithToken(chatID,auth.AccessToken)
-  if err==nil || !feishu.IsUserTokenInvalidError(err){return member,err}
+  if err==nil || !(feishu.IsUserTokenInvalidError(err)||errors.Is(err,feishu.ErrUserAuthExpired)){return member,err}
   // A token may have been revoked before its recorded expiry: refresh once.
  }
  var member bool
