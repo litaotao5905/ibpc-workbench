@@ -3158,6 +3158,27 @@ a.gl-field-button:hover { color: var(--primary); border-color: var(--primary); }
 
 /* 发起会话自然语言提示、结构化输入提醒与发起时快照弹窗 */
 .disp-prompt-meta { display: inline-flex; align-items: center; gap: 10px; }
+.disp-prompt-wrap { position: relative; }
+.disp-prompt-wrap.is-ai-loading textarea {
+  color: transparent;
+  background: linear-gradient(90deg, #f8fafc 25%, #eef4ff 50%, #f8fafc 75%);
+  background-size: 200% 100%;
+  animation: dispShimmer 1.4s ease-in-out infinite;
+}
+.disp-ai-loading {
+  position: absolute; inset: 0; border-radius: 6px;
+  display: flex; align-items: center; justify-content: center; gap: 8px;
+  padding: 12px; pointer-events: auto;
+  color: var(--primary, #3370ff); font-size: 13px; font-weight: 500;
+}
+.disp-ai-loading[hidden] { display: none; }
+.disp-ai-spinner {
+  width: 15px; height: 15px; border-radius: 50%;
+  border: 2px solid rgba(51, 112, 255, 0.22); border-top-color: var(--primary, #3370ff);
+  animation: dispSpin 0.8s linear infinite; flex-shrink: 0;
+}
+@keyframes dispSpin { to { transform: rotate(360deg); } }
+@keyframes dispShimmer { 0% { background-position: 200% 0; } 100% { background-position: -200% 0; } }
 .btn-link-inline {
   background: none; border: none; padding: 0; font-size: 12px;
   color: var(--primary, #3370ff); cursor: pointer; line-height: 1.4;

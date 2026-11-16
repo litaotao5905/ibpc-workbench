@@ -150,7 +150,7 @@ const dispatchDraftSystemPrompt = `你正在帮一名研发同事提炼一个飞
    - 必须**真正总结并整合**条目的核心背景与诉求（例如结合类型/模块/问题现象/要求，浓缩成同事口头交代任务的口吻），**绝对不要把长标题或字段原文原封不动罗列、照抄成清单**！
    - 使用第一人称自然口语（“请帮我看下…”、“我这边想推进…”），总字数 60～180 字（多条时控制在 200 字内）。
    - 严禁出现发起人姓名或“用户/发起人”等第三人称，严禁使用【】方括号标签、Emoji 图标、Markdown 标题（#、##）、列表符号（- / 1.）或“类型BUG、优先级P2”这类字段键值拼接。
-   - 用一句自然的话顺带把唯一的 record_id 放进括号里（例如："请帮我修复工作台清单里人员字段编辑时无法搜选和回写的问题（recXXXX，表 tblXXXX），先看下前端编辑组件和飞书人员回写接口怎么改。"）；若字段中带设计文档/FS 链接 URL，也请保留真实 URL。
+   - 把输入中给出的真实 record_id 和 table_id 自然放入句中或句末括号内（禁止编造占位符，必须原样写出输入里提供的真实 ID）；若字段中带设计文档/FS 链接 URL，也请保留真实 URL。
    - 若输入包含同事自己的草稿或补充要求，将其诉求自然融进总结里，不编造条目里没有的事实。`
 
 func buildDispatchDraftUserPrompt(snapshots []model.SnapshotItem, userNote, mode string) string {
@@ -257,9 +257,10 @@ func buildNaturalFallbackTitle(snapshots []model.SnapshotItem) string {
 }
 
 var (
-	reAIHeadingPrefix = regexp.MustCompile(`(?m)^\s{0,3}#{1,6}\s+`)
-	reAIBracketLine   = regexp.MustCompile(`(?m)^\s*【[^】\r\n]{1,20}】\s*[：:]?\s*$`)
-	reAILeadingTag    = regexp.MustCompile(`【([^】\r\n]{1,16})】\s*[：:]?\s*`)
+	reAIHeadingPrefix  = regexp.MustCompile(`(?m)^\s{0,3}#{1,6}\s+`)
+	reAIBracketLine    = regexp.MustCompile(`(?m)^\s*【[^】\r\n]{1,20}】\s*[：:]?\s*$`)
+	reAILeadingTag     = regexp.MustCompile(`【([^】\r\n]{1,16})】\s*[：:]?\s*`)
+	reAIPlaceholderTag = regexp.MustCompile(`[（(]\s*(?:recXXXX|tblXXXX)(?:\s*[，,、/]\s*(?:表\s*)?(?:recXXXX|tblXXXX))*\s*[）)]`)
 )
 
 func sanitizeAIDispatchPrompt(raw string, snapshots []model.SnapshotItem) string {
@@ -272,6 +273,7 @@ func sanitizeAIDispatchPrompt(raw string, snapshots []model.SnapshotItem) string
 	s = reAIBracketLine.ReplaceAllString(s, "")
 	s = reAIHeadingPrefix.ReplaceAllString(s, "")
 	s = reAILeadingTag.ReplaceAllString(s, "")
+	s = reAIPlaceholderTag.ReplaceAllString(s, "")
 	s = strings.TrimSpace(s)
 	if s == "" {
 		return ""

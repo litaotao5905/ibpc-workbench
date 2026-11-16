@@ -5842,7 +5842,7 @@ function openDispatchModal(opts = {}) {
   document.getElementById('dispBackgroundGroup').hidden = !(project?.background_files?.length || project?.description);
   state.dispBackgroundRequest = (state.dispBackgroundRequest || 0) + 1;
   document.getElementById('dispBackgroundBrief').disabled = false;
-  document.getElementById('dispBackgroundBrief').textContent = '提炼项目背景并加入指令';
+  document.getElementById('dispBackgroundBrief').textContent = '加入项目背景';
   el.dispatchModal.style.display = 'flex';
   checkDispPromptStructure();
   setTimeout(() => { el.dispConvTitle.focus(); el.dispConvTitle.select(); }, 0);
@@ -5891,15 +5891,30 @@ function buildLocalUnstructuredPrompt(items) {
   return `请帮我一起处理${listNameOf(items[0].list_id)}里的这 ${items.length} 项：${labels.join('、')}。先结合对应代码看下具体情况和修改方案。`;
 }
 
+function setDispAILoading(on, text) {
+  const wrap = document.getElementById('dispPromptWrap');
+  const box = document.getElementById('dispAiLoading');
+  const label = document.getElementById('dispAiLoadingText');
+  if (wrap) wrap.classList.toggle('is-ai-loading', !!on);
+  if (box) box.hidden = !on;
+  if (label && text) label.textContent = text;
+  if (el.dispPrompt) el.dispPrompt.readOnly = !!on;
+  if (!on && el.dispConvTitle) {
+    el.dispConvTitle.placeholder = '简短标题（≤20 字）';
+  }
+}
+
 // 触发后端 AI 总结生成/润色（仅在未配置「我的提示词」或用户主动点击「AI 整理」时使用）
 async function requestDispAIDraft(items, userNote, mode, seq) {
-  if (!items.length && !userNote) return;
-  const aiBtn = document.getElementById('dispAiDraftBtn');
-  if (mode === 'polish' && aiBtn) aiBtn.disabled = true;
-  if (mode === 'generate') {
-    state.dispDraftAIState = 'loading';
-    renderDispPromptSource();
+  if (!items.length && !userNote) {
+    setDispAILoading(false);
+    return;
   }
+  const aiBtn = document.getElementById('dispAiDraftBtn');
+  if (aiBtn) aiBtn.disabled = true;
+  state.dispDraftAIState = 'loading';
+  setDispAILoading(true, mode === 'polish' ? 'AI 正在润色为自然口语…' : 'AI 正在总结所选条目…');
+  renderDispPromptSource();
   try {
     const { json } = await apiFetch('/api/dispatch-prompt-draft', {
       method: 'POST',
@@ -5913,15 +5928,23 @@ async function requestDispAIDraft(items, userNote, mode, seq) {
     if (el.dispatchModal.style.display !== 'flex') return;
     if (seq && seq !== state.dispDraftSeq) return;
     if (mode === 'generate' && state.dispPromptTouched) return;
+    setDispAILoading(false);
     if (json.code !== 0) {
       if (mode === 'polish') showToast(json.msg || 'AI 整理失败', 'error');
       state.dispDraftAIState = 'fallback';
+      if (mode === 'generate' && !el.dispPrompt.value && items.length) {
+        el.dispPrompt.value = buildLocalUnstructuredPrompt(items);
+      }
       renderDispPromptSource();
       return;
     }
     const d = json.data || {};
     if (d.title && !state.dispTitleTouched) {
       el.dispConvTitle.value = truncRunes(d.title, 20);
+      updateDispTitleCounter();
+    } else if (!state.dispTitleTouched && !el.dispConvTitle.value && items.length) {
+      const firstTitle = items[0].title || listNameOf(items[0].list_id);
+      el.dispConvTitle.value = items.length > 1 ? multiItemTitle(firstTitle, items.length) : truncRunes(firstTitle, 20);
       updateDispTitleCounter();
     }
     if (d.prompt) {
@@ -5938,51 +5961,65 @@ async function requestDispAIDraft(items, userNote, mode, seq) {
   } catch (err) {
     if (mode === 'polish') showToast(err.message || 'AI 整理失败', 'error');
     if (!seq || seq === state.dispDraftSeq) {
+      setDispAILoading(false);
       state.dispDraftAIState = 'fallback';
+      if (mode === 'generate' && !state.dispPromptTouched && items.length) {
+        el.dispPrompt.value = buildLocalUnstructuredPrompt(items);
+        if (!state.dispTitleTouched && !el.dispConvTitle.value) {
+          const firstTitle = items[0].title || listNameOf(items[0].list_id);
+          el.dispConvTitle.value = items.length > 1 ? multiItemTitle(firstTitle, items.length) : truncRunes(firstTitle, 20);
+          updateDispTitleCounter();
+        }
+      }
       renderDispPromptSource();
     }
   } finally {
     if (aiBtn) aiBtn.disabled = false;
+    if (!seq || seq === state.dispDraftSeq) {
+      setDispAILoading(false);
+    }
   }
 }
 
-// 按已选条目生成默认标题与首条指令（优先级：我的提示词 > AI 总结生成 > 无结构化自然兜底；用户手改过的字段不覆盖）
+// 按已选条目生成默认标题与首条指令：有「我的提示词」按个人配置；否则留空正文并显示 AI 生成动效
 function applyDispatchDefaults() {
   const items = state.dispItems || [];
   const keepTitle = state.dispTitleTouched ? el.dispConvTitle.value : null;
   const keepPrompt = state.dispPromptTouched ? el.dispPrompt.value : null;
   const seq = (state.dispDraftSeq = (state.dispDraftSeq || 0) + 1);
   state.dispDraftAIState = '';
+  setDispAILoading(false);
+
   if (!items.length) {
     updateModalPromptForTask('');
     const gen = effectivePromptTpl(GENERAL_MENU_ID);
-    if (gen.tpl) {
-      el.dispPrompt.value = renderPromptFromTemplate(gen.tpl, { fields: {} }, [], '通用协同');
-    } else {
-      el.dispPrompt.value = '';
-    }
-    if (el.dispBindHint) el.dispBindHint.textContent = '未选择条目：自由讨论发起，之后也可以再绑定条目。';
+    el.dispPrompt.value = (gen.source === 'mine' && gen.tpl)
+      ? renderPromptFromTemplate(gen.tpl, { fields: {} }, [], '通用协同')
+      : '';
   } else {
-    if (items.length === 1 && items[0].list_id === DEV_LIST_ID) {
-      updateModalPromptForTask(items[0].record_id);
+    const first = items[0];
+    const eff = effectivePromptTpl(first.list_id);
+    const hasPersonal = eff.source === 'mine' && !!eff.tpl;
+
+    if (items.length === 1 && first.list_id === DEV_LIST_ID) {
+      updateModalPromptForTask(first.record_id);
     } else if (items.length === 1) {
-      const it = items[0];
-      el.dispConvTitle.value = truncRunes(it.title || listNameOf(it.list_id), 20);
-      if (el.dispPromptLabel) el.dispPromptLabel.textContent = '想让我做什么：';
-      const eff = effectivePromptTpl(it.list_id);
-      if (eff.source === 'mine' && eff.tpl) {
-        el.dispPrompt.value = it.prompt || renderPromptFromTemplate(eff.tpl, cachedRecordOf(it), cachedFieldsOf(it.list_id), listNameOf(it.list_id));
-      } else {
-        el.dispPrompt.value = it.prompt || buildLocalUnstructuredPrompt(items);
+      if (el.dispPromptLabel) el.dispPromptLabel.textContent = '想让我做什么';
+      if (hasPersonal) {
+        el.dispConvTitle.value = truncRunes(first.title || listNameOf(first.list_id), 20);
+        el.dispPrompt.value = first.prompt || renderPromptFromTemplate(eff.tpl, cachedRecordOf(first), cachedFieldsOf(first.list_id), listNameOf(first.list_id));
+      } else if (!state.dispPromptTouched) {
+        if (!state.dispTitleTouched) {
+          el.dispConvTitle.value = '';
+          el.dispConvTitle.placeholder = 'AI 正在提炼标题…';
+        }
+        el.dispPrompt.value = '';
       }
-      if (el.dispBindHint) el.dispBindHint.textContent = '新建后该条目在其清单里可以看到这个会话，条目快照会存入后台留存。';
     } else {
-      const first = items[0];
-      const firstTitle = first.list_id === DEV_LIST_ID ? ((state.tasks || []).find(t => t.id === first.record_id)?.title || first.title) : first.title;
-      el.dispConvTitle.value = multiItemTitle(firstTitle, items.length);
-      if (el.dispPromptLabel) el.dispPromptLabel.textContent = `想让我做什么（已选 ${items.length} 项）：`;
-      const eff = effectivePromptTpl(first.list_id);
-      if (eff.source === 'mine' && eff.tpl) {
+      if (el.dispPromptLabel) el.dispPromptLabel.textContent = `想让我做什么（已选 ${items.length} 项）`;
+      if (hasPersonal) {
+        const firstTitle = first.list_id === DEV_LIST_ID ? ((state.tasks || []).find(t => t.id === first.record_id)?.title || first.title) : first.title;
+        el.dispConvTitle.value = multiItemTitle(firstTitle, items.length);
         const parts = items.map(it => {
           if (it.list_id === DEV_LIST_ID) {
             const t = (state.tasks || []).find(x => x.id === it.record_id);
@@ -5991,13 +6028,15 @@ function applyDispatchDefaults() {
           return it.prompt || renderPromptFromTemplate(eff.tpl, cachedRecordOf(it), cachedFieldsOf(it.list_id), listNameOf(it.list_id));
         });
         el.dispPrompt.value = parts.join('\n\n');
-      } else {
-        el.dispPrompt.value = buildLocalUnstructuredPrompt(items);
+      } else if (!state.dispPromptTouched) {
+        if (!state.dispTitleTouched) {
+          el.dispConvTitle.value = '';
+          el.dispConvTitle.placeholder = 'AI 正在提炼标题…';
+        }
+        el.dispPrompt.value = '';
       }
-      if (el.dispBindHint) el.dispBindHint.textContent = `新建后 ${items.length} 个条目都能看到这个会话，条目快照会存入后台留存。`;
     }
-    const curEff = effectivePromptTpl(dispMenuId());
-    if (!state.dispPromptTouched && curEff.source !== 'mine') {
+    if (!state.dispPromptTouched && !hasPersonal) {
       void requestDispAIDraft(items, '', 'generate', seq);
     }
   }
@@ -6105,7 +6144,19 @@ function bindDispPicker() {
     }
   });
   search.addEventListener('focus', show);
+  search.addEventListener('click', show);
   search.addEventListener('input', show);
+  let pickLeaveTimer = null;
+  pickBox?.addEventListener('mouseenter', () => clearTimeout(pickLeaveTimer));
+  pickBox?.addEventListener('mouseleave', () => {
+    clearTimeout(pickLeaveTimer);
+    pickLeaveTimer = setTimeout(() => {
+      if (!listEl.hidden) {
+        listEl.hidden = true;
+        if (document.activeElement === search) search.blur();
+      }
+    }, 120);
+  });
   document.addEventListener('click', e => {
     if (listEl.hidden || !e.target.isConnected) return;
     if ((pickBox && pickBox.contains(e.target)) || (listSel && listSel.contains(e.target))) return;
@@ -6160,6 +6211,14 @@ function bindDispPicker() {
     state.dispStructIgnored = true;
     const w = document.getElementById('dispPromptStructWarn');
     if (w) w.hidden = true;
+  });
+  document.getElementById('dispAiSkipBtn')?.addEventListener('click', () => {
+    state.dispDraftSeq = (state.dispDraftSeq || 0) + 1;
+    state.dispPromptTouched = true;
+    state.dispDraftAIState = '';
+    setDispAILoading(false);
+    renderDispPromptSource();
+    el.dispPrompt?.focus();
   });
 }
 
@@ -6273,18 +6332,24 @@ function updateModalPromptForTask(taskId) {
     el.dispPromptLabel.textContent = isFirstRound ? '想让我做什么：' : `想让我做什么（第 ${nextSeq} 轮）：`;
   }
 
-  // 我的提示词优先；未配置个人提示词时先填无结构化自然口语，再由 AI 总结刷新
+  // 我的提示词优先；未配置个人提示词时留空等待 AI 总结（不闪默认值）
   const eff = effectivePromptTpl(DEV_LIST_ID);
   if (eff.source === 'mine' && eff.tpl) {
     el.dispPrompt.value = renderDevTemplate(eff.tpl, task, {
       round: nextSeq, prevConv: taskConvs[0]?.title || '', handover: task.handover_doc_url || '', fs: fsDoc.url || '',
     });
-  } else {
-    el.dispPrompt.value = buildLocalUnstructuredPrompt([{ list_id: DEV_LIST_ID, record_id: task.id, title: task.title }]);
+  } else if (!state.dispPromptTouched) {
+    if (!state.dispTitleTouched) {
+      el.dispConvTitle.value = '';
+      el.dispConvTitle.placeholder = 'AI 正在提炼标题…';
+    }
+    el.dispPrompt.value = '';
   }
 }
 
 function closeDispatchModal() {
+  state.dispDraftSeq = (state.dispDraftSeq || 0) + 1;
+  setDispAILoading(false);
   el.dispatchModal.style.display = 'none';
 }
 
@@ -6308,7 +6373,7 @@ async function appendProjectBackgroundBrief(event) {
   } finally {
     if (request === state.dispBackgroundRequest) {
       button.disabled = false;
-      button.textContent = '提炼项目背景并加入指令';
+      button.textContent = '加入项目背景';
     }
   }
 }
@@ -9801,11 +9866,11 @@ function renderDispPromptSource() {
     return;
   }
   if ((state.dispItems || []).length > 0) {
-    if (state.dispDraftAIState === 'loading') { box.textContent = 'AI 正在整理自然语言…'; return; }
-    if (state.dispDraftAIState === 'ai') { box.textContent = '由 AI 自动总结（自然交互）'; return; }
-    if (state.dispDraftAIState === 'fallback') { box.textContent = '使用：自然语言默认文案'; return; }
+    if (state.dispDraftAIState === 'loading') { box.textContent = 'AI 生成中…'; return; }
+    if (state.dispDraftAIState === 'ai') { box.textContent = 'AI 生成'; return; }
+    if (state.dispDraftAIState === 'fallback') { box.textContent = '自然语言兜底'; return; }
   }
-  box.textContent = ({ admin: '使用：管理员提示词', builtin: '使用：自然语言默认' })[src] || '';
+  box.textContent = src === 'admin' ? '使用：管理员提示词' : '';
 }
 
 // 开发清单模板渲染：系统变量 + 开发项字段（未知变量原样保留，便于发现）

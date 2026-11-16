@@ -30,7 +30,7 @@ func TestDispatchPromptDraft_AIGeneratedJSONTitleAndPreservesIDs(t *testing.T) {
 		_ = json.NewEncoder(w).Encode(map[string]any{
 			"choices": []any{map[string]any{
 				"message": map[string]any{
-					"content": "```json\n{\"title\":\"这是一个超过二十个字的超级冗长会话标题测试截取逻辑\",\"prompt\":\"【协同请求】请帮我核对筛选条件与导出枚举（rec_A），先从列表接口排查。\"}\n```",
+					"content": "```json\n{\"title\":\"这是一个超过二十个字的超级冗长会话标题测试截取逻辑\",\"prompt\":\"【协同请求】请帮我核对筛选条件与导出枚举（rec_A）（recXXXX，表 tblXXXX），先从列表接口排查。\"}\n```",
 				},
 			}},
 		})
@@ -61,8 +61,8 @@ func TestDispatchPromptDraft_AIGeneratedJSONTitleAndPreservesIDs(t *testing.T) {
 	if len([]rune(res.Title)) == 0 || len([]rune(res.Title)) > 20 {
 		t.Fatalf("expected title 1..20 runes, got %d (%q)", len([]rune(res.Title)), res.Title)
 	}
-	if strings.Contains(res.Prompt, "【") || strings.Contains(res.Prompt, "】") {
-		t.Fatalf("sanitized prompt should strip 【...】 tags: %s", res.Prompt)
+	if strings.Contains(res.Prompt, "【") || strings.Contains(res.Prompt, "】") || strings.Contains(res.Prompt, "recXXXX") || strings.Contains(res.Prompt, "tblXXXX") {
+		t.Fatalf("sanitized prompt should strip 【...】 and placeholders: %s", res.Prompt)
 	}
 	for _, want := range []string{"rec_A", "rec_B", "tblBUG"} {
 		if !strings.Contains(res.Prompt, want) {
