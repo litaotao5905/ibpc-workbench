@@ -112,6 +112,9 @@ type WorkbenchService struct {
 	actorMu *sync.Mutex
 	// actorOpenID 当前 WithActor 装载的 open_id。仅在持有 actorMu 时读写。
 	actorOpenID string
+	// actorClients 缓存按 open_id 隔离的轻量级客户端，供只读权限核验并发请求飞书，避免全局排队。
+	actorClientsMu sync.Mutex
+	actorClients   map[string]*feishu.Client
 
 	// 开发清单后台同步：页面读本地缓存立刻返回；单飞 + 间隔，避免每次刷新都打满多维表格。
 	bitableMu      sync.Mutex
@@ -130,16 +133,16 @@ type WorkbenchService struct {
 	listAttachmentUploads map[string]*listAttachmentUpload // protected by actorMu
 	listSync              *listSyncState
 	// Per-user Feishu verified snapshots are never shared across users or projects.
-	viewerMu             sync.Mutex
-	viewerScopes         map[viewerScopeKey]viewerScopeEntry
-	viewerLoads          map[viewerScopeKey]*viewerScopeCall
-	viewerScopeEpoch     map[viewerScopeKey]uint64
-	viewerScopeDenied    map[viewerScopeKey]time.Time
-	viewerAlertSent      map[viewerScopeKey]time.Time
-	viewerAlertFn        func(openID, message string) error // replaceable in tests
-	listFetchFn           func(def model.ListDef, openID string) ([]model.ListField, []model.ListRecord, error)
-	listWriteFn           func(appToken, tableID, recordID string, fields map[string]interface{}) error
-	wikiResolveFn         func(node, openID string) (string, error)
+	viewerMu          sync.Mutex
+	viewerScopes      map[viewerScopeKey]viewerScopeEntry
+	viewerLoads       map[viewerScopeKey]*viewerScopeCall
+	viewerScopeEpoch  map[viewerScopeKey]uint64
+	viewerScopeDenied map[viewerScopeKey]time.Time
+	viewerAlertSent   map[viewerScopeKey]time.Time
+	viewerAlertFn     func(openID, message string) error // replaceable in tests
+	listFetchFn       func(def model.ListDef, openID string) ([]model.ListField, []model.ListRecord, error)
+	listWriteFn       func(appToken, tableID, recordID string, fields map[string]interface{}) error
+	wikiResolveFn     func(node, openID string) (string, error)
 }
 
 func NewWorkbenchService(cfg *config.AppConfig, store *storage.Store) *WorkbenchService {
@@ -666,8 +669,12 @@ func (s *WorkbenchService) DispatchTask(actor Actor, req model.DispatchTaskReq) 
 	// 首个条目的展示信息（话题首帖、私密文档标题、模拟回复用）；不关联条目时为 nil
 	var task *model.Task
 	if totalItems > 0 {
-        if req.AuthorizedTask != nil { task=req.AuthorizedTask } else { task=s.listItemBrief(srcItems[0]) }
-    }
+		if req.AuthorizedTask != nil {
+			task = req.AuthorizedTask
+		} else {
+			task = s.listItemBrief(srcItems[0])
+		}
+	}
 
 	title := strings.TrimSpace(req.ConversationTitle)
 	if title == "" && totalItems > 1 {
@@ -1660,18 +1667,18 @@ func mockBrowse(source, space, parent string) []feishu.WSNode {
 
 // CopyToWorkspaceReq 把会话里的文件复制一份到云盘文件夹
 type CopyToWorkspaceReq struct {
-	Kind     string `json:"kind"`     // link：飞书链接；im：消息里的图片/文件
-	URL      string `json:"url"`      // kind=link
-	Name     string `json:"name"`     // 新文件名（可空，link 时回退为文档标题）
-	ConvID   string `json:"conv_id"`  // kind=im
-	MsgID    string `json:"msg_id"`   // kind=im
-	Key      string `json:"key"`      // kind=im
-	ResType  string `json:"res_type"` // kind=im：image | file
-	FolderID string `json:"folder_token"`
-	DestSource string `json:"dest_source,omitempty"` // drive | wiki
-	DestSpaceID string `json:"dest_space_id,omitempty"`
+	Kind            string `json:"kind"`     // link：飞书链接；im：消息里的图片/文件
+	URL             string `json:"url"`      // kind=link
+	Name            string `json:"name"`     // 新文件名（可空，link 时回退为文档标题）
+	ConvID          string `json:"conv_id"`  // kind=im
+	MsgID           string `json:"msg_id"`   // kind=im
+	Key             string `json:"key"`      // kind=im
+	ResType         string `json:"res_type"` // kind=im：image | file
+	FolderID        string `json:"folder_token"`
+	DestSource      string `json:"dest_source,omitempty"` // drive | wiki
+	DestSpaceID     string `json:"dest_space_id,omitempty"`
 	DestParentToken string `json:"dest_parent_token,omitempty"`
-	SourceWikiNode string `json:"source_wiki_node,omitempty"`
+	SourceWikiNode  string `json:"source_wiki_node,omitempty"`
 }
 
 // CopyToWorkspace 返回新文件名与链接。云文档/云盘文件走飞书复制接口；消息里的图片/文件先下载再上传。
@@ -1679,34 +1686,48 @@ func (s *WorkbenchService) CopyToWorkspace(actor Actor, req CopyToWorkspaceReq) 
 	if err := s.requireActor(actor); err != nil {
 		return "", "", err
 	}
- if s.cfg.Snapshot().Server.Mock || s.imService==nil {
-  return "","",fmt.Errorf("离线模式不能复制到飞书")
- }
- name:=strings.TrimSpace(req.Name)
- // Wiki sources use Wiki node tokens (not the underlying document tokens).
- // User-token permission checks on source and destination are performed by Feishu.
- wikiNode:=strings.TrimSpace(req.SourceWikiNode)
- if req.Kind=="link" {
-  if link,ok:=feishu.ParseFeishuLink(req.URL);ok&&link.Kind=="wiki"{wikiNode=link.Token}
- }
- if req.DestSource=="wiki" {
-  if req.DestSpaceID==""||(req.DestParentToken!=""&&!feishu.ValidLinkToken(req.DestParentToken)){
-   return "","",fmt.Errorf("目标知识库目录无效")
-  }
-  if wikiNode=="" {return "","",fmt.Errorf("目前仅支持将知识库页面复制到知识库目录；普通会话附件请先上传到飞书云盘")}
-  return s.imService.CopyWikiNode(wikiNode,req.DestSpaceID,req.DestParentToken,name)
- }
- if req.DestSource!=""&&req.DestSource!="drive"{return "","",fmt.Errorf("目标来源无效")}
- if !feishu.ValidLinkToken(req.FolderID){return "","",fmt.Errorf("目标云盘文件夹无效")}
- if wikiNode!=""{
-  origin,err:=s.imService.GetWikiNode(wikiNode)
-  if err!=nil{return "","",err}
-  if origin.ObjToken==""||origin.ObjType==""{return "","",fmt.Errorf("知识库页面缺少可复制的真实文档标识")}
-  if name==""{name=origin.Title}
-  _,url,err:=s.imService.CopyDriveFile(origin.ObjToken,origin.ObjType,req.FolderID,name)
-  return name,url,err
- }
- switch req.Kind {
+	if s.cfg.Snapshot().Server.Mock || s.imService == nil {
+		return "", "", fmt.Errorf("离线模式不能复制到飞书")
+	}
+	name := strings.TrimSpace(req.Name)
+	// Wiki sources use Wiki node tokens (not the underlying document tokens).
+	// User-token permission checks on source and destination are performed by Feishu.
+	wikiNode := strings.TrimSpace(req.SourceWikiNode)
+	if req.Kind == "link" {
+		if link, ok := feishu.ParseFeishuLink(req.URL); ok && link.Kind == "wiki" {
+			wikiNode = link.Token
+		}
+	}
+	if req.DestSource == "wiki" {
+		if req.DestSpaceID == "" || (req.DestParentToken != "" && !feishu.ValidLinkToken(req.DestParentToken)) {
+			return "", "", fmt.Errorf("目标知识库目录无效")
+		}
+		if wikiNode == "" {
+			return "", "", fmt.Errorf("目前仅支持将知识库页面复制到知识库目录；普通会话附件请先上传到飞书云盘")
+		}
+		return s.imService.CopyWikiNode(wikiNode, req.DestSpaceID, req.DestParentToken, name)
+	}
+	if req.DestSource != "" && req.DestSource != "drive" {
+		return "", "", fmt.Errorf("目标来源无效")
+	}
+	if !feishu.ValidLinkToken(req.FolderID) {
+		return "", "", fmt.Errorf("目标云盘文件夹无效")
+	}
+	if wikiNode != "" {
+		origin, err := s.imService.GetWikiNode(wikiNode)
+		if err != nil {
+			return "", "", err
+		}
+		if origin.ObjToken == "" || origin.ObjType == "" {
+			return "", "", fmt.Errorf("知识库页面缺少可复制的真实文档标识")
+		}
+		if name == "" {
+			name = origin.Title
+		}
+		_, url, err := s.imService.CopyDriveFile(origin.ObjToken, origin.ObjType, req.FolderID, name)
+		return name, url, err
+	}
+	switch req.Kind {
 	case "link":
 		l, ok := feishu.ParseFeishuLink(req.URL)
 		if !ok {
@@ -1727,17 +1748,25 @@ func (s *WorkbenchService) CopyToWorkspace(actor Actor, req CopyToWorkspaceReq) 
 		_, u, err := s.imService.CopyDriveFile(l.Token, l.Kind, req.FolderID, name)
 		return name, u, err
 	case "im":
-        conv:=s.GetConversation(req.ConvID)
-        if conv==nil{return "","",fmt.Errorf("会话不存在")}
-        if !s.cfg.Snapshot().Server.Mock {
-          // CopyToWorkspace is called under the Feishu actor lock; do not
-          // invoke RequireChatMember (which would attempt to take it again).
-          current:=s.client.GetUserAuth()
-          if current==nil||current.OpenID!=actor.OpenID{return "","",ErrChatMembershipUnverified}
-          member,checkErr:=s.imService.IsInChat(conv.ChatID)
-          if checkErr!=nil{return "","",ErrChatMembershipUnverified}
-          if !member{return "","",ErrNotChatMember}
-        }
+		conv := s.GetConversation(req.ConvID)
+		if conv == nil {
+			return "", "", fmt.Errorf("会话不存在")
+		}
+		if !s.cfg.Snapshot().Server.Mock {
+			// CopyToWorkspace is called under the Feishu actor lock; do not
+			// invoke RequireChatMember (which would attempt to take it again).
+			current := s.client.GetUserAuth()
+			if current == nil || current.OpenID != actor.OpenID {
+				return "", "", ErrChatMembershipUnverified
+			}
+			member, checkErr := s.imService.IsInChat(conv.ChatID)
+			if checkErr != nil {
+				return "", "", ErrChatMembershipUnverified
+			}
+			if !member {
+				return "", "", ErrNotChatMember
+			}
+		}
 		if name == "" {
 			name = req.Key
 		}

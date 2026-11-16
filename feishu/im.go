@@ -151,19 +151,35 @@ func (s *IMService) ResolveChatID() (string, error) {
 }
 
 // IsInChat checks whether the CURRENT user token's owner belongs to the group.
+// When the user OAuth token lacks im:chat:readonly for /members/is_in_chat (code 99991679),
+// it falls back to scanning the user's own /open-apis/im/v1/chats list (authorized by im:chat:read).
 // tenant_access_token would check the bot instead and must never be used here.
-func (s *IMService) IsInChat(chatID string)(bool,error) {
- if !ValidLinkToken(chatID){return false,fmt.Errorf("飞书群 ID 无效")}
- path:="/open-apis/im/v1/chats/"+url.PathEscape(chatID)+"/members/is_in_chat"
- b,err:=s.client.DoUserRequest("GET",path,nil)
- if err!=nil{return false,err}
- data,err:=parseEnvelope(b,"确认本人是否在飞书群")
- if err!=nil{return false,err}
- var d struct{IsInChat *bool `json:"is_in_chat"`}
- if err:=json.Unmarshal(data,&d);err!=nil||d.IsInChat==nil{
-  return false,fmt.Errorf("飞书群成员验证返回值缺失")
- }
- return *d.IsInChat,nil
+func (s *IMService) IsInChat(chatID string) (bool, error) {
+	if !ValidLinkToken(chatID) {
+		return false, fmt.Errorf("飞书群 ID 无效")
+	}
+	path := "/open-apis/im/v1/chats/" + url.PathEscape(chatID) + "/members/is_in_chat"
+	b, err := s.client.DoUserRequest("GET", path, nil)
+	if err != nil {
+		if IsMissingScopeError(err) {
+			return s.isInChatViaChatList(chatID)
+		}
+		return false, err
+	}
+	data, err := parseEnvelope(b, "确认本人是否在飞书群")
+	if err != nil {
+		if IsMissingScopeError(err) {
+			return s.isInChatViaChatList(chatID)
+		}
+		return false, err
+	}
+	var d struct {
+		IsInChat *bool `json:"is_in_chat"`
+	}
+	if err := json.Unmarshal(data, &d); err != nil || d.IsInChat == nil {
+		return false, fmt.Errorf("飞书群成员验证返回值缺失")
+	}
+	return *d.IsInChat, nil
 }
 
 // ChatInfo 飞书群（项目关联协同群时供选择）
@@ -172,40 +188,68 @@ type ChatInfo struct {
 	Name   string `json:"name"`
 }
 
+func (s *IMService) fetchChatsPage(pageToken string) ([]ChatInfo, string, bool, error) {
+	q := url.Values{}
+	q.Set("page_size", "100")
+	if pageToken != "" {
+		q.Set("page_token", pageToken)
+	}
+	respBytes, err := s.client.DoUserRequest("GET", "/open-apis/im/v1/chats?"+q.Encode(), nil)
+	if err != nil {
+		return nil, "", false, fmt.Errorf("查询飞书群列表失败: %w", err)
+	}
+	var resp struct {
+		Code int    `json:"code"`
+		Msg  string `json:"msg"`
+		Data struct {
+			HasMore   bool       `json:"has_more"`
+			PageToken string     `json:"page_token"`
+			Items     []ChatInfo `json:"items"`
+		} `json:"data"`
+	}
+	if err := json.Unmarshal(respBytes, &resp); err != nil {
+		return nil, "", false, fmt.Errorf("解析飞书群列表失败: %w", err)
+	}
+	if resp.Code != 0 {
+		return nil, "", false, fmt.Errorf("查询飞书群列表接口错误 [code=%d]: %s", resp.Code, resp.Msg)
+	}
+	return resp.Data.Items, resp.Data.PageToken, resp.Data.HasMore, nil
+}
+
+func (s *IMService) isInChatViaChatList(chatID string) (bool, error) {
+	pageToken := ""
+	for page := 0; page < 20; page++ {
+		items, nextToken, hasMore, err := s.fetchChatsPage(pageToken)
+		if err != nil {
+			return false, err
+		}
+		for _, item := range items {
+			if item.ChatID == chatID {
+				return true, nil
+			}
+		}
+		if !hasMore || nextToken == "" {
+			return false, nil
+		}
+		pageToken = nextToken
+	}
+	return false, fmt.Errorf("用户飞书群超过 2000 个，无法完成群成员列表兜底核验")
+}
+
 // ListChats 当前身份（请求已装载登录人的个人令牌）所在的飞书群，最多翻 20 页。
 func (s *IMService) ListChats() ([]ChatInfo, error) {
 	out := make([]ChatInfo, 0)
 	pageToken := ""
 	for page := 0; page < 20; page++ {
-		q := url.Values{}
-		q.Set("page_size", "100")
-		if pageToken != "" {
-			q.Set("page_token", pageToken)
-		}
-		respBytes, err := s.client.DoUserRequest("GET", "/open-apis/im/v1/chats?"+q.Encode(), nil)
+		items, nextToken, hasMore, err := s.fetchChatsPage(pageToken)
 		if err != nil {
-			return nil, fmt.Errorf("查询飞书群列表失败: %w", err)
+			return nil, err
 		}
-		var resp struct {
-			Code int    `json:"code"`
-			Msg  string `json:"msg"`
-			Data struct {
-				HasMore   bool       `json:"has_more"`
-				PageToken string     `json:"page_token"`
-				Items     []ChatInfo `json:"items"`
-			} `json:"data"`
-		}
-		if err := json.Unmarshal(respBytes, &resp); err != nil {
-			return nil, fmt.Errorf("解析飞书群列表失败: %w", err)
-		}
-		if resp.Code != 0 {
-			return nil, fmt.Errorf("查询飞书群列表接口错误 [code=%d]: %s", resp.Code, resp.Msg)
-		}
-		out = append(out, resp.Data.Items...)
-		if !resp.Data.HasMore || resp.Data.PageToken == "" {
+		out = append(out, items...)
+		if !hasMore || nextToken == "" {
 			break
 		}
-		pageToken = resp.Data.PageToken
+		pageToken = nextToken
 	}
 	return out, nil
 }

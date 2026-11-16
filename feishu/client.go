@@ -117,15 +117,33 @@ func IsPermissionError(err error) bool {
 	return errors.As(err, &apiErr) && apiErr.HTTPStatus == http.StatusForbidden
 }
 
+// IsMissingScopeError reports that the Feishu app or user OAuth token lacks the requested API scope (e.g. code 99991679).
+func IsMissingScopeError(err error) bool {
+	if err == nil {
+		return false
+	}
+	var apiErr *apiError
+	if errors.As(err, &apiErr) && apiErr.Code == 99991679 {
+		return true
+	}
+	lower := strings.ToLower(err.Error())
+	return strings.Contains(lower, "99991679") ||
+		strings.Contains(lower, "action_privilege_required") ||
+		strings.Contains(lower, "scope required") ||
+		strings.Contains(err.Error(), "应用未获取所需的用户授权")
+}
+
 // IsBitableNotFound identifies resource access hidden behind a Feishu 404.
 // Such responses are never treated as transient network failures.
 func IsBitableNotFound(err error) bool {
- var apiErr *apiError
- if errors.As(err,&apiErr) {
-  if apiErr.HTTPStatus==http.StatusNotFound {return true}
-  return apiErr.Code>=1254040&&apiErr.Code<=1254049
- }
- return false
+	var apiErr *apiError
+	if errors.As(err, &apiErr) {
+		if apiErr.HTTPStatus == http.StatusNotFound {
+			return true
+		}
+		return apiErr.Code >= 1254040 && apiErr.Code <= 1254049
+	}
+	return false
 }
 
 // tokenInvalidCodes 飞书判定访问令牌无效/过期的业务错误码
@@ -270,6 +288,21 @@ func (c *Client) SetAuthPersistHook(fn func(*model.FeishuUserAuth)) {
 	c.userAuthMu.Lock()
 	defer c.userAuthMu.Unlock()
 	c.persistHook = fn
+}
+
+// CloneForActor returns an isolated per-user client sharing cfg, httpClient, and the persistHook with c
+// so concurrent per-user API calls do not block behind a global user-token lock.
+func (c *Client) CloneForActor(auth *model.FeishuUserAuth) *Client {
+	c.userAuthMu.RLock()
+	hook := c.persistHook
+	c.userAuthMu.RUnlock()
+	return &Client{
+		cfg:             c.cfg,
+		httpClient:      c.httpClient,
+		userAuth:        cloneUserAuth(auth),
+		refreshFailures: make(map[string]userRefreshFailure),
+		persistHook:     hook,
+	}
 }
 
 // UserAuthNeedsReauth 存在用户授权，但 access_token 已失效且无法刷新时返回 true

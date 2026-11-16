@@ -85,6 +85,39 @@ func (s *WorkbenchService) personalAuth(openID string) *model.FeishuUserAuth {
 	return nil
 }
 
+// actorClientFor returns an isolated per-user Feishu client without taking the global actorMu lock.
+// Concurrent users can validate their own Feishu scopes and read Bitable snapshots in parallel.
+func (s *WorkbenchService) actorClientFor(openID string) (*feishu.Client, error) {
+	auth := s.personalAuth(openID)
+	if auth == nil || (auth.AccessToken == "" && auth.RefreshToken == "") || (auth.OpenID != "" && auth.OpenID != openID) {
+		return nil, ErrViewerAuthRequired
+	}
+	s.actorClientsMu.Lock()
+	defer s.actorClientsMu.Unlock()
+	if s.actorClients == nil {
+		s.actorClients = make(map[string]*feishu.Client)
+	}
+	ac, ok := s.actorClients[openID]
+	if !ok || ac == nil {
+		ac = s.client.CloneForActor(auth)
+		s.actorClients[openID] = ac
+		return ac, nil
+	}
+	cur := ac.GetUserAuth()
+	if !samePersonalAuth(cur, auth) && (cur == nil || !auth.AuthorizedAt.Equal(cur.AuthorizedAt) || auth.ExpiresAt.After(cur.ExpiresAt)) {
+		ac.SetUserAuth(auth)
+	}
+	return ac, nil
+}
+
+func (s *WorkbenchService) clearActorClient(openID string) {
+	s.actorClientsMu.Lock()
+	defer s.actorClientsMu.Unlock()
+	if s.actorClients != nil {
+		delete(s.actorClients, openID)
+	}
+}
+
 func samePersonalAuth(a, b *model.FeishuUserAuth) bool {
 	if a == nil || b == nil {
 		return a == nil && b == nil
@@ -189,6 +222,7 @@ func (s *WorkbenchService) ClearUserAuth(openID string) error {
 	if err := s.accountStore.DeleteUserAuth(openID); err != nil {
 		return err
 	}
+	s.clearActorClient(openID)
 	if cur := s.client.GetUserAuth(); cur != nil && (cur.OpenID == openID || cur.OpenID == "") {
 		s.client.SetUserAuth(nil)
 	}

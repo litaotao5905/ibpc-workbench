@@ -1,100 +1,239 @@
 package service
 
 import (
- "errors"
- "fmt"
- "net/http"
- "net/http/httptest"
- "strings"
- "sync"
- "testing"
- "time"
+	"errors"
+	"fmt"
+	"net/http"
+	"net/http/httptest"
+	"strings"
+	"sync"
+	"testing"
+	"time"
 
- "ibpc-workbench/model"
+	"ibpc-workbench/model"
 )
 
 // This is a synthetic Feishu API, not a claim about a specific tenant's advanced ACL.
 // It proves no cross-user cache reuse, no tenant fallback, and fail-closed behavior.
-func TestViewerScopeIsolatesFeishuActorsAndCachesOnlyUserResults(t *testing.T){
- var mu sync.Mutex
- calls:=map[string]int{}
- deny:=false
- srv:=httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter,r *http.Request){
-  token:=strings.TrimPrefix(r.Header.Get("Authorization"),"Bearer ")
-  mu.Lock();calls[token]++;blocked:=deny;mu.Unlock()
-  w.Header().Set("Content-Type","application/json")
-  if blocked {w.WriteHeader(403);fmt.Fprint(w,"{\"code\":1254302,\"msg\":\"permission denied\"}");return}
-  switch {
-  case strings.HasSuffix(r.URL.Path,"/tables"):
-   fmt.Fprint(w,"{\"code\":0,\"data\":{\"items\":[]}}")
-  case strings.HasSuffix(r.URL.Path,"/fields"):
-   switch token {
-   case "token-A":fmt.Fprint(w,"{\"code\":0,\"data\":{\"items\":[{\"field_name\":\"标题\",\"type\":1}]}}")
-   case "token-B":fmt.Fprint(w,"{\"code\":0,\"data\":{\"items\":[{\"field_name\":\"标题\",\"type\":1},{\"field_name\":\"状态\",\"type\":1}]}}")
-   default:w.WriteHeader(403);fmt.Fprint(w,"{\"code\":1254302,\"msg\":\"unknown identity\"}")
-   }
-  case strings.HasSuffix(r.URL.Path,"/records"):
-   switch token{
-   case "token-A":fmt.Fprint(w,"{\"code\":0,\"data\":{\"items\":[{\"record_id\":\"recA\",\"fields\":{\"标题\":\"only-A\"}}]}}")
-   case "token-B":fmt.Fprint(w,"{\"code\":0,\"data\":{\"items\":[{\"record_id\":\"recB\",\"fields\":{\"标题\":\"only-B\",\"状态\":\"进行中\"}}]}}")
-   default:w.WriteHeader(403);fmt.Fprint(w,"{\"code\":1254302,\"msg\":\"unknown identity\"}")
-   }
-  default:w.WriteHeader(404);fmt.Fprint(w,"{\"code\":404,\"msg\":\"unexpected\"}")
-  }
- }))
- defer srv.Close()
- svc,store,cfg:=newMockServiceWithCfg(t)
- cfg.Server.Mock=false
- cfg.Feishu.BaseURL=srv.URL
- def,err:=store.CreateListDef(model.ListDef{Name:"仅授权清单",AppToken:"bascnX",TableID:"tblX",TitleField:"标题"})
- if err!=nil{t.Fatal(err)}
- if err=store.SaveListData(def.ID,[]model.ListField{{Name:"标题",Type:1}},[]model.ListRecord{
-  {RecordID:"recA",Fields:map[string]string{"标题":"privileged A"}},
-  {RecordID:"recB",Fields:map[string]string{"标题":"privileged B"}},
- },time.Now());err!=nil{t.Fatal(err)}
- for _,x:=range []struct{id,token string}{
-  {"ou_scope_A","token-A"},{"ou_scope_B","token-B"},
- }{
-  if err:=svc.accountStore.SaveUserAuth(&model.FeishuUserAuth{OpenID:x.id,AccessToken:x.token,ExpiresAt:time.Now().Add(time.Hour)});err!=nil{t.Fatal(err)}
- }
- a,err:=svc.ListDataForViewer(def.ID,"ou_scope_A",false,false)
- if err!=nil{t.Fatal(err)}
- if len(a.Records)!=1||a.Records[0].RecordID!="recA"||len(a.Fields)!=1{t.Fatalf("A access scope mismatch: %+v",a)}
- b,err:=svc.ListDataForViewer(def.ID,"ou_scope_B",false,false)
- if err!=nil{t.Fatal(err)}
- if len(b.Records)!=1||b.Records[0].RecordID!="recB"||len(b.Fields)!=2{t.Fatalf("B access scope mismatch: %+v",b)}
- var scoped []model.SourceItem
- var summary *model.Task
- svc.WithActor("ou_scope_A",func(){
-   scoped,summary,err=svc.ScopedSourceItemsUnderActor("ou_scope_A",[]model.SourceItem{{ListID:def.ID,RecordID:"recA"}})
- })
- if err!=nil{t.Fatal(err)}
- if len(scoped)!=1||scoped[0].Title!="only-A"||summary==nil||summary.Title!="only-A"{
-  t.Fatalf("topic source not from user-visible record: %+v %+v",scoped,summary)
- }
- if len(summary.Fields)!=1||summary.Fields["标题"]!="only-A"{
-  t.Fatalf("topic contains hidden/shared fields: %+v",summary.Fields)
- }
- shared,_,_:=svc.ListData(def.ID)
- if len(shared.Records)!=2{t.Fatalf("user refresh poisoned shared cache: %+v",shared)}
- mu.Lock();before:=calls["token-A"];mu.Unlock()
- a.Records[0].Fields["标题"]="MUTATED"
- again,err:=svc.ListDataForViewer(def.ID,"ou_scope_A",false,false)
- if err!=nil{t.Fatal(err)}
- mu.Lock();after:=calls["token-A"];mu.Unlock()
- if before!=after{t.Fatal("second request did not hit user-only cache")}
- if again.Records[0].Fields["标题"]=="MUTATED"{t.Fatal("caller mutated cached snapshot")}
- svc.InvalidateViewerScope("ou_scope_A",def.ID)
- _,err=svc.ListDataForViewer(def.ID,"ou_scope_A",false,false)
- if err!=nil{t.Fatal(err)}
- mu.Lock();refetched:=calls["token-A"];mu.Unlock()
- if refetched<=after{t.Fatal("invalidating scope did not refetch")}
- mu.Lock();deny=true;mu.Unlock()
- svc.InvalidateViewerScope("ou_scope_A",def.ID)
- if _,err:=svc.ListDataForViewer(def.ID,"ou_scope_A",false,false);!errors.Is(err,ErrViewerDataUnavailable){
-  t.Fatalf("user permission error must not fall back to privileged cache: %v",err)
- }
- if _,err:=svc.ListDataForViewer(def.ID,"unknown_user",false,false);!errors.Is(err,ErrViewerAuthRequired){
-  t.Fatalf("missing user auth must fail closed: %v",err)
- }
+func TestViewerScopeIsolatesFeishuActorsAndCachesOnlyUserResults(t *testing.T) {
+	var mu sync.Mutex
+	calls := map[string]int{}
+	deny := false
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		token := strings.TrimPrefix(r.Header.Get("Authorization"), "Bearer ")
+		mu.Lock()
+		calls[token]++
+		blocked := deny
+		mu.Unlock()
+		w.Header().Set("Content-Type", "application/json")
+		if blocked {
+			w.WriteHeader(403)
+			fmt.Fprint(w, "{\"code\":1254302,\"msg\":\"permission denied\"}")
+			return
+		}
+		switch {
+		case strings.HasSuffix(r.URL.Path, "/tables"):
+			fmt.Fprint(w, "{\"code\":0,\"data\":{\"items\":[]}}")
+		case strings.HasSuffix(r.URL.Path, "/fields"):
+			switch token {
+			case "token-A":
+				fmt.Fprint(w, "{\"code\":0,\"data\":{\"items\":[{\"field_name\":\"标题\",\"type\":1}]}}")
+			case "token-B":
+				fmt.Fprint(w, "{\"code\":0,\"data\":{\"items\":[{\"field_name\":\"标题\",\"type\":1},{\"field_name\":\"状态\",\"type\":1}]}}")
+			default:
+				w.WriteHeader(403)
+				fmt.Fprint(w, "{\"code\":1254302,\"msg\":\"unknown identity\"}")
+			}
+		case strings.HasSuffix(r.URL.Path, "/records"):
+			switch token {
+			case "token-A":
+				fmt.Fprint(w, "{\"code\":0,\"data\":{\"items\":[{\"record_id\":\"recA\",\"fields\":{\"标题\":\"only-A\"}}]}}")
+			case "token-B":
+				fmt.Fprint(w, "{\"code\":0,\"data\":{\"items\":[{\"record_id\":\"recB\",\"fields\":{\"标题\":\"only-B\",\"状态\":\"进行中\"}}]}}")
+			default:
+				w.WriteHeader(403)
+				fmt.Fprint(w, "{\"code\":1254302,\"msg\":\"unknown identity\"}")
+			}
+		default:
+			w.WriteHeader(404)
+			fmt.Fprint(w, "{\"code\":404,\"msg\":\"unexpected\"}")
+		}
+	}))
+	defer srv.Close()
+	svc, store, cfg := newMockServiceWithCfg(t)
+	cfg.Server.Mock = false
+	cfg.Feishu.BaseURL = srv.URL
+	def, err := store.CreateListDef(model.ListDef{Name: "仅授权清单", AppToken: "bascnX", TableID: "tblX", TitleField: "标题"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err = store.SaveListData(def.ID, []model.ListField{{Name: "标题", Type: 1}}, []model.ListRecord{
+		{RecordID: "recA", Fields: map[string]string{"标题": "privileged A"}},
+		{RecordID: "recB", Fields: map[string]string{"标题": "privileged B"}},
+	}, time.Now()); err != nil {
+		t.Fatal(err)
+	}
+	for _, x := range []struct{ id, token string }{
+		{"ou_scope_A", "token-A"}, {"ou_scope_B", "token-B"},
+	} {
+		if err := svc.accountStore.SaveUserAuth(&model.FeishuUserAuth{OpenID: x.id, AccessToken: x.token, ExpiresAt: time.Now().Add(time.Hour)}); err != nil {
+			t.Fatal(err)
+		}
+	}
+	a, err := svc.ListDataForViewer(def.ID, "ou_scope_A", false, false)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(a.Records) != 1 || a.Records[0].RecordID != "recA" || len(a.Fields) != 1 {
+		t.Fatalf("A access scope mismatch: %+v", a)
+	}
+	b, err := svc.ListDataForViewer(def.ID, "ou_scope_B", false, false)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(b.Records) != 1 || b.Records[0].RecordID != "recB" || len(b.Fields) != 2 {
+		t.Fatalf("B access scope mismatch: %+v", b)
+	}
+	var scoped []model.SourceItem
+	var summary *model.Task
+	svc.WithActor("ou_scope_A", func() {
+		scoped, summary, err = svc.ScopedSourceItemsUnderActor("ou_scope_A", []model.SourceItem{{ListID: def.ID, RecordID: "recA"}})
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(scoped) != 1 || scoped[0].Title != "only-A" || summary == nil || summary.Title != "only-A" {
+		t.Fatalf("topic source not from user-visible record: %+v %+v", scoped, summary)
+	}
+	if len(summary.Fields) != 1 || summary.Fields["标题"] != "only-A" {
+		t.Fatalf("topic contains hidden/shared fields: %+v", summary.Fields)
+	}
+	shared, _, _ := svc.ListData(def.ID)
+	if len(shared.Records) != 2 {
+		t.Fatalf("user refresh poisoned shared cache: %+v", shared)
+	}
+	mu.Lock()
+	before := calls["token-A"]
+	mu.Unlock()
+	a.Records[0].Fields["标题"] = "MUTATED"
+	again, err := svc.ListDataForViewer(def.ID, "ou_scope_A", false, false)
+	if err != nil {
+		t.Fatal(err)
+	}
+	mu.Lock()
+	after := calls["token-A"]
+	mu.Unlock()
+	if before != after {
+		t.Fatal("second request did not hit user-only cache")
+	}
+	if again.Records[0].Fields["标题"] == "MUTATED" {
+		t.Fatal("caller mutated cached snapshot")
+	}
+	svc.InvalidateViewerScope("ou_scope_A", def.ID)
+	_, err = svc.ListDataForViewer(def.ID, "ou_scope_A", false, false)
+	if err != nil {
+		t.Fatal(err)
+	}
+	mu.Lock()
+	refetched := calls["token-A"]
+	mu.Unlock()
+	if refetched <= after {
+		t.Fatal("invalidating scope did not refetch")
+	}
+	mu.Lock()
+	deny = true
+	mu.Unlock()
+	svc.InvalidateViewerScope("ou_scope_A", def.ID)
+	if _, err := svc.ListDataForViewer(def.ID, "ou_scope_A", false, false); !errors.Is(err, ErrViewerDataUnavailable) {
+		t.Fatalf("user permission error must not fall back to privileged cache: %v", err)
+	}
+	if _, err := svc.ListDataForViewer(def.ID, "unknown_user", false, false); !errors.Is(err, ErrViewerAuthRequired) {
+		t.Fatalf("missing user auth must fail closed: %v", err)
+	}
+}
+
+func TestViewerScopeAndChatMemberBypassGlobalActorLockAndCoalesce(t *testing.T) {
+	var isInChatCalls int
+	var mu sync.Mutex
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("Content-Type", "application/json")
+		switch {
+		case strings.HasSuffix(r.URL.Path, "/members/is_in_chat"):
+			time.Sleep(25 * time.Millisecond)
+			mu.Lock()
+			isInChatCalls++
+			mu.Unlock()
+			fmt.Fprint(w, `{"code":0,"data":{"is_in_chat":true}}`)
+		case strings.HasSuffix(r.URL.Path, "/tables"):
+			fmt.Fprint(w, `{"code":0,"data":{"items":[]}}`)
+		case strings.HasSuffix(r.URL.Path, "/fields"):
+			fmt.Fprint(w, `{"code":0,"data":{"items":[{"field_name":"标题","type":1}]}}`)
+		case strings.HasSuffix(r.URL.Path, "/records"):
+			fmt.Fprint(w, `{"code":0,"data":{"items":[{"record_id":"rec1","fields":{"标题":"ok"}}]}}`)
+		default:
+			w.WriteHeader(404)
+		}
+	}))
+	defer srv.Close()
+
+	svc, store, cfg := newMockServiceWithCfg(t)
+	cfg.Server.Mock = false
+	cfg.Feishu.BaseURL = srv.URL
+	def, err := store.CreateListDef(model.ListDef{Name: "并发测试表", AppToken: "app1", TableID: "tbl1", TitleField: "标题"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := svc.accountStore.SaveUserAuth(&model.FeishuUserAuth{
+		OpenID: "ou_parallel_1", AccessToken: "tok-parallel-1", ExpiresAt: time.Now().Add(time.Hour),
+	}); err != nil {
+		t.Fatal(err)
+	}
+
+	// Hold global actorMu to simulate a slow background sync.
+	svc.actorMu.Lock()
+	defer svc.actorMu.Unlock()
+
+	done := make(chan error, 1)
+	go func() {
+		var wg sync.WaitGroup
+		errs := make(chan error, 4)
+		for range 3 {
+			wg.Add(1)
+			go func() {
+				defer wg.Done()
+				errs <- svc.RequireChatMember("ou_parallel_1", "oc_abcdefghijklmnopqrstuvwxyz012345")
+			}()
+		}
+		wg.Add(1)
+		go func() {
+			defer wg.Done()
+			_, err := svc.VisibleListDefs("ou_parallel_1", false)
+			errs <- err
+		}()
+		wg.Wait()
+		close(errs)
+		for e := range errs {
+			if e != nil {
+				done <- e
+				return
+			}
+		}
+		done <- nil
+	}()
+
+	select {
+	case err := <-done:
+		if err != nil {
+			t.Fatalf("user checks failed while actorMu held: %v", err)
+		}
+	case <-time.After(2 * time.Second):
+		t.Fatal("user checks deadlocked/blocked behind global actorMu")
+	}
+	mu.Lock()
+	calls := isInChatCalls
+	mu.Unlock()
+	if calls != 1 {
+		t.Fatalf("expected concurrent RequireChatMember calls to coalesce to 1 remote call, got %d", calls)
+	}
+	_ = def
 }

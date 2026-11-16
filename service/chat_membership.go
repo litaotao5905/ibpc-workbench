@@ -1,64 +1,104 @@
 package service
 
 import (
- "errors"
- "fmt"
- "strings"
- "sync"
- "time"
+	"errors"
+	"log"
+	"strings"
+	"sync"
+	"time"
 
- "ibpc-workbench/model"
+	"ibpc-workbench/feishu"
 )
 
-var ErrNotChatMember=errors.New("当前账号不在项目飞书群，不能查看会话")
-var ErrChatMembershipUnverified=errors.New("无法验证当前账号的飞书群成员身份，请检查个人授权或稍后重试")
-const chatMemberTTL=2*time.Minute
+var ErrNotChatMember = errors.New("当前账号不在项目飞书群，不能查看会话")
+var ErrChatMembershipUnverified = errors.New("无法验证当前账号的飞书群成员身份，请检查个人授权或稍后重试")
 
-type chatMemberKey struct{OpenID,ChatID string}
-type chatMemberEntry struct{Member bool;Until time.Time;Auth [32]byte}
-type chatMemberState struct{
- sync.Mutex
- entries map[chatMemberKey]chatMemberEntry
+const chatMemberTTL = 2 * time.Minute
+
+type chatMemberKey struct{ OpenID, ChatID string }
+type chatMemberEntry struct {
+	Member bool
+	Until  time.Time
+	Auth   [32]byte
+}
+type chatMemberCall struct {
+	done chan struct{}
+	err  error
+}
+type chatMemberState struct {
+	sync.Mutex
+	entries  map[chatMemberKey]chatMemberEntry
+	inflight map[chatMemberKey]*chatMemberCall
 }
 
 // ProjectChatID resolves the configured chat for this project.
-func (s *WorkbenchService) ProjectChatID()string {
- return strings.TrimSpace(s.cfg.Snapshot().Feishu.GroupChatID)
+func (s *WorkbenchService) ProjectChatID() string {
+	return strings.TrimSpace(s.cfg.Snapshot().Feishu.GroupChatID)
 }
 
 // RequireChatMember validates the CURRENT user's membership in the Feishu group.
-// It is intentionally fail-closed: no owner/seed-admin fallback, no stale
-// membership allow on errors. Check before serving cached messages and media.
-func (s *WorkbenchService) RequireChatMember(openID,chatID string)error{
- if s.cfg.Snapshot().Server.Mock{return nil}
- if openID==""||chatID==""{return ErrChatMembershipUnverified}
- auth:=s.personalAuth(openID)
- if auth==nil||(auth.AccessToken==""&&auth.RefreshToken==""){return ErrChatMembershipUnverified}
- key:=chatMemberKey{OpenID:openID,ChatID:chatID}
- stamp:=viewerScopeAuthFingerprint(auth)
- now:=time.Now()
- s.chatMembers.Lock()
- if e,ok:=s.chatMembers.entries[key];ok&&e.Auth==stamp&&now.Before(e.Until){
-  s.chatMembers.Unlock()
-  if e.Member{return nil}
-  return ErrNotChatMember
- }
- s.chatMembers.Unlock()
- var member bool
- var err error
- s.WithActor(openID,func(){
-  current:=s.client.GetUserAuth()
-  if current==nil||(current.OpenID!=openID && !(current.OpenID==""&&openID==model.SeedAdminOpenID)){
-    err=ErrChatMembershipUnverified;return
-  }
-  if s.imService==nil{err=ErrChatMembershipUnverified;return}
-  member,err=s.imService.IsInChat(chatID)
- })
- if err!=nil{return fmt.Errorf("%w",ErrChatMembershipUnverified)}
- s.chatMembers.Lock()
- if s.chatMembers.entries==nil{s.chatMembers.entries=map[chatMemberKey]chatMemberEntry{}}
- s.chatMembers.entries[key]=chatMemberEntry{Member:member,Until:time.Now().Add(chatMemberTTL),Auth:stamp}
- s.chatMembers.Unlock()
- if !member{return ErrNotChatMember}
- return nil
+// It uses an isolated per-user client and singleflight coalescing so concurrent requests
+// never queue behind unrelated users' Bitable syncs on actorMu.
+func (s *WorkbenchService) RequireChatMember(openID, chatID string) error {
+	if s.cfg.Snapshot().Server.Mock {
+		return nil
+	}
+	if openID == "" || chatID == "" {
+		return ErrChatMembershipUnverified
+	}
+	auth := s.personalAuth(openID)
+	if auth == nil || (auth.AccessToken == "" && auth.RefreshToken == "") {
+		return ErrChatMembershipUnverified
+	}
+	key := chatMemberKey{OpenID: openID, ChatID: chatID}
+	stamp := viewerScopeAuthFingerprint(auth)
+	for {
+		now := time.Now()
+		s.chatMembers.Lock()
+		if e, ok := s.chatMembers.entries[key]; ok && e.Auth == stamp && now.Before(e.Until) {
+			s.chatMembers.Unlock()
+			if e.Member {
+				return nil
+			}
+			return ErrNotChatMember
+		}
+		if c := s.chatMembers.inflight[key]; c != nil {
+			s.chatMembers.Unlock()
+			<-c.done
+			return c.err
+		}
+		if s.chatMembers.inflight == nil {
+			s.chatMembers.inflight = map[chatMemberKey]*chatMemberCall{}
+		}
+		call := &chatMemberCall{done: make(chan struct{})}
+		s.chatMembers.inflight[key] = call
+		s.chatMembers.Unlock()
+
+		var callErr error
+		actorClient, authErr := s.actorClientFor(openID)
+		if authErr != nil || s.imService == nil {
+			callErr = ErrChatMembershipUnverified
+		} else {
+			member, checkErr := feishu.NewIMService(actorClient, s.cfg).IsInChat(chatID)
+			if checkErr != nil {
+				log.Printf("⚠️ 飞书群成员校验失败 (open_id=%s, chat_id=%s): %v", openID, chatID, checkErr)
+				callErr = ErrChatMembershipUnverified
+			} else if !member {
+				callErr = ErrNotChatMember
+			}
+		}
+
+		s.chatMembers.Lock()
+		delete(s.chatMembers.inflight, key)
+		if callErr == nil || errors.Is(callErr, ErrNotChatMember) {
+			if s.chatMembers.entries == nil {
+				s.chatMembers.entries = map[chatMemberKey]chatMemberEntry{}
+			}
+			s.chatMembers.entries[key] = chatMemberEntry{Member: callErr == nil, Until: time.Now().Add(chatMemberTTL), Auth: stamp}
+		}
+		call.err = callErr
+		close(call.done)
+		s.chatMembers.Unlock()
+		return callErr
+	}
 }
