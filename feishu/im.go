@@ -166,28 +166,6 @@ func (s *IMService) IsInChat(chatID string)(bool,error) {
  return *d.IsInChat,nil
 }
 
-// IsInChatWithToken uses a token already bound to the login user's OpenID.
-// It does NOT touch the process-wide actor identity or actorMu. Feishu itself
-// evaluates membership for that user. Caller must validate token ownership
-// and expiry; use the legacy actor path only when a refresh is required.
-func (s *IMService) IsInChatWithToken(chatID, accessToken string) (bool, error) {
- if !ValidLinkToken(chatID) || accessToken=="" {return false,fmt.Errorf("飞书群校验参数无效")}
- path:="/open-apis/im/v1/chats/"+url.PathEscape(chatID)+"/members/is_in_chat"
- b,err:=s.client.DoRequestWithToken("GET",path,nil,accessToken)
- if err!=nil{return false,err}
- // Some Feishu endpoints respond HTTP 200 with a nonzero token code.
- // Route those through the normal refresh path instead of treating the
- // result as missing membership.
- if bodyTokenInvalid(b){return false,ErrUserAuthExpired}
- data,err:=parseEnvelope(b,"确认本人是否在飞书群")
- if err!=nil{return false,err}
- var d struct{IsInChat *bool `json:"is_in_chat"`}
- if err:=json.Unmarshal(data,&d);err!=nil||d.IsInChat==nil{
-   return false,fmt.Errorf("飞书群成员验证返回值缺失")
- }
- return *d.IsInChat,nil
-}
-
 // ChatInfo 飞书群（项目关联协同群时供选择）
 type ChatInfo struct {
 	ChatID string `json:"chat_id"`
