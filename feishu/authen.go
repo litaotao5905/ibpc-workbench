@@ -23,6 +23,9 @@ const OAuthScopes = "offline_access bitable:app bitable:app:readonly im:message 
 // DevDocOAuthScopes are requested only when a user enables private document updates.
 const DevDocOAuthScopes = "drive:drive.metadata:readonly docs:permission.setting:read docs:permission.member:retrieve"
 
+// WorkspaceOAuthScopes are requested when workspace Drive/Wiki write operations need extra OAuth grants.
+const WorkspaceOAuthScopes = "drive:drive wiki:wiki"
+
 // oauthTokenResp /open-apis/authen/v2/oauth/token 响应：v2 字段在根级，data.* 仅作兼容兜底
 type oauthTokenResp struct {
 	Code                  int    `json:"code"`
@@ -120,6 +123,14 @@ func (c *Client) GenerateOAuthURL(redirectURI, state string) string {
 
 func (c *Client) GenerateDevDocOAuthURL(redirectURI, state string) string {
 	return c.generateOAuthURL(redirectURI, state, OAuthScopes+" "+DevDocOAuthScopes)
+}
+
+func (c *Client) GenerateWorkspaceOAuthURL(redirectURI, state string, includeDevDoc bool) string {
+	scopes := OAuthScopes + " " + WorkspaceOAuthScopes
+	if includeDevDoc {
+		scopes += " " + DevDocOAuthScopes
+	}
+	return c.generateOAuthURL(redirectURI, state, scopes)
 }
 
 func (c *Client) generateOAuthURL(redirectURI, state, scopes string) string {

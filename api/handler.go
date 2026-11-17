@@ -1154,7 +1154,10 @@ func (h *Handler) handleOAuthURL(w http.ResponseWriter, r *http.Request) {
 	actor := service.ActorFromUser(userFrom(r))
 	state := h.issueOAuthState(oauthStateRecord{purpose: oauthPurposeBind, origin: origin, openID: actor.OpenID})
 	urlStr := h.svc.GenerateOAuthURL(redirectURI, state)
-	if r.URL.Query().Get("dev_doc") == "true" {
+	devDoc := r.URL.Query().Get("dev_doc") == "true"
+	if r.URL.Query().Get("workspace") == "true" {
+		urlStr = h.svc.GenerateWorkspaceOAuthURL(redirectURI, state, devDoc)
+	} else if devDoc {
 		urlStr = h.svc.GenerateDevDocOAuthURL(redirectURI, state)
 	}
 	h.json(w, http.StatusOK, map[string]interface{}{
@@ -1578,7 +1581,7 @@ func (h *Handler) handleWorkspaceCopy(w http.ResponseWriter, r *http.Request) {
 	}
 	name, u, err := h.svc.CopyToWorkspace(service.ActorFromUser(userFrom(r)), req)
 	if err != nil {
-		if errors.Is(err, feishu.ErrDrivePermission) {
+		if errors.Is(err, feishu.ErrDrivePermission) || feishu.IsPermissionError(err) || feishu.IsMissingScopeError(err) {
 			h.json(w, http.StatusOK, map[string]interface{}{"code": 1, "msg": err.Error(), "need_scope": true})
 			return
 		}

@@ -1735,10 +1735,66 @@ func (s *WorkbenchService) CopyToWorkspace(actor Actor, req CopyToWorkspaceReq) 
 		if req.DestSpaceID == "" || (req.DestParentToken != "" && !feishu.ValidLinkToken(req.DestParentToken)) {
 			return "", "", fmt.Errorf("目标知识库目录无效")
 		}
-		if wikiNode == "" {
-			return "", "", fmt.Errorf("目前仅支持将知识库页面复制到知识库目录；普通会话附件请先上传到飞书云盘")
+		if wikiNode != "" {
+			return s.imService.CopyWikiNode(wikiNode, req.DestSpaceID, req.DestParentToken, name)
 		}
-		return s.imService.CopyWikiNode(wikiNode, req.DestSpaceID, req.DestParentToken, name)
+		switch req.Kind {
+		case "im":
+			res, fileName, err := s.fetchChatResourceForWorkspace(actor, req)
+			if err != nil {
+				return "", "", err
+			}
+			stageFolder, err := s.imService.EnsureWorkspaceStageFolder()
+			if err != nil {
+				return "", "", err
+			}
+			stagedToken, err := s.imService.UploadDriveFile(stageFolder, fileName, res.Data)
+			if err != nil {
+				return "", "", err
+			}
+			_, movedTitle, wikiURL, err := s.imService.MoveDocToWiki(req.DestSpaceID, req.DestParentToken, "file", stagedToken)
+			if err != nil {
+				_ = s.imService.DeleteDriveFile(stagedToken, "file")
+				return "", "", err
+			}
+			if movedTitle == "" {
+				movedTitle = fileName
+			}
+			return movedTitle, wikiURL, nil
+		case "link":
+			l, ok := feishu.ParseFeishuLink(req.URL)
+			if !ok {
+				return "", "", fmt.Errorf("不是飞书文档链接")
+			}
+			if l.Kind == "folder" || l.Kind == "doc" {
+				return "", "", fmt.Errorf("暂不支持直接把「%s」类型移入知识库", l.Kind)
+			}
+			if name == "" {
+				name = s.imService.ResolveLinkTitles(actor.OpenID, []string{req.URL})[req.URL]
+			}
+			if name == "" {
+				return "", "", fmt.Errorf("取不到文档名称，请重试")
+			}
+			stageFolder, err := s.imService.EnsureWorkspaceStageFolder()
+			if err != nil {
+				return "", "", err
+			}
+			stagedToken, _, err := s.imService.CopyDriveFile(l.Token, l.Kind, stageFolder, name)
+			if err != nil {
+				return "", "", err
+			}
+			_, movedTitle, wikiURL, err := s.imService.MoveDocToWiki(req.DestSpaceID, req.DestParentToken, l.Kind, stagedToken)
+			if err != nil {
+				_ = s.imService.DeleteDriveFile(stagedToken, l.Kind)
+				return "", "", err
+			}
+			if movedTitle == "" {
+				movedTitle = name
+			}
+			return movedTitle, wikiURL, nil
+		default:
+			return "", "", fmt.Errorf("类型无效")
+		}
 	}
 	if req.DestSource != "" && req.DestSource != "drive" {
 		return "", "", fmt.Errorf("目标来源无效")
@@ -1781,43 +1837,52 @@ func (s *WorkbenchService) CopyToWorkspace(actor Actor, req CopyToWorkspaceReq) 
 		_, u, err := s.imService.CopyDriveFile(l.Token, l.Kind, req.FolderID, name)
 		return name, u, err
 	case "im":
-		conv := s.GetConversation(req.ConvID)
-		if conv == nil {
-			return "", "", fmt.Errorf("会话不存在")
-		}
-		if !s.cfg.Snapshot().Server.Mock {
-			// CopyToWorkspace is called under the Feishu actor lock; do not
-			// invoke RequireChatMember (which would attempt to take it again).
-			current := s.client.GetUserAuth()
-			if current == nil || current.OpenID != actor.OpenID {
-				return "", "", ErrChatMembershipUnverified
-			}
-			member, checkErr := s.imService.IsInChat(conv.ChatID)
-			if checkErr != nil {
-				return "", "", ErrChatMembershipUnverified
-			}
-			if !member {
-				return "", "", ErrNotChatMember
-			}
-		}
-		if name == "" {
-			name = req.Key
-		}
-		res, err := s.getMessageResourceLocked(actor.OpenID, req.ConvID, req.MsgID, req.Key, req.ResType)
+		res, fileName, err := s.fetchChatResourceForWorkspace(actor, req)
 		if err != nil {
-			return "", "", fmt.Errorf("读取会话里的文件失败: %w", err)
+			return "", "", err
 		}
-		if req.ResType == feishu.ResTypeImage && filepath.Ext(name) == "" {
-			name += ".png"
-		}
-		tok, err := s.imService.UploadDriveFile(req.FolderID, name, res.Data)
+		tok, err := s.imService.UploadDriveFile(req.FolderID, fileName, res.Data)
 		if err != nil {
 			return "", "", err
 		}
 		u, _ := s.imService.DriveFileURL(tok)
-		return name, u, nil
+		return fileName, u, nil
 	}
 	return "", "", fmt.Errorf("类型无效")
+}
+
+func (s *WorkbenchService) fetchChatResourceForWorkspace(actor Actor, req CopyToWorkspaceReq) (*MessageResource, string, error) {
+	conv := s.GetConversation(req.ConvID)
+	if conv == nil {
+		return nil, "", fmt.Errorf("会话不存在")
+	}
+	if !s.cfg.Snapshot().Server.Mock {
+		// CopyToWorkspace is called under the Feishu actor lock; do not
+		// invoke RequireChatMember (which would attempt to take it again).
+		current := s.client.GetUserAuth()
+		if current == nil || current.OpenID != actor.OpenID {
+			return nil, "", ErrChatMembershipUnverified
+		}
+		member, checkErr := s.imService.IsInChat(conv.ChatID)
+		if checkErr != nil {
+			return nil, "", ErrChatMembershipUnverified
+		}
+		if !member {
+			return nil, "", ErrNotChatMember
+		}
+	}
+	name := strings.TrimSpace(req.Name)
+	if name == "" {
+		name = req.Key
+	}
+	res, err := s.getMessageResourceLocked(actor.OpenID, req.ConvID, req.MsgID, req.Key, req.ResType)
+	if err != nil {
+		return nil, "", fmt.Errorf("读取会话里的文件失败: %w", err)
+	}
+	if req.ResType == feishu.ResTypeImage && filepath.Ext(name) == "" {
+		name += ".png"
+	}
+	return res, name, nil
 }
 
 // SetConversationTitle 设置会话自定义标题（≤20 字；空=恢复默认）
@@ -1859,6 +1924,10 @@ func (s *WorkbenchService) HasPersonalAuthorization(openID string) bool {
 // GenerateOAuthURL 生成引导用户在飞书网页端授权的 URL
 func (s *WorkbenchService) GenerateDevDocOAuthURL(redirectURI, state string) string {
 	return s.client.GenerateDevDocOAuthURL(redirectURI, state)
+}
+
+func (s *WorkbenchService) GenerateWorkspaceOAuthURL(redirectURI, state string, includeDevDoc bool) string {
+	return s.client.GenerateWorkspaceOAuthURL(redirectURI, state, includeDevDoc)
 }
 
 func (s *WorkbenchService) GenerateOAuthURL(redirectURI, state string) string {

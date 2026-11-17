@@ -4,7 +4,8 @@ import (
 	"encoding/json"
 	"fmt"
 	"net/url"
- "strings"
+	"strings"
+	"time"
 )
 
 // WSNode 目录树里的一个节点（云盘或知识库）
@@ -173,6 +174,11 @@ func (s *IMService) BrowseWikiNodes(spaceID, parent, pageToken string) ([]WSNode
 			}
 		}
 	}
+	for i := range out {
+		if out[i].URL == "" && out[i].Token != "" {
+			out[i].URL = "https://www.feishu.cn/wiki/" + out[i].Token
+		}
+	}
 	next := ""
 	if d.HasMore {
 		next = d.PageToken
@@ -253,4 +259,190 @@ func (s *IMService) CopyDriveFile(token, docType, folderToken, name string) (str
 		return "", "", fmt.Errorf("复制文件失败：响应缺少新文件 token")
 	}
 	return d.File.Token, d.File.URL, nil
+}
+
+const workspaceStageFolderName = "iBPC工作台暂存"
+
+var wikiMovePollInterval = 600 * time.Millisecond
+
+// GetDriveRootFolderToken 获取当前授权用户的个人云空间根目录 folder_token。
+func (s *IMService) GetDriveRootFolderToken() (string, error) {
+	raw, err := s.userGet("/open-apis/drive/explorer/v2/root_folder/meta", nil, "获取个人云盘根目录")
+	if err != nil {
+		return "", err
+	}
+	var d struct {
+		Token string `json:"token"`
+	}
+	if err := json.Unmarshal(raw, &d); err != nil || strings.TrimSpace(d.Token) == "" {
+		return "", fmt.Errorf("获取个人云盘根目录失败：响应缺少 token")
+	}
+	return strings.TrimSpace(d.Token), nil
+}
+
+// EnsureWorkspaceStageFolder 返回用户个人云盘中的「iBPC工作台暂存」目录 token（不存在时新建，新建受限时回退个人根目录）。
+func (s *IMService) EnsureWorkspaceStageFolder() (string, error) {
+	rootToken, err := s.GetDriveRootFolderToken()
+	if err != nil {
+		return "", err
+	}
+	if nodes, _, listErr := s.BrowseDrive(rootToken, ""); listErr == nil {
+		for _, n := range nodes {
+			if n.Kind == "folder" && n.Name == workspaceStageFolderName && ValidLinkToken(n.Token) {
+				return n.Token, nil
+			}
+		}
+	}
+	b, postErr := s.client.DoUserRequest("POST", "/open-apis/drive/v1/files/create_folder", map[string]string{
+		"name":         workspaceStageFolderName,
+		"folder_token": rootToken,
+	})
+	if postErr != nil {
+		return rootToken, nil
+	}
+	raw, envErr := parseEnvelope(b, "创建暂存文件夹")
+	if envErr != nil {
+		return rootToken, nil
+	}
+	var created struct {
+		Token string `json:"token"`
+	}
+	if json.Unmarshal(raw, &created) == nil && ValidLinkToken(created.Token) {
+		return created.Token, nil
+	}
+	return rootToken, nil
+}
+
+// DeleteDriveFile 移入回收站清理暂存云盘文件（最佳努力）。
+func (s *IMService) DeleteDriveFile(token, docType string) error {
+	if !ValidLinkToken(token) || strings.TrimSpace(docType) == "" {
+		return fmt.Errorf("文件删除参数无效")
+	}
+	path := "/open-apis/drive/v1/files/" + url.PathEscape(token) + "?type=" + url.QueryEscape(docType)
+	b, err := s.client.DoUserRequest("DELETE", path, nil)
+	if err != nil {
+		return fmt.Errorf("清理暂存文件失败: %w", err)
+	}
+	_, err = parseEnvelope(b, "清理暂存文件")
+	return err
+}
+
+func isWikiMoveSupportedObjType(t string) bool {
+	switch t {
+	case "docx", "sheet", "bitable", "mindnote", "slides", "file":
+		return true
+	}
+	return false
+}
+
+// MoveDocToWiki 将云空间文件或云文档移动至目标知识库空间/节点下，返回新节点的 node_token、标题和链接。
+func (s *IMService) MoveDocToWiki(spaceID, parentNodeToken, objType, objToken string) (nodeToken, title, link string, err error) {
+	spaceID = strings.TrimSpace(spaceID)
+	parentNodeToken = strings.TrimSpace(parentNodeToken)
+	objType = strings.TrimSpace(objType)
+	objToken = strings.TrimSpace(objToken)
+	if spaceID == "" || !ValidLinkToken(objToken) || (parentNodeToken != "" && !ValidLinkToken(parentNodeToken)) {
+		return "", "", "", fmt.Errorf("移入知识库参数无效")
+	}
+	if !isWikiMoveSupportedObjType(objType) {
+		return "", "", "", fmt.Errorf("暂不支持将「%s」类型直接移入知识库", objType)
+	}
+	if parentNodeToken != "" {
+		dst, err := s.GetWikiNode(parentNodeToken)
+		if err != nil {
+			return "", "", "", fmt.Errorf("无权访问目标知识库目录: %w", err)
+		}
+		if dst.SpaceID != spaceID {
+			return "", "", "", fmt.Errorf("目标节点不属于指定知识库")
+		}
+	}
+
+	body := map[string]string{
+		"obj_type":  objType,
+		"obj_token": objToken,
+	}
+	if parentNodeToken != "" {
+		body["parent_wiki_token"] = parentNodeToken
+	}
+	b, err := s.client.DoUserRequest("POST", "/open-apis/wiki/v2/spaces/"+url.PathEscape(spaceID)+"/nodes/move_docs_to_wiki", body)
+	if err != nil {
+		if IsPermissionError(err) || IsMissingScopeError(err) {
+			return "", "", "", fmt.Errorf("%w: 移入知识库失败: %w", ErrDrivePermission, err)
+		}
+		return "", "", "", fmt.Errorf("移入知识库失败: %w", err)
+	}
+	raw, err := parseEnvelope(b, "移入知识库")
+	if err != nil {
+		return "", "", "", err
+	}
+	var resp struct {
+		WikiToken string `json:"wiki_token"`
+		TaskID    string `json:"task_id"`
+		Applied   bool   `json:"applied"`
+	}
+	if err := json.Unmarshal(raw, &resp); err != nil {
+		return "", "", "", fmt.Errorf("移入知识库响应解析失败: %w", err)
+	}
+	wikiToken := strings.TrimSpace(resp.WikiToken)
+	if wikiToken == "" && strings.TrimSpace(resp.TaskID) != "" {
+		var pollTitle string
+		wikiToken, pollTitle, err = s.waitWikiMoveTask(strings.TrimSpace(resp.TaskID))
+		if err != nil {
+			return "", "", "", err
+		}
+		title = pollTitle
+	}
+	if wikiToken == "" {
+		return "", "", "", fmt.Errorf("移入知识库未返回目标节点标识")
+	}
+	if title == "" {
+		if info, infoErr := s.GetWikiNode(wikiToken); infoErr == nil && info.Title != "" {
+			title = info.Title
+		}
+	}
+	return wikiToken, title, "https://www.feishu.cn/wiki/" + wikiToken, nil
+}
+
+func (s *IMService) waitWikiMoveTask(taskID string) (wikiToken, title string, err error) {
+	path := "/open-apis/wiki/v2/tasks/" + url.PathEscape(taskID) + "?task_type=move"
+	for attempt := 0; attempt < 15; attempt++ {
+		if attempt > 0 && wikiMovePollInterval > 0 {
+			time.Sleep(wikiMovePollInterval)
+		}
+		raw, err := s.userGet(path, nil, "查询知识库移动任务")
+		if err != nil {
+			return "", "", err
+		}
+		var resp struct {
+			Task struct {
+				TaskID     string `json:"task_id"`
+				MoveResult []struct {
+					Node struct {
+						NodeToken string `json:"node_token"`
+						Title     string `json:"title"`
+					} `json:"node"`
+					Status    int    `json:"status"`
+					StatusMsg string `json:"status_msg"`
+				} `json:"move_result"`
+			} `json:"task"`
+		}
+		if err := json.Unmarshal(raw, &resp); err != nil {
+			return "", "", fmt.Errorf("解析知识库移动任务失败: %w", err)
+		}
+		if len(resp.Task.MoveResult) == 0 {
+			continue
+		}
+		res := resp.Task.MoveResult[0]
+		if res.Status == 0 && strings.TrimSpace(res.Node.NodeToken) != "" {
+			return strings.TrimSpace(res.Node.NodeToken), strings.TrimSpace(res.Node.Title), nil
+		}
+		if res.Status > 0 {
+			msg := strings.TrimSpace(res.StatusMsg)
+			if msg == "" {
+				msg = fmt.Sprintf("错误码 %d", res.Status)
+			}
+			return "", "", fmt.Errorf("移入知识库失败: %s", msg)
+		}
+	}
+	return "", "", fmt.Errorf("移入知识库处理超时，请稍后在飞书知识库中查看结果")
 }
