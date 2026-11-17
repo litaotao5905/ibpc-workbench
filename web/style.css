@@ -2387,6 +2387,30 @@ a.ws-name:hover { color: var(--primary); text-decoration: underline; }
 .ws-picker-foot { padding: 8px 16px; font-size: 12px; color: var(--text-3); border-top: 1px solid var(--border); }
 
 .ws-row.ws-drop { background: var(--primary-bg); outline: 1px dashed var(--primary); }
+.ws-row.is-busy { background: var(--primary-bg, #eff6ff); }
+.ws-row-status {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  flex-shrink: 0;
+  padding: 1px 6px;
+  border-radius: 999px;
+  background: rgba(37, 99, 235, 0.12);
+  color: var(--primary-hover, #1d4ed8);
+  font-size: 11px;
+  line-height: 1.4;
+  white-space: nowrap;
+}
+.ws-mini-spin {
+  width: 11px;
+  height: 11px;
+  border: 1.5px solid rgba(37, 99, 235, 0.25);
+  border-top-color: var(--primary, #2563eb);
+  border-radius: 50%;
+  animation: wsSpin 0.7s linear infinite;
+  flex-shrink: 0;
+}
+@keyframes wsSpin { to { transform: rotate(360deg); } }
 .attach-ref .nm { max-width: 160px; }
 
 /* 图片预览（弹层）：全屏遮罩 + 居中大图，Esc/点空白关闭，←→ 切换，点图切换原始大小 */

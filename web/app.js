@@ -4759,7 +4759,7 @@ function renderEmptyConversation() {
 
 
 // ================= 工作区：每人在每个会话 / 开发项下关联自己的飞书文件夹、文件、知识库节点 =================
-const WS = { kids: {}, open: {}, links: {}, nodes: {}, picker: null, tab: 'detail', errMsg: '' };
+const WS = { kids: {}, open: {}, links: {}, nodes: {}, busy: {}, picker: null, tab: 'detail', errMsg: '' };
 
 function wsIcon(n) {
   if (n.kind === 'space') return '📚';
@@ -5053,7 +5053,11 @@ function wsRowsHTML(ctx, nodes, depth, opts) {
       ? `<button type="button" class="ws-act" data-ws-pick="${escapeHTML(key)}">选择</button>`
       : (opts.removeId ? `<button type="button" class="ws-act ws-del" data-ws-del="${escapeHTML(opts.removeId)}" data-ws-del-scope="${escapeHTML(opts.scope)}" title="取消关联">×</button>` : (opts.isGlobal ? `<span class="ws-global-tag" title="项目默认全局资料">项目</span>` : ''));
     const dragAttr = (!opts.pick && ((n.source === 'wiki' && n.kind === 'node' && n.token) || (n.url && n.kind !== 'space'))) ? ' draggable="true"' : '';
-    let html = `<div class="ws-row"${dragAttr} style="padding-left:${6 + depth * 14}px" data-ws-node="${escapeHTML(key)}">${arrow}<span class="ws-ico">${wsIcon(n)}</span>${label}${act}</div>`;
+    const busyInfo = !opts.pick ? WS.busy?.[key] : null;
+    const busyBadge = busyInfo?.count > 0
+      ? `<span class="ws-row-status" role="status"><span class="ws-mini-spin" aria-hidden="true"></span><span>${escapeHTML(busyInfo.label || '放入中…')}</span></span>`
+      : '';
+    let html = `<div class="ws-row${busyInfo?.count > 0 ? ' is-busy' : ''}"${dragAttr} style="padding-left:${6 + depth * 14}px" data-ws-node="${escapeHTML(key)}">${arrow}<span class="ws-ico">${wsIcon(n)}</span>${label}${busyBadge}${act}</div>`;
     if (open && n.expandable) {
       const k = WS.kids[key];
       if (!k || k.loading && !k.items.length) html += `<div class="ws-hint" style="padding-left:${24 + depth * 14}px">加载中…</div>`;
@@ -5320,7 +5324,20 @@ function installWorkspaceDrag() {
           : `复制并放入「${itemLabel}」到知识库「${t.n.name}」？系统会先生成副本暂存云盘再移入该知识库，原文件不移动，新节点将继承目标知识库的权限。`);
       if (!confirm(promptMsg)) return;
     }
-    showToast((destWiki ? '正在处理并放入「' : '正在复制到「') + t.n.name + '」…', 'info');
+    const key = t.row.dataset.wsNode;
+    const setBusy = (active, labelText = '放入中…') => {
+      if (!WS.busy) WS.busy = {};
+      const cur = WS.busy[key] || { count: 0, label: labelText };
+      if (active) {
+        WS.busy[key] = { count: cur.count + 1, label: labelText };
+      } else {
+        if (cur.count <= 1) delete WS.busy[key];
+        else WS.busy[key] = { count: cur.count - 1, label: cur.label };
+      }
+      renderWorkspace();
+    };
+    const busyText = destWiki ? (it.kind === 'im' ? '上传放入中…' : '移入中…') : '上传中…';
+    setBusy(true, busyText);
     try {
       const req = { ...it, folder_token: destDrive ? t.n.token : '',
         dest_source: destWiki ? 'wiki' : 'drive',
@@ -5335,12 +5352,13 @@ function installWorkspaceDrag() {
         showToast('操作失败: ' + (json.msg || ''), 'error'); return;
       }
       showToast('已放入「' + ((json.data && json.data.name) || '文件') + '」到「' + t.n.name + '」', 'success');
-      const key = t.row.dataset.wsNode;
       delete WS.kids[key];
       WS.open[key] = true;
-      wsLoadKids(key, t.n, false, true);
+      await wsLoadKids(key, t.n, false, true);
     } catch (err) {
       showToast('操作失败: ' + err.message, 'error');
+    } finally {
+      setBusy(false);
     }
   });
 }

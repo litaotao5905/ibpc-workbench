@@ -405,7 +405,7 @@ func (s *IMService) MoveDocToWiki(spaceID, parentNodeToken, objType, objToken st
 
 func (s *IMService) waitWikiMoveTask(taskID string) (wikiToken, title string, err error) {
 	path := "/open-apis/wiki/v2/tasks/" + url.PathEscape(taskID) + "?task_type=move"
-	for attempt := 0; attempt < 15; attempt++ {
+	for attempt := 0; attempt < 25; attempt++ {
 		if attempt > 0 && wikiMovePollInterval > 0 {
 			time.Sleep(wikiMovePollInterval)
 		}
@@ -421,6 +421,7 @@ func (s *IMService) waitWikiMoveTask(taskID string) (wikiToken, title string, er
 						NodeToken string `json:"node_token"`
 						Title     string `json:"title"`
 					} `json:"node"`
+					WikiToken string `json:"wiki_token"`
 					Status    int    `json:"status"`
 					StatusMsg string `json:"status_msg"`
 				} `json:"move_result"`
@@ -433,16 +434,26 @@ func (s *IMService) waitWikiMoveTask(taskID string) (wikiToken, title string, er
 			continue
 		}
 		res := resp.Task.MoveResult[0]
-		if res.Status == 0 && strings.TrimSpace(res.Node.NodeToken) != "" {
-			return strings.TrimSpace(res.Node.NodeToken), strings.TrimSpace(res.Node.Title), nil
+		tok := strings.TrimSpace(res.Node.NodeToken)
+		if tok == "" {
+			tok = strings.TrimSpace(res.WikiToken)
 		}
-		if res.Status > 0 {
-			msg := strings.TrimSpace(res.StatusMsg)
-			if msg == "" {
-				msg = fmt.Sprintf("错误码 %d", res.Status)
-			}
-			return "", "", fmt.Errorf("移入知识库失败: %s", msg)
+		msg := strings.TrimSpace(res.StatusMsg)
+		if res.Status == 0 && tok != "" {
+			return tok, strings.TrimSpace(res.Node.Title), nil
 		}
+		// 飞书异步移动任务 status == 1 / status_msg == "processing" 表示仍在处理中，需继续轮询；
+		// status < 0（如 -1）或其余非 0/1 状态才是失败。
+		if res.Status == 1 || strings.EqualFold(msg, "processing") {
+			continue
+		}
+		if msg == "" {
+			msg = fmt.Sprintf("错误码 %d", res.Status)
+		}
+		if strings.Contains(strings.ToLower(msg), "permission") {
+			return "", "", fmt.Errorf("%w: 移入知识库失败: %s", ErrDrivePermission, msg)
+		}
+		return "", "", fmt.Errorf("移入知识库失败: %s", msg)
 	}
 	return "", "", fmt.Errorf("移入知识库处理超时，请稍后在飞书知识库中查看结果")
 }

@@ -63,13 +63,18 @@ func TestWorkspaceMoveToWiki_StageAndAsyncTask(t *testing.T) {
 		}
 	})
 	mux.HandleFunc("/open-apis/wiki/v2/tasks/tskMOVE0001", func(w http.ResponseWriter, r *http.Request) {
-		if taskPolls.Add(1) == 1 {
+		switch taskPolls.Add(1) {
+		case 1:
 			writeJSON(w, 200, map[string]any{"code": 0, "data": map[string]any{"task": map[string]any{"task_id": "tskMOVE0001", "move_result": []any{}}}})
-			return
+		case 2:
+			writeJSON(w, 200, map[string]any{"code": 0, "data": map[string]any{"task": map[string]any{"task_id": "tskMOVE0001", "move_result": []any{
+				map[string]any{"status": 1, "status_msg": "processing"},
+			}}}})
+		default:
+			writeJSON(w, 200, map[string]any{"code": 0, "data": map[string]any{"task": map[string]any{"task_id": "tskMOVE0001", "move_result": []any{
+				map[string]any{"status": 0, "status_msg": "success", "node": map[string]any{"node_token": "wikMOVEDASYNC", "title": "会议纪要.pdf"}},
+			}}}})
 		}
-		writeJSON(w, 200, map[string]any{"code": 0, "data": map[string]any{"task": map[string]any{"task_id": "tskMOVE0001", "move_result": []any{
-			map[string]any{"status": 0, "node": map[string]any{"node_token": "wikMOVEDASYNC", "title": "会议纪要.pdf"}},
-		}}}})
 	})
 	mux.HandleFunc("/open-apis/wiki/v2/spaces/777/nodes", func(w http.ResponseWriter, r *http.Request) {
 		writeJSON(w, 200, map[string]any{"code": 0, "data": map[string]any{"items": []any{map[string]any{"node_token": "wikNOURL0001", "obj_token": "docxNOURL001", "obj_type": "docx", "title": "无Meta链接节点"}}}})
@@ -100,9 +105,9 @@ func TestWorkspaceMoveToWiki_StageAndAsyncTask(t *testing.T) {
 		t.Fatalf("sync move failed: tok=%q u=%q err=%v", tok, u, err)
 	}
 
-	// Async task polling move
+	// Async task polling move (empty -> status:1 processing -> status:0 success)
 	tok, title, u, err := s.MoveDocToWiki("777", "wikPARENT0001", "file", "boxcnASYNC001")
-	if err != nil || tok != "wikMOVEDASYNC" || title != "会议纪要.pdf" || u != "https://www.feishu.cn/wiki/wikMOVEDASYNC" || taskPolls.Load() != 2 {
+	if err != nil || tok != "wikMOVEDASYNC" || title != "会议纪要.pdf" || u != "https://www.feishu.cn/wiki/wikMOVEDASYNC" || taskPolls.Load() != 3 {
 		t.Fatalf("async move failed: tok=%q title=%q u=%q polls=%d err=%v", tok, title, u, taskPolls.Load(), err)
 	}
 
