@@ -66,7 +66,8 @@ type bitableFieldItem struct {
 	UIType    string `json:"ui_type"`
 	IsPrimary bool   `json:"is_primary"`
 	Property  *struct {
-		Options []struct {
+		Multiple *bool `json:"multiple"`
+		Options  []struct {
 			ID   string `json:"id"`
 			Name string `json:"name"`
 		} `json:"options"`
@@ -339,12 +340,18 @@ func (b *BitableService) FetchTableFields(forceRefresh bool) ([]model.BitableFie
 			return nil, fmt.Errorf("获取多维表格字段定义失败: %w", err)
 		}
 		for _, item := range defs {
+			var mult *bool
+			if item.Property != nil && item.Property.Multiple != nil {
+				m := *item.Property.Multiple
+				mult = &m
+			}
 			fields = append(fields, model.BitableField{
 				FieldID:   item.FieldID,
 				FieldName: item.FieldName,
 				Type:      item.Type,
 				UIType:    item.UIType,
 				IsPrimary: item.IsPrimary,
+				Multiple:  mult,
 				Options:   item.optionNames(),
 				OptionIDs: item.optionIDs(),
 			})
@@ -379,6 +386,10 @@ func cloneBitableFields(in []model.BitableField) []model.BitableField {
 	out := make([]model.BitableField, len(in))
 	for i, f := range in {
 		out[i] = f
+		if f.Multiple != nil {
+			m := *f.Multiple
+			out[i].Multiple = &m
+		}
 		out[i].OptionIDs = maps.Clone(f.OptionIDs)
 		if len(f.Options) > 0 {
 			out[i].Options = append([]string(nil), f.Options...)

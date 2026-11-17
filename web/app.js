@@ -42,6 +42,7 @@ const state = {
   convListPollTimer: null, // 会话列表轮询（30 秒，只拿含新消息标记的列表，不拉内容）
   lastSyncTime: null,
   userAvatars: {}, // 飞书通讯录人员头像字典 { [name/id]: avatar_url }
+  personOptionsCache: {}, // { [projectId]: { items: [], loadedAt: 0, promise: null } }
   userAuth: null, // 当前飞书个人授权用户（不含令牌）
   feishuAuth: null, // /api/feishu/auth/status 的完整 data
   statusOptionIDs: {},
@@ -1334,6 +1335,7 @@ function bindEvents() {
   // 保存所有配置
   el.btnSaveAllSettings.addEventListener('click', saveAllSettings);
   bindCellEditing();
+  bindPersonPickers();
   loadConvOnlyMine();
   document.getElementById('convOnlyMine')?.addEventListener('change', (e) => {
     state.convOnlyMine = !!e.target.checked;
@@ -4104,7 +4106,8 @@ function renderTaskDetailSidebar(opts = {}) {
   if (WS.tab === 'workspace') renderWorkspace();
   const curConv = currentConv();
   const sameConv = (curConv?.id || '') === state.detailConvId;
-  const editingField = document.activeElement?.matches?.('[data-detail-edit-name]') && el.detailPanelBody.contains(document.activeElement);
+  const editingField = (document.activeElement?.matches?.('[data-detail-edit-name], .person-picker-search') && el.detailPanelBody.contains(document.activeElement))
+    || !!el.detailPanelBody.querySelector('.person-picker-pop:not([hidden])');
   if (!opts.force && sameConv && (editingField || detailHasDirtyEdits())) return;
 
   const selectorHTML = focusTaskSelectHTML();
@@ -8075,18 +8078,322 @@ function glEditFieldKind(f) {
   if (t === 2 || f.ui_type === 'Number') return 'number';
   if (t === 5 || f.ui_type === 'DateTime') return 'date';
   if (t === 3 || f.ui_type === 'SingleSelect') return 'select';
+  if (t === 11 || f.ui_type === 'User') return 'user';
   return 'text';
 }
 
 function glIsFieldEditable(f) {
   if (!f || f.read_only || glIsButtonField(f)) return false;
-  if ([1, 2, 3, 5].includes(Number(f.type))) return true;
-  return ['Text', 'Number', 'SingleSelect', 'DateTime'].includes(f.ui_type);
+  if ([1, 2, 3, 5, 11].includes(Number(f.type))) return true;
+  return ['Text', 'Number', 'SingleSelect', 'DateTime', 'User'].includes(f.ui_type);
 }
 
-// 与后端 ListFieldEditable 保持一致：只允许文本 / 数字 / 日期 / 单选，且排除飞书侧只读字段
+// 与后端 ListFieldEditable 保持一致：支持文本 / 数字 / 日期 / 单选 / 人员，且排除飞书侧只读字段
 function glEditableFields(data) {
   return (data?.fields || []).filter(glIsFieldEditable);
+}
+
+function glPersonOptionsList() {
+  const pid = state.currentProject?.id || 'default';
+  return state.personOptionsCache?.[pid]?.items || [];
+}
+
+async function ensurePersonOptionsLoaded(force = false) {
+  const pid = state.currentProject?.id || 'default';
+  if (!state.personOptionsCache) state.personOptionsCache = {};
+  let entry = state.personOptionsCache[pid];
+  if (!entry) {
+    entry = { items: [], loadedAt: 0, promise: null };
+    state.personOptionsCache[pid] = entry;
+  }
+  if (!force && entry.items.length && Date.now() - entry.loadedAt < 60000) return entry.items;
+  if (entry.promise) return entry.promise;
+  entry.promise = (async () => {
+    try {
+      const { json } = await apiFetch('/api/person-options');
+      if (json?.code === 0 && Array.isArray(json.data?.options)) {
+        entry.items = json.data.options;
+        entry.loadedAt = Date.now();
+        document.querySelectorAll('.person-picker-pop:not([hidden])').forEach(pop => {
+          const picker = pop.closest('.person-picker');
+          if (picker) glRenderPersonPickerPop(picker);
+        });
+        document.querySelectorAll('.person-picker').forEach(picker => glRefreshPersonPicker(picker, { skipPop: true }));
+      }
+    } catch (_) { /* 保留已有缓存 */ }
+    finally { entry.promise = null; }
+    return entry.items;
+  })();
+  return entry.promise;
+}
+
+function glFindPersonMeta(id, name = '') {
+  const list = glPersonOptionsList();
+  if (id) {
+    const byId = list.find(u => u.open_id === id);
+    if (byId) return byId;
+  }
+  if (name) {
+    const lower = name.trim().toLowerCase();
+    const matches = list.filter(u => (u.name || '').trim().toLowerCase() === lower);
+    if (matches.length === 1) return matches[0];
+  }
+  return null;
+}
+
+function glParseUserPicks(raw) {
+  const text = String(raw ?? '').trim();
+  if (!text) return [];
+  if (text.startsWith('[')) {
+    try {
+      const arr = JSON.parse(text);
+      if (Array.isArray(arr)) {
+        const out = [];
+        const seen = new Set();
+        arr.forEach(item => {
+          const id = String(typeof item === 'string' ? item : (item?.id || item?.open_id || '')).trim();
+          let name = String(typeof item === 'string' ? '' : (item?.name || '')).trim();
+          const meta = glFindPersonMeta(id, name);
+          if (!name) name = meta?.name || id;
+          const resolvedId = id || meta?.open_id || '';
+          const key = resolvedId || ('name:' + name);
+          if (!name && !resolvedId) return;
+          if (seen.has(key)) return;
+          seen.add(key);
+          out.push({ id: resolvedId, name });
+        });
+        return out;
+      }
+    } catch (_) { /* 回退纯文本分割 */ }
+  }
+  const out = [];
+  const seen = new Set();
+  text.split(/[、,，;；]/).map(s => s.trim()).filter(Boolean).forEach(part => {
+    const meta = /^ou_[A-Za-z0-9_-]{6,}$/.test(part) ? glFindPersonMeta(part) : glFindPersonMeta('', part);
+    const id = /^ou_[A-Za-z0-9_-]{6,}$/.test(part) ? part : (meta?.open_id || '');
+    const name = meta?.name || part;
+    const key = id || ('name:' + name);
+    if (seen.has(key)) return;
+    seen.add(key);
+    out.push({ id, name });
+  });
+  return out;
+}
+
+function glSerializeUserPicks(picks) {
+  if (!Array.isArray(picks) || !picks.length) return '';
+  return JSON.stringify(picks.map(p => ({ id: p.id || '', name: p.name || p.id || '' })));
+}
+
+function glInitialFieldValue(f, rec) {
+  if (glEditFieldKind(f) !== 'user') return String(rec?.fields?.[f.name] ?? '');
+  const ids = Array.isArray(rec?.user_ids?.[f.name]) ? rec.user_ids[f.name] : [];
+  const rawText = String(rec?.fields?.[f.name] ?? '').trim();
+  const names = rawText ? rawText.split(/[、,，;；]/).map(s => s.trim()).filter(Boolean) : [];
+  if (ids.length) {
+    const picks = ids.map((id, i) => ({ id, name: names[i] || glFindPersonMeta(id)?.name || id }));
+    return glSerializeUserPicks(picks);
+  }
+  if (names.length) {
+    return glSerializeUserPicks(names.map(name => ({ id: glFindPersonMeta('', name)?.open_id || '', name })));
+  }
+  return '';
+}
+
+function glPersonAvatarHTML(name, id = '', cls = 'person-chip-avatar') {
+  const meta = glFindPersonMeta(id, name);
+  const avatar = meta?.avatar_url || state.userAvatars?.[id] || state.userAvatars?.[name] || '';
+  const initial = escapeHTML((name || id || '?').trim().slice(0, 1).toUpperCase());
+  if (avatar && isSafeUrl(avatar)) {
+    return `<img class="${cls}" src="${escapeHTML(avatar)}" alt="">`;
+  }
+  return `<span class="${cls}" aria-hidden="true">${initial}</span>`;
+}
+
+function glPersonPlaceholder(multiple, count) {
+  if (!multiple && count > 0) return '搜索替换人员…';
+  return multiple ? '搜索姓名添加人员…' : '搜索姓名选择人员…';
+}
+
+function glPersonChipHTML(p, idx) {
+  const label = p.name || p.id || '';
+  return `<span class="person-chip" data-pick-index="${idx}" title="${escapeHTML(label)}">${glPersonAvatarHTML(label, p.id, 'person-chip-avatar')}<span class="person-chip-name">${escapeHTML(label)}</span><button type="button" class="person-chip-x" data-person-remove="${idx}" aria-label="移除 ${escapeHTML(label)}">×</button></span>`;
+}
+
+function glRenderPersonPickerPop(picker) {
+  const pop = picker?.querySelector('.person-picker-pop');
+  const inp = picker?.querySelector('[data-person-picker-input]');
+  const search = picker?.querySelector('.person-picker-search');
+  if (!pop || !inp) return;
+  const q = String(search?.value || '').trim().toLowerCase();
+  const picks = glParseUserPicks(inp.value);
+  const selectedIds = new Set(picks.map(p => p.id).filter(Boolean));
+  const selectedNames = new Set(picks.filter(p => !p.id && p.name).map(p => p.name.toLowerCase()));
+  const options = glPersonOptionsList();
+  const filtered = q
+    ? options.filter(u => [u.name, u.en_name, u.open_id, u.role, u.email].some(v => v && String(v).toLowerCase().includes(q)))
+    : options;
+  const rows = filtered.slice(0, 60).map(u => {
+    const isSel = selectedIds.has(u.open_id) || (u.name && selectedNames.has(u.name.toLowerCase()));
+    const sub = [u.role, u.en_name].filter(Boolean).join(' · ');
+    return `<button type="button" class="person-opt${isSel ? ' selected' : ''}" data-person-id="${escapeHTML(u.open_id)}" data-person-name="${escapeHTML(u.name || u.open_id)}">${glPersonAvatarHTML(u.name || u.open_id, u.open_id, 'person-opt-avatar')}<span class="person-opt-main"><span class="person-opt-name">${escapeHTML(u.name || u.open_id)}</span>${sub ? `<span class="person-opt-role">${escapeHTML(sub)}</span>` : ''}</span>${isSel ? '<span class="person-opt-check">✓</span>' : ''}</button>`;
+  });
+  const rawQuery = String(search?.value || '').trim();
+  if (/^ou_[A-Za-z0-9_-]{6,}$/.test(rawQuery) && !filtered.some(u => u.open_id === rawQuery)) {
+    const isSel = selectedIds.has(rawQuery);
+    rows.unshift(`<button type="button" class="person-opt${isSel ? ' selected' : ''}" data-person-id="${escapeHTML(rawQuery)}" data-person-name="${escapeHTML(rawQuery)}">${glPersonAvatarHTML(rawQuery, rawQuery, 'person-opt-avatar')}<span class="person-opt-main"><span class="person-opt-name">按 OpenID 添加：${escapeHTML(rawQuery)}</span></span>${isSel ? '<span class="person-opt-check">✓</span>' : ''}</button>`);
+  }
+  if (!rows.length) {
+    const entry = state.personOptionsCache?.[state.currentProject?.id || 'default'];
+    const msg = entry?.promise ? '正在加载人员列表…' : (q ? '未找到匹配人员（可直接粘贴 ou_ 开头的 OpenID）' : '暂无可选人员，请先同步飞书或联系管理员确认通讯录');
+    pop.innerHTML = `<div class="person-picker-empty">${escapeHTML(msg)}</div>`;
+    return;
+  }
+  pop.innerHTML = rows.join('');
+}
+
+function glRefreshPersonPicker(picker, opts = {}) {
+  if (!picker) return;
+  const inp = picker.querySelector('[data-person-picker-input]');
+  const chips = picker.querySelector('.person-picker-chips');
+  const search = picker.querySelector('.person-picker-search');
+  if (!inp || !chips) return;
+  const multiple = picker.dataset.multiple !== '0';
+  const picks = glParseUserPicks(inp.value);
+  chips.innerHTML = picks.map((p, idx) => glPersonChipHTML(p, idx)).join('');
+  if (search) search.placeholder = glPersonPlaceholder(multiple, picks.length);
+  const pop = picker.querySelector('.person-picker-pop');
+  if (!opts.skipPop && pop && !pop.hidden) glRenderPersonPickerPop(picker);
+}
+
+function glSyncFieldInputValue(input, nextVal) {
+  if (!input) return;
+  if (input.dataset.personPickerInput) {
+    const picks = glParseUserPicks(nextVal);
+    input.value = glSerializeUserPicks(picks);
+    glRefreshPersonPicker(input.closest('.person-picker'));
+    return;
+  }
+  input.value = nextVal ?? '';
+}
+
+function glClosePersonPops(exceptPicker = null) {
+  document.querySelectorAll('.person-picker-pop:not([hidden])').forEach(pop => {
+    if (exceptPicker && exceptPicker.contains(pop)) return;
+    pop.hidden = true;
+  });
+}
+
+function bindPersonPickers() {
+  if (document.body.dataset.personPickerBound) return;
+  document.body.dataset.personPickerBound = '1';
+
+  const openPop = (picker) => {
+    if (!picker) return;
+    glClosePersonPops(picker);
+    const pop = picker.querySelector('.person-picker-pop');
+    if (!pop) return;
+    pop.hidden = false;
+    glRenderPersonPickerPop(picker);
+    ensurePersonOptionsLoaded();
+    pop.scrollIntoView({ block: 'nearest' });
+  };
+
+  document.addEventListener('mousedown', (e) => {
+    if (e.target.closest('.person-opt, .person-chip-x')) {
+      e.preventDefault();
+      return;
+    }
+    const picker = e.target.closest('.person-picker');
+    if (!picker) glClosePersonPops();
+  });
+
+  document.addEventListener('click', (e) => {
+    const rmBtn = e.target.closest('.person-chip-x');
+    if (rmBtn) {
+      e.stopPropagation();
+      const picker = rmBtn.closest('.person-picker');
+      const inp = picker?.querySelector('[data-person-picker-input]');
+      if (!picker || !inp) return;
+      const idx = Number(rmBtn.dataset.personRemove);
+      const picks = glParseUserPicks(inp.value);
+      if (idx >= 0 && idx < picks.length) {
+        picks.splice(idx, 1);
+        inp.value = glSerializeUserPicks(picks);
+        glRefreshPersonPicker(picker);
+      }
+      picker.querySelector('.person-picker-search')?.focus();
+      return;
+    }
+
+    const optBtn = e.target.closest('.person-opt');
+    if (optBtn) {
+      e.stopPropagation();
+      const picker = optBtn.closest('.person-picker');
+      const inp = picker?.querySelector('[data-person-picker-input]');
+      const search = picker?.querySelector('.person-picker-search');
+      if (!picker || !inp) return;
+      const id = String(optBtn.dataset.personId || '').trim();
+      const name = String(optBtn.dataset.personName || id).trim();
+      const multiple = picker.dataset.multiple !== '0';
+      let picks = glParseUserPicks(inp.value);
+      if (multiple) {
+        const existIdx = picks.findIndex(p => (id && p.id === id) || (!p.id && p.name && name && p.name.toLowerCase() === name.toLowerCase()));
+        if (existIdx >= 0) picks.splice(existIdx, 1);
+        else picks.push({ id, name });
+        inp.value = glSerializeUserPicks(picks);
+        if (search) search.value = '';
+        glRefreshPersonPicker(picker);
+        search?.focus();
+      } else {
+        picks = [{ id, name }];
+        inp.value = glSerializeUserPicks(picks);
+        if (search) search.value = '';
+        glRefreshPersonPicker(picker);
+        glClosePersonPops();
+      }
+      return;
+    }
+
+    const box = e.target.closest('.person-picker-box');
+    if (box) {
+      const picker = box.closest('.person-picker');
+      picker?.querySelector('.person-picker-search')?.focus();
+      openPop(picker);
+    }
+  });
+
+  document.addEventListener('focusin', (e) => {
+    const search = e.target.closest('.person-picker-search');
+    if (search) openPop(search.closest('.person-picker'));
+  });
+
+  document.addEventListener('input', (e) => {
+    const search = e.target.closest('.person-picker-search');
+    if (!search) return;
+    const picker = search.closest('.person-picker');
+    openPop(picker);
+  });
+
+  document.addEventListener('keydown', (e) => {
+    const search = e.target.closest('.person-picker-search');
+    if (!search) return;
+    const picker = search.closest('.person-picker');
+    const pop = picker?.querySelector('.person-picker-pop');
+    if (e.key === 'Escape' && pop && !pop.hidden) {
+      e.preventDefault();
+      e.stopPropagation();
+      pop.hidden = true;
+      return;
+    }
+    if (e.key === 'Enter' && pop && !pop.hidden) {
+      const first = pop.querySelector('.person-opt');
+      if (first) {
+        e.preventDefault();
+        first.click();
+      }
+    }
+  });
 }
 
 function glFieldInputHTML(f, cur, dataAttr, extraClass = '', id = '') {
@@ -8095,6 +8402,19 @@ function glFieldInputHTML(f, cur, dataAttr, extraClass = '', id = '') {
   const cls = extraClass ? ` class="${escapeHTML(extraClass)}"` : '';
   const idAttr = id ? ` id="${escapeHTML(id)}"` : '';
   const attr = `${idAttr}${cls} ${dataAttr}="${escapeHTML(f.name)}"`;
+  if (kind === 'user') {
+    const multiple = f.multiple !== false;
+    const picks = glParseUserPicks(val);
+    const serialized = glSerializeUserPicks(picks);
+    const hiddenAttr = `${cls} ${dataAttr}="${escapeHTML(f.name)}"`;
+    const searchIdAttr = id ? ` id="${escapeHTML(id)}"` : '';
+    return `<div class="person-picker" data-multiple="${multiple ? '1' : '0'}" data-field-name="${escapeHTML(f.name)}">`
+      + `<input type="hidden"${hiddenAttr} value="${escapeHTML(serialized)}" data-person-picker-input="1">`
+      + `<div class="person-picker-box">`
+      + `<div class="person-picker-chips">${picks.map((p, idx) => glPersonChipHTML(p, idx)).join('')}</div>`
+      + `<input type="text"${searchIdAttr} class="person-picker-search" placeholder="${glPersonPlaceholder(multiple, picks.length)}" autocomplete="off">`
+      + `</div><div class="person-picker-pop" hidden></div></div>`;
+  }
   if (kind === 'select') {
     const opts = [''].concat(f.options || []);
     if (val && !opts.includes(val)) opts.push(val);
@@ -8162,9 +8482,10 @@ function glOpenEdit(recordId = '', definition = glDef(gl.id), data = gl.data) {
   const title = rec?.fields?.[glTitleField(def, data?.fields || [])] || def.name;
   document.getElementById('glEditTitle').textContent = rec ? `编辑：${title}` : `新建条目 · ${def.name}`;
   document.getElementById('glEditSave').textContent = '保存并同步飞书';
+  if (fields.some(f => glEditFieldKind(f) === 'user')) ensurePersonOptionsLoaded();
   document.getElementById('glEditBody').innerHTML = fields.map(f => {
     const kind = glEditFieldKind(f);
-    const cur = rec?.fields?.[f.name] ?? '';
+    const cur = glInitialFieldValue(f, rec);
     glEditState.initial[f.name] = cur;
     const input = glFieldInputHTML(f, cur, 'data-gledit-name');
     return `<div class="form-group"><label>${escapeHTML(f.name)}<span class="edit-kind">${FIELD_KIND_LABEL[kind] || ''}</span></label>${input}</div>`;
@@ -8330,7 +8651,7 @@ async function glAssistEdit() {
     inputs.forEach((input, index) => {
       const name = input.dataset.gleditName;
       if (input.value !== before[index] || !Object.hasOwn(fields, name)) return;
-      input.value = fields[name];
+      glSyncFieldInputValue(input, fields[name]);
       filled++;
     });
     if (pendingSnap.length > 0) {
@@ -9625,9 +9946,12 @@ function srcItemsDetailHTML(items) {
       if (!visibleFields.length) {
         body = '<div class="text-weak">当前清单未勾选显示字段，请在清单页「显示字段」中选择</div>';
       } else {
+        if (canEdit && visibleFields.some(f => glEditFieldKind(f) === 'user' && glIsFieldEditable(f))) {
+          ensurePersonOptionsLoaded();
+        }
         body = visibleFields.map((f, fi) => {
           if (canEdit && glIsFieldEditable(f)) {
-            const cur = String(rec.fields?.[f.name] ?? '');
+            const cur = glInitialFieldValue(f, rec);
             initialValues[f.name] = cur;
             editableCount++;
             const inputId = `detailField_${fi}`;

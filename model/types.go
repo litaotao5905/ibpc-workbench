@@ -25,6 +25,7 @@ type BitableField struct {
 	Type      int               `json:"type"`
 	UIType    string            `json:"ui_type,omitempty"`
 	IsPrimary bool              `json:"is_primary"`
+	Multiple  *bool             `json:"multiple,omitempty"`
 	Options   []string          `json:"options,omitempty"` // 单选/多选的选项名（同步时写入，页面读取不再打飞书）
 	OptionIDs map[string]string `json:"option_ids,omitempty"`
 }

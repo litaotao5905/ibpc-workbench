@@ -570,18 +570,18 @@ func ListFieldEditable(f model.ListField) bool {
 		return false
 	}
 	switch f.Type {
-	case 1, 2, 3, 5:
+	case 1, 2, 3, 5, 11:
 		return true
 	}
 	switch f.UIType {
-	case "Text", "Number", "SingleSelect", "DateTime":
+	case "Text", "Number", "SingleSelect", "DateTime", "User":
 		return true
 	}
 	return false
 }
 
 func listFieldAsBitable(f model.ListField) model.BitableField {
-	return model.BitableField{FieldName: f.Name, Type: f.Type, UIType: f.UIType, Options: f.Options}
+	return model.BitableField{FieldName: f.Name, Type: f.Type, UIType: f.UIType, Multiple: f.Multiple, Options: f.Options}
 }
 
 // listDisplayValue 把转换后的写回值转成清单缓存里展示用的文本
@@ -624,7 +624,7 @@ func (s *WorkbenchService) UpdateListRecord(defID, recordID string, values map[s
 	if idx < 0 {
 		return nil, fmt.Errorf("记录不存在: %s", recordID)
 	}
-	remote, local, err := listRecordValues(cache.Fields, values, false)
+	remote, local, userIDs, err := s.listRecordValuesWithUsers(cache.Fields, values, false)
 	if err != nil {
 		return nil, err
 	}
@@ -648,7 +648,17 @@ func (s *WorkbenchService) UpdateListRecord(defID, recordID string, values map[s
 	for k, v := range local {
 		rec.Fields[k] = v
 	}
-	if err := s.store.UpdateCachedListRecord(defID, recordID, local); err != nil {
+	for k, ids := range userIDs {
+		if len(ids) == 0 {
+			delete(rec.UserIDs, k)
+			continue
+		}
+		if rec.UserIDs == nil {
+			rec.UserIDs = make(map[string][]string)
+		}
+		rec.UserIDs[k] = append([]string(nil), ids...)
+	}
+	if err := s.store.UpdateCachedListRecordWithUsers(defID, recordID, local, userIDs); err != nil {
 		log.Printf("⚠️ 清单「%s」编辑后保存本地缓存失败: %v", def.Name, err)
 	}
 	out := rec

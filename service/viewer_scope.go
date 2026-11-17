@@ -53,6 +53,10 @@ func cloneViewerScopeData(c *model.ListCache) *model.ListCache {
 	out := *c
 	out.Fields = make([]model.ListField, len(c.Fields))
 	for i, f := range c.Fields {
+		if f.Multiple != nil {
+			m := *f.Multiple
+			f.Multiple = &m
+		}
 		f.Options = append([]string(nil), f.Options...)
 		out.Fields[i] = f
 	}
@@ -70,6 +74,10 @@ func cloneViewerScopeData(c *model.ListCache) *model.ListCache {
 		cp.LinkIDs = make(map[string][]string, len(rec.LinkIDs))
 		for k, v := range rec.LinkIDs {
 			cp.LinkIDs[k] = append([]string(nil), v...)
+		}
+		cp.UserIDs = make(map[string][]string, len(rec.UserIDs))
+		for k, v := range rec.UserIDs {
+			cp.UserIDs[k] = append([]string(nil), v...)
 		}
 		cp.Images = make(map[string][]model.ListImage, len(rec.Images))
 		for k, v := range rec.Images {

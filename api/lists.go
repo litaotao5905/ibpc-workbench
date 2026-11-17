@@ -190,6 +190,11 @@ func (h *Handler) handleListByID(w http.ResponseWriter, r *http.Request) {
 					delete(rec.LinkIDs, name)
 				}
 			}
+			for name := range rec.UserIDs {
+				if !allowedFields[name] {
+					delete(rec.UserIDs, name)
+				}
+			}
 			h.svc.InvalidateViewerScope(userFrom(r).OpenID, id)
 		}
 		h.json(w, http.StatusOK, map[string]interface{}{"code": 0, "msg": "已保存并回写多维表格", "data": map[string]interface{}{"record": rec}})

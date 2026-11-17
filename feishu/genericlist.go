@@ -82,9 +82,14 @@ func (b *BitableService) FetchGenericFields(appToken, tableID string) ([]model.L
 	}
 	fields := make([]model.ListField, 0, len(defs))
 	for _, d := range defs {
+		var mult *bool
+		if d.Property != nil && d.Property.Multiple != nil {
+			m := *d.Property.Multiple
+			mult = &m
+		}
 		fields = append(fields, model.ListField{
 			Name: d.FieldName, Type: d.Type, UIType: d.UIType, Primary: d.IsPrimary,
-			ReadOnly: readOnlyFieldTypes[d.Type] || d.UIType == "Button", Options: d.optionNames(),
+			ReadOnly: readOnlyFieldTypes[d.Type] || d.UIType == "Button", Multiple: mult, Options: d.optionNames(),
 		})
 	}
 	return fields, nil
@@ -128,7 +133,7 @@ func (b *BitableService) FetchGenericTableIncremental(appToken, tableID, viewID 
 	recordsChanged := !sameSchema || prev == nil || len(items) != len(prev.Records)
 	for i, item := range items {
 		if sameSchema {
-			if old, ok := prevByID[item.RecordID]; ok && item.LastModifiedTime > 0 && old.LastModifiedTime == item.LastModifiedTime {
+			if old, ok := prevByID[item.RecordID]; ok && item.LastModifiedTime > 0 && old.LastModifiedTime == item.LastModifiedTime && !needsPersonIDRefresh(old, types) {
 				if !recordsChanged && i < len(prev.Records) && prev.Records[i].RecordID != item.RecordID {
 					recordsChanged = true
 				}
@@ -143,6 +148,22 @@ func (b *BitableService) FetchGenericTableIncremental(appToken, tableID, viewID 
 	return rev, changed, fields, records, nil
 }
 
+func boolPtrEqual(a, b *bool) bool {
+	if a == nil || b == nil {
+		return a == b
+	}
+	return *a == *b
+}
+
+func needsPersonIDRefresh(rec model.ListRecord, types map[string]int) bool {
+	for k, typ := range types {
+		if typ == 11 && strings.TrimSpace(rec.Fields[k]) != "" && len(rec.UserIDs[k]) == 0 {
+			return true
+		}
+	}
+	return false
+}
+
 func listFieldsEqual(a, b []model.ListField) bool {
 	if len(a) != len(b) {
 		return false
@@ -150,6 +171,7 @@ func listFieldsEqual(a, b []model.ListField) bool {
 	for i := range a {
 		if a[i].Name != b[i].Name || a[i].Type != b[i].Type || a[i].UIType != b[i].UIType ||
 			a[i].Primary != b[i].Primary || a[i].ReadOnly != b[i].ReadOnly ||
+			!boolPtrEqual(a[i].Multiple, b[i].Multiple) ||
 			len(a[i].Options) != len(b[i].Options) {
 			return false
 		}
@@ -196,9 +218,35 @@ func genericFieldTypes(fields []model.ListField) map[string]int {
 		types[field.Name] = field.Type
 		if field.UIType == "Button" {
 			types[field.Name] = 3001
+		} else if field.UIType == "User" && field.Type == 0 {
+			types[field.Name] = 11
 		}
 	}
 	return types
+}
+
+// cellUserIDs 人员字段值里的 open_id：[{"id":"ou_...","name":"..."}] 或 {"value":[...]}
+func cellUserIDs(v interface{}) []string {
+	switch val := v.(type) {
+	case map[string]interface{}:
+		if inner, ok := val["value"]; ok {
+			return cellUserIDs(inner)
+		}
+		if id, _ := val["id"].(string); strings.TrimSpace(id) != "" {
+			return []string{strings.TrimSpace(id)}
+		}
+	case []interface{}:
+		var out []string
+		for _, it := range val {
+			if m, ok := it.(map[string]interface{}); ok {
+				if id, _ := m["id"].(string); strings.TrimSpace(id) != "" {
+					out = append(out, strings.TrimSpace(id))
+				}
+			}
+		}
+		return out
+	}
+	return nil
 }
 
 // cellLinkIDs 关联字段值里的 record_id：{link_record_ids:[…]} 或 [{record_ids:[…]}…]
@@ -228,6 +276,13 @@ func genericListRecord(it bitableRecordItem, types map[string]int) model.ListRec
 			}
 		}
 		switch types[k] {
+		case 11: // 人员：保存对应的 open_id 列表，供编辑人员字段回写
+			if ids := cellUserIDs(v); len(ids) > 0 {
+				if rec.UserIDs == nil {
+					rec.UserIDs = map[string][]string{}
+				}
+				rec.UserIDs[k] = ids
+			}
 		case 15, 3001: // 只有接口明确返回链接时，才在页面上直接打开
 			link := cellHyperlink(v)
 			if types[k] == 3001 {

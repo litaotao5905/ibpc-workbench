@@ -39,6 +39,10 @@ func cloneListCache(c *model.ListCache) *model.ListCache {
 func cloneListFields(fields []model.ListField) []model.ListField {
 	out := make([]model.ListField, len(fields))
 	for i, field := range fields {
+		if field.Multiple != nil {
+			m := *field.Multiple
+			field.Multiple = &m
+		}
 		field.Options = slices.Clone(field.Options)
 		out[i] = field
 	}
@@ -57,6 +61,12 @@ func cloneListRecord(record model.ListRecord) model.ListRecord {
 		out.LinkIDs = make(map[string][]string, len(record.LinkIDs))
 		for name, ids := range record.LinkIDs {
 			out.LinkIDs[name] = slices.Clone(ids)
+		}
+	}
+	if record.UserIDs != nil {
+		out.UserIDs = make(map[string][]string, len(record.UserIDs))
+		for name, ids := range record.UserIDs {
+			out.UserIDs[name] = slices.Clone(ids)
 		}
 	}
 	return out
@@ -320,6 +330,10 @@ func (s *Store) SetListRecordField(id, recordID, field, value string) error {
 }
 
 func (s *Store) UpdateCachedListRecord(id, recordID string, fields map[string]string) error {
+	return s.UpdateCachedListRecordWithUsers(id, recordID, fields, nil)
+}
+
+func (s *Store) UpdateCachedListRecordWithUsers(id, recordID string, fields map[string]string, userIDs map[string][]string) error {
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	cache := s.data.ListCaches[id]
@@ -337,6 +351,16 @@ func (s *Store) UpdateCachedListRecord(id, recordID string, fields map[string]st
 			rec.Fields = make(map[string]string)
 		}
 		maps.Copy(rec.Fields, fields)
+		for name, ids := range userIDs {
+			if len(ids) == 0 {
+				delete(rec.UserIDs, name)
+				continue
+			}
+			if rec.UserIDs == nil {
+				rec.UserIDs = make(map[string][]string)
+			}
+			rec.UserIDs[name] = slices.Clone(ids)
+		}
 		next.Records[i] = rec
 		return s.saveListCacheLocked(id, &next)
 	}

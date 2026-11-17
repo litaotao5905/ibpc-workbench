@@ -188,6 +188,65 @@ type ChatInfo struct {
 	Name   string `json:"name"`
 }
 
+// ChatMember 飞书群成员（用于人员字段搜索候选人）
+type ChatMember struct {
+	OpenID string `json:"open_id"`
+	Name   string `json:"name"`
+}
+
+// ListChatMembers 获取指定飞书群内的成员 open_id 与姓名（最多 10 页，使用应用令牌）。
+func (s *IMService) ListChatMembers(chatID string) ([]ChatMember, error) {
+	if !ValidLinkToken(chatID) {
+		return nil, fmt.Errorf("飞书群 ID 无效")
+	}
+	out := make([]ChatMember, 0)
+	pageToken := ""
+	for page := 0; page < 10; page++ {
+		path := "/open-apis/im/v1/chats/" + url.PathEscape(chatID) + "/members?member_id_type=open_id&page_size=100"
+		if pageToken != "" {
+			path += "&page_token=" + url.QueryEscape(pageToken)
+		}
+		respBytes, err := s.client.DoRequest("GET", path, nil)
+		if err != nil {
+			return nil, fmt.Errorf("查询飞书群成员失败: %w", err)
+		}
+		data, err := parseEnvelope(respBytes, "查询飞书群成员")
+		if err != nil {
+			return nil, err
+		}
+		var pageData struct {
+			HasMore   bool   `json:"has_more"`
+			PageToken string `json:"page_token"`
+			Items     []struct {
+				MemberIDType string `json:"member_id_type"`
+				MemberID     string `json:"member_id"`
+				Name         string `json:"name"`
+			} `json:"items"`
+		}
+		if err := json.Unmarshal(data, &pageData); err != nil {
+			return nil, fmt.Errorf("解析飞书群成员失败: %w", err)
+		}
+		for _, item := range pageData.Items {
+			id := strings.TrimSpace(item.MemberID)
+			if id == "" {
+				continue
+			}
+			if item.MemberIDType != "" && item.MemberIDType != "open_id" {
+				continue
+			}
+			out = append(out, ChatMember{
+				OpenID: id,
+				Name:   strings.TrimSpace(item.Name),
+			})
+		}
+		if !pageData.HasMore || pageData.PageToken == "" {
+			break
+		}
+		pageToken = pageData.PageToken
+	}
+	return out, nil
+}
+
 func (s *IMService) fetchChatsPage(pageToken string) ([]ChatInfo, string, bool, error) {
 	q := url.Values{}
 	q.Set("page_size", "100")

@@ -37,7 +37,18 @@ type ListField struct {
 	UIType   string   `json:"ui_type,omitempty"`
 	ReadOnly bool     `json:"read_only,omitempty"`
 	Primary  bool     `json:"primary,omitempty"`
+	Multiple *bool    `json:"multiple,omitempty"`
 	Options  []string `json:"options,omitempty"`
+}
+
+// PersonOption 人员搜索候选人（编辑人员字段时返回给前端选择）
+type PersonOption struct {
+	OpenID    string `json:"open_id"`
+	Name      string `json:"name"`
+	EnName    string `json:"en_name,omitempty"`
+	AvatarURL string `json:"avatar_url,omitempty"`
+	Role      string `json:"role,omitempty"`
+	Email     string `json:"email,omitempty"`
 }
 
 // ListImage 附件字段里的一个文件（页面按扩展名决定是否显示为图片缩略图）
@@ -55,6 +66,7 @@ type ListRecord struct {
 	Links            map[string]string      `json:"links,omitempty"`
 	Images           map[string][]ListImage `json:"images,omitempty"`
 	LinkIDs          map[string][]string    `json:"link_ids,omitempty"` // 关联字段的被关联 record_id（父子关联字段树形显示用）
+	UserIDs          map[string][]string    `json:"user_ids,omitempty"` // 人员字段的 open_id 列表（编辑人员字段回写用）
 }
 
 // ListCache 清单本地缓存
