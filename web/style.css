@@ -1015,21 +1015,40 @@ input[type="checkbox"] { width: 14px; height: 14px; margin: 0; accent-color: var
   background: var(--surface);
   box-shadow: 0 8px 24px rgba(16, 24, 40, 0.12);
 }
-.topic-bind-menu { width: min(360px, calc(100vw - 32px)); }
-.topic-bind-tags { display: flex; flex-wrap: wrap; gap: 4px; min-height: 22px; max-height: 76px; overflow-y: auto; }
+.topic-bind-menu { width: min(460px, calc(100vw - 32px)); }
+.topic-bind-tags {
+  display: flex;
+  flex-wrap: wrap;
+  align-content: flex-start;
+  gap: 6px;
+  min-height: 24px;
+  max-height: 112px;
+  padding: 2px 0;
+  overflow-y: auto;
+}
 .topic-bind-tag {
   display: inline-flex;
   align-items: center;
-  gap: 2px;
-  height: 22px;
-  padding: 0 2px 0 8px;
+  gap: 4px;
+  max-width: 100%;
+  height: 24px;
+  padding: 0 4px 0 8px;
   border-radius: 999px;
   background: var(--primary-bg);
   color: var(--primary-hover);
   font-family: var(--font-mono);
   font-size: 12px;
+  line-height: 1;
+  box-sizing: border-box;
+}
+.topic-bind-tag-label {
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
 }
 .topic-bind-tag-x {
+  flex-shrink: 0;
   display: inline-flex;
   align-items: center;
   justify-content: center;
@@ -2542,8 +2561,9 @@ body.img-viewer-open { overflow: hidden; }
 .th-sel, .td-sel { width: 34px; text-align: center; padding-left: 6px !important; padding-right: 0 !important; }
 .td-sel input, .th-sel input { cursor: pointer; }
 .disp-list-select { width: 100%; }
-.disp-pick.topic-bind { max-width: 100%; align-self: flex-start; }
-.disp-pick .topic-bind-menu { z-index: 40; }
+.disp-pick.topic-bind { width: 100%; max-width: 100%; align-self: stretch; }
+.disp-pick .topic-bind-chip { max-width: 100%; }
+.disp-pick .topic-bind-menu { width: 100%; min-width: 100%; max-width: 100%; box-sizing: border-box; z-index: 40; }
 .dev-doc-card-modal[hidden] { display: none !important; }
 .topic-bind-tag.is-src { background: #f0fdf4; border-color: #bbf7d0; }
 .gl-conv-badge { display: inline-flex; align-items: center; gap: 3px; margin-right: 6px; padding: 1px 8px; border-radius: 10px; background: #eef2ff; color: #4f46e5; border: 1px solid #c7d2fe; cursor: pointer; font-size: 12px; }

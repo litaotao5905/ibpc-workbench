@@ -3265,7 +3265,7 @@ function renderTopicBindPicker() {
           ? (c?._code || id)
           : `${listNameOf(listId)} · ${c?.title || id}`;
         const fullTitle = c ? `${c._code ? `[${c._code}] ` : ''}${c.title || ''}`.trim() : id;
-        return `<span class="topic-bind-tag${listId === DEV_LIST_ID ? '' : ' is-src'}" title="${escapeHTML(fullTitle)}">${escapeHTML(truncRunes(label, 28))}<button type="button" class="topic-bind-tag-x" data-bind-remove="${escapeHTML(id)}" aria-label="移除 ${escapeHTML(label)}">×</button></span>`;
+        return `<span class="topic-bind-tag${listId === DEV_LIST_ID ? '' : ' is-src'}" title="${escapeHTML(fullTitle)}"><span class="topic-bind-tag-label">${escapeHTML(label)}</span><button type="button" class="topic-bind-tag-x" data-bind-remove="${escapeHTML(id)}" aria-label="移除 ${escapeHTML(label)}">×</button></span>`;
       }).join('');
     } else if (currentBoundItems.length && currentBoundItems[0].list_id !== listId) {
       const curListName = listNameOf(currentBoundItems[0].list_id);
@@ -6195,7 +6195,7 @@ function renderDispPicker() {
         const c = byId.get(id) || committed.find(it => it.list_id === listId && it.record_id === id);
         const label = listId === DEV_LIST_ID ? (c?._code || id) : `${listNameOf(listId)} · ${c?.title || id}`;
         const fullTitle = c ? `${c._code ? `[${c._code}] ` : ''}${c.title || ''}`.trim() : id;
-        return `<span class="topic-bind-tag${listId === DEV_LIST_ID ? '' : ' is-src'}" title="${escapeHTML(fullTitle)}">${escapeHTML(truncRunes(label, 28))}<button type="button" class="topic-bind-tag-x" data-disp-remove="${escapeHTML(id)}" aria-label="移除 ${escapeHTML(label)}">×</button></span>`;
+        return `<span class="topic-bind-tag${listId === DEV_LIST_ID ? '' : ' is-src'}" title="${escapeHTML(fullTitle)}"><span class="topic-bind-tag-label">${escapeHTML(label)}</span><button type="button" class="topic-bind-tag-x" data-disp-remove="${escapeHTML(id)}" aria-label="移除 ${escapeHTML(label)}">×</button></span>`;
       }).join('');
     } else if (committed.length && committed[0].list_id !== listId) {
       tagsEl.innerHTML = `<span class="topic-bind-empty">当前已关联「${escapeHTML(listNameOf(committed[0].list_id))}」(${committed.length} 项)，在当前清单勾选并保存将切换关联</span>`;
