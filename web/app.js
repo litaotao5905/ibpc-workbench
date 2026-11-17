@@ -1205,10 +1205,17 @@ function bindEvents() {
     if (e.target === el.dispatchModal) closeDispatchModal();
   });
   document.addEventListener('keydown', (e) => {
-    if (e.key === 'Escape' && el.dispatchModal.style.display !== 'none') {
-      closeDispatchModal();
+    if (e.key === 'Escape') {
+      const dispMenu = document.getElementById('dispPickMenu');
+      if (dispMenu && !dispMenu.hidden) {
+        setDispPickMenuOpen(false);
+        return;
+      }
+      if (el.dispatchModal.style.display !== 'none') {
+        closeDispatchModal();
+      }
+      setTopicBindMenu(false);
     }
-    if (e.key === 'Escape') setTopicBindMenu(false);
   });
   if (el.topicBindChip) {
     el.topicBindChip.addEventListener('click', (e) => {
@@ -6094,71 +6101,169 @@ function candidatesOfList(listId) {
   }));
 }
 
-function dispCandidates() {
-  return candidatesOfList(state.dispListId || DEV_LIST_ID);
+function dispCandidates(listId) {
+  return candidatesOfList(listId || state.dispListId || DEV_LIST_ID);
 }
 
 function setDispPickMenuOpen(open) {
   const menu = document.getElementById('dispPickMenu');
   const trigger = document.getElementById('dispPickTrigger');
+  const search = document.getElementById('dispPickSearch');
   if (!menu) return;
+  const wasOpen = !menu.hidden;
+  if (open && !wasOpen) {
+    const items = state.dispItems || [];
+    const listId = state.dispListId || items[0]?.list_id || DEV_LIST_ID;
+    state.dispPendingListId = listId;
+    state.dispPendingByList = {};
+    if (items.length) {
+      state.dispPendingByList[listId] = items.map(it => it.record_id);
+    }
+    state.dispPending = [...(state.dispPendingByList[listId] || [])];
+    if (search) search.value = '';
+    if (listId !== DEV_LIST_ID || !(state.listItems || []).length) {
+      void loadListItems().then(() => {
+        if (!menu.hidden) renderDispPicker();
+      });
+    }
+  }
   menu.hidden = !open;
   if (trigger) trigger.setAttribute('aria-expanded', open ? 'true' : 'false');
   if (open) {
     renderDispPicker();
-    const search = document.getElementById('dispPickSearch');
-    if (search) setTimeout(() => search.focus(), 0);
+    if (!wasOpen && search && !window.matchMedia('(max-width: 768px)').matches) {
+      setTimeout(() => search.focus(), 0);
+    }
   }
 }
 
 function renderDispPicker() {
   const trigger = document.getElementById('dispPickTrigger');
   const summaryEl = document.getElementById('dispPickSummary');
-  const clearBtn = document.getElementById('dispPickClear');
   const menu = document.getElementById('dispPickMenu');
+  const listSel = document.getElementById('dispListSelect');
+  const clearBtn = document.getElementById('dispPickClear');
+  const saveBtn = document.getElementById('dispPickSave');
+  const countEl = document.getElementById('dispPickCount');
   const tagsEl = document.getElementById('dispPickTags');
   const listEl = document.getElementById('dispPickList');
   const search = document.getElementById('dispPickSearch');
-  const items = state.dispItems || [];
-  const listName = listNameOf(state.dispListId || DEV_LIST_ID);
 
-  if (trigger) trigger.classList.toggle('is-bound', items.length > 0);
-  if (clearBtn) clearBtn.hidden = !items.length;
+  // 1. 胶囊始终显示已确认的绑定摘要，与对话顶部「未绑定 / 清单 · N 项」完全一致
+  const committed = state.dispItems || [];
+  const committedListId = committed[0]?.list_id || state.dispListId || DEV_LIST_ID;
+  const committedName = listNameOf(committedListId);
+  if (trigger) {
+    trigger.classList.toggle('is-bound', committed.length > 0);
+    trigger.title = committed.length
+      ? `已关联 ${committed.length} 个条目：\n${committed.map(dispItemLabel).join('\n')}\n点击可切换清单、增删或清空`
+      : '未关联条目（自由讨论）。点击可选择清单并关联（可多选）';
+  }
   if (summaryEl) {
-    if (!items.length) {
-      summaryEl.textContent = `${listName} · 不关联条目（自由讨论）`;
-    } else if (items.length === 1) {
-      summaryEl.textContent = `${listName} · ${dispItemLabel(items[0])}`;
+    if (!committed.length) {
+      summaryEl.textContent = '未绑定';
+    } else if (committed.length === 1) {
+      summaryEl.textContent = `${committedName} · ${dispItemLabel(committed[0])}`;
     } else {
-      summaryEl.textContent = `${listName} · 已选 ${items.length} 项（${items.slice(0, 2).map(dispItemLabel).join('、')}${items.length > 2 ? '…' : ''}）`;
+      summaryEl.textContent = `${committedName} · ${committed.length} 项`;
     }
   }
-  if (tagsEl) {
-    tagsEl.innerHTML = items.map(it => {
-      const label = dispItemLabel(it);
-      return `<span class="topic-bind-tag${it.list_id === DEV_LIST_ID ? '' : ' is-src'}" title="${escapeHTML(label)}">${escapeHTML(truncRunes(label, 32))}<button type="button" class="topic-bind-tag-x" data-disp-remove="${escapeHTML(dispItemKey(it))}" aria-label="移除 ${escapeHTML(label)}">×</button></span>`;
-    }).join('');
+  if (!menu || menu.hidden || !listEl) return;
+
+  // 2. 下拉浮层内部按会话绑定同款样式渲染（清单下拉 + 标签/提示 + 搜索 + 已选置顶列表 + 清空/保存）
+  const opts = dispListOptions();
+  let listId = state.dispPendingListId || committedListId;
+  if (!opts.some(o => o.id === listId)) opts.push({ id: listId, name: listNameOf(listId) });
+  state.dispPendingListId = listId;
+  if (listSel) {
+    listSel.innerHTML = opts.map(o => `<option value="${escapeHTML(o.id)}">${escapeHTML(o.name)}</option>`).join('');
+    listSel.value = listId;
   }
-  if (!listEl || (menu && menu.hidden)) return;
+
+  const pending = state.dispPending || [];
+  if (!state.dispPendingByList) state.dispPendingByList = {};
+  state.dispPendingByList[listId] = [...pending];
+
+  const cands = dispCandidates(listId);
+  const byId = new Map(cands.map(c => [c.record_id, c]));
+  if (tagsEl) {
+    if (pending.length) {
+      tagsEl.innerHTML = pending.map(id => {
+        const c = byId.get(id) || committed.find(it => it.list_id === listId && it.record_id === id);
+        const label = listId === DEV_LIST_ID ? (c?._code || id) : `${listNameOf(listId)} · ${c?.title || id}`;
+        const fullTitle = c ? `${c._code ? `[${c._code}] ` : ''}${c.title || ''}`.trim() : id;
+        return `<span class="topic-bind-tag${listId === DEV_LIST_ID ? '' : ' is-src'}" title="${escapeHTML(fullTitle)}">${escapeHTML(truncRunes(label, 28))}<button type="button" class="topic-bind-tag-x" data-disp-remove="${escapeHTML(id)}" aria-label="移除 ${escapeHTML(label)}">×</button></span>`;
+      }).join('');
+    } else if (committed.length && committed[0].list_id !== listId) {
+      tagsEl.innerHTML = `<span class="topic-bind-empty">当前已关联「${escapeHTML(listNameOf(committed[0].list_id))}」(${committed.length} 项)，在当前清单勾选并保存将切换关联</span>`;
+    } else {
+      tagsEl.innerHTML = `<span class="topic-bind-empty">未选择「${escapeHTML(listNameOf(listId))}」条目</span>`;
+    }
+  }
+
   const q = String(search ? search.value : '').trim().toLowerCase();
-  const sel = new Set(items.map(dispItemKey));
-  const cands = dispCandidates().filter(c => !q
-    || String(c.title).toLowerCase().includes(q)
-    || String(c._code).toLowerCase().includes(q)
-    || c._seq === q.replace(/^#/, ''));
-  const shown = cands.slice(0, 60);
+  const qNoHash = q.replace(/^#/, '');
+  const list = cands.filter(c => !q
+    || String(c.title || '').toLowerCase().includes(q)
+    || String(c._code || '').toLowerCase().includes(q)
+    || (c._seq && c._seq === qNoHash));
+  const sel = new Set(pending);
+  list.sort((a, b) => (sel.has(b.record_id) ? 1 : 0) - (sel.has(a.record_id) ? 1 : 0));
+
+  const scrollTop = listEl.scrollTop;
+  const shown = list.slice(0, 120);
   listEl.innerHTML = shown.length
     ? shown.map(c => {
-        const key = dispItemKey(c);
-        const checked = sel.has(key) ? ' checked' : '';
+        const titleText = `${c.title_field || '标题'}：${c.title || '（无标题）'}`;
         return `
-        <label class="topic-bind-opt" title="${escapeHTML(c.title)}">
-          <input type="checkbox" data-disp-pick="${escapeHTML(key)}"${checked}>
-          <span class="topic-bind-opt-code">${escapeHTML(c._code)}</span>
-          <span class="topic-bind-opt-title">${escapeHTML(c.title || '（无标题）')}</span>
+        <label class="topic-bind-opt${sel.has(c.record_id) ? ' is-on' : ''}" title="${escapeHTML(titleText)}">
+          <input type="checkbox" data-disp-pick="${escapeHTML(c.record_id)}"${sel.has(c.record_id) ? ' checked' : ''}>
+          ${c._code ? `<span class="topic-bind-opt-code">${escapeHTML(c._code)}</span>` : ''}
+          <span class="topic-bind-opt-title">${escapeHTML(titleText)}</span>
         </label>`;
-      }).join('') + (cands.length > shown.length ? `<div class="topic-bind-empty">还有 ${cands.length - shown.length} 项，请输入关键词缩小范围</div>` : '')
-    : `<div class="topic-bind-empty">${q ? '没有匹配的条目' : `「${escapeHTML(listName)}」没有可选条目`}</div>`;
+      }).join('') + (list.length > shown.length ? `<div class="topic-bind-empty">还有 ${list.length - shown.length} 项，请输入关键词缩小范围</div>` : '')
+    : `<div class="topic-bind-empty">${q ? '没有匹配的条目' : `「${escapeHTML(listNameOf(listId))}」暂无条目`}</div>`;
+  listEl.scrollTop = scrollTop;
+
+  const sameList = committed.length > 0 ? committed[0].list_id === listId : true;
+  const curIds = sameList ? committed.map(it => it.record_id) : [];
+  const changed = sameList
+    ? (curIds.length !== pending.length || curIds.some((id, i) => id !== pending[i]))
+    : pending.length > 0;
+  if (saveBtn) saveBtn.disabled = !changed;
+  if (clearBtn) clearBtn.hidden = committed.length === 0 && pending.length === 0;
+  if (countEl) countEl.textContent = pending.length ? `已选 ${pending.length} 项` : '';
+}
+
+function toggleDispPendingPick(recordId, on) {
+  const pending = state.dispPending || [];
+  const i = pending.indexOf(recordId);
+  if (on && i < 0) pending.push(recordId);
+  if (!on && i >= 0) pending.splice(i, 1);
+  state.dispPending = pending;
+  if (!state.dispPendingByList) state.dispPendingByList = {};
+  state.dispPendingByList[state.dispPendingListId || DEV_LIST_ID] = [...pending];
+  renderDispPicker();
+}
+
+function commitDispPending() {
+  const listId = state.dispPendingListId || state.dispListId || DEV_LIST_ID;
+  const pending = state.dispPending || [];
+  const cands = dispCandidates(listId);
+  const prevById = new Map((state.dispItems || []).filter(it => it.list_id === listId).map(it => [it.record_id, it]));
+  const nextItems = pending.map(id => {
+    const c = cands.find(x => x.record_id === id);
+    const prev = prevById.get(id);
+    return {
+      list_id: listId,
+      record_id: id,
+      title: c?.title || prev?.title || '',
+      prompt: prev?.prompt,
+    };
+  });
+  state.dispListId = listId;
+  setDispPickMenuOpen(false);
+  setDispItems(nextItems);
 }
 
 function setDispItems(items) {
@@ -6183,51 +6288,43 @@ function bindDispPicker() {
   });
   listSel?.addEventListener('change', e => {
     const nextListId = e.target.value || DEV_LIST_ID;
-    state.dispListId = nextListId;
+    if (!state.dispPendingByList) state.dispPendingByList = {};
+    state.dispPendingByList[state.dispPendingListId || DEV_LIST_ID] = [...(state.dispPending || [])];
+    state.dispPendingListId = nextListId;
+    state.dispPending = [...(state.dispPendingByList[nextListId] || [])];
     search.value = '';
-    setDispItems([]); // 切换清单清空已选条目，避免跨清单
-    setDispPickMenuOpen(true);
+    renderDispPicker();
     if (nextListId !== DEV_LIST_ID) {
       void loadListItems().then(() => {
-        if (!menu.hidden && state.dispListId === nextListId) renderDispPicker();
+        if (!menu.hidden && state.dispPendingListId === nextListId) renderDispPicker();
       });
     }
   });
   search.addEventListener('input', () => renderDispPicker());
-  document.getElementById('dispPickDone')?.addEventListener('click', () => setDispPickMenuOpen(false));
-  document.getElementById('dispPickClear')?.addEventListener('click', () => setDispItems([]));
-
-  let pickLeaveTimer = null;
-  pickBox?.addEventListener('mouseenter', () => clearTimeout(pickLeaveTimer));
-  pickBox?.addEventListener('mouseleave', () => {
-    clearTimeout(pickLeaveTimer);
-    pickLeaveTimer = setTimeout(() => {
-      if (!menu.hidden) setDispPickMenuOpen(false);
-    }, 160);
+  document.getElementById('dispPickSave')?.addEventListener('click', () => commitDispPending());
+  document.getElementById('dispPickClear')?.addEventListener('click', () => {
+    state.dispPending = [];
+    if (state.dispPendingByList) state.dispPendingByList[state.dispPendingListId || DEV_LIST_ID] = [];
+    state.dispListId = state.dispPendingListId || state.dispListId || DEV_LIST_ID;
+    setDispPickMenuOpen(false);
+    setDispItems([]);
   });
+
   document.addEventListener('click', e => {
     if (menu.hidden || !e.target.isConnected) return;
     if (pickBox && pickBox.contains(e.target)) return;
     setDispPickMenuOpen(false);
   });
-  listEl.addEventListener('click', e => {
-    const lab = e.target.closest('.topic-bind-opt');
-    if (!lab) return;
-    e.preventDefault();
-    const key = lab.querySelector('[data-disp-pick]')?.dataset.dispPick;
-    const c = dispCandidates().find(x => dispItemKey(x) === key);
-    if (!c || c.list_id !== (state.dispListId || DEV_LIST_ID)) return;
-    const cur = state.dispItems || [];
-    const exists = cur.some(it => dispItemKey(it) === key);
-    const next = exists
-      ? cur.filter(it => dispItemKey(it) !== key)
-      : [...cur, { list_id: c.list_id, record_id: c.record_id, title: c.title }];
-    setDispItems(next);
+  listEl.addEventListener('change', e => {
+    const cb = e.target.closest('input[data-disp-pick]');
+    if (!cb) return;
+    toggleDispPendingPick(cb.dataset.dispPick, cb.checked);
   });
   tagsEl?.addEventListener('click', e => {
     const b = e.target.closest('[data-disp-remove]');
     if (!b) return;
-    setDispItems((state.dispItems || []).filter(it => dispItemKey(it) !== b.dataset.dispRemove));
+    e.stopPropagation();
+    toggleDispPendingPick(b.dataset.dispRemove, false);
   });
   el.dispConvTitle?.addEventListener('input', () => { state.dispTitleTouched = true; });
   let structTimer = null;

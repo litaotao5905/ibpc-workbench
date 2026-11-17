@@ -2542,29 +2542,9 @@ body.img-viewer-open { overflow: hidden; }
 .th-sel, .td-sel { width: 34px; text-align: center; padding-left: 6px !important; padding-right: 0 !important; }
 .td-sel input, .th-sel input { cursor: pointer; }
 .disp-list-select { width: 100%; }
-.disp-pick { position: relative; }
-.disp-pick-trigger {
-  width: 100%; height: 36px; padding: 0 10px;
-  display: flex; align-items: center; justify-content: space-between; gap: 8px;
-  border: 1px solid var(--border, #e5e7eb); border-radius: 8px; background: #fff;
-  color: var(--text-1, #1f2937); font-size: 13px; cursor: pointer; text-align: left;
-}
-.disp-pick-trigger:hover { border-color: var(--primary, #3370ff); }
-.disp-pick-trigger.is-bound { border-color: #c7d7ff; background: #f8faff; }
-.disp-pick-summary { min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
-.disp-pick-menu {
-  position: absolute; z-index: 40; top: calc(100% + 4px); left: 0; right: 0;
-  display: flex; flex-direction: column; gap: 8px; padding: 10px;
-  border: 1px solid var(--border, #e5e7eb); border-radius: 10px; background: #fff;
-  box-shadow: 0 10px 28px rgba(15, 23, 42, 0.14);
-}
-.disp-pick-menu[hidden], .dev-doc-card-modal[hidden] { display: none !important; }
-.disp-pick .topic-bind-search { width: 100%; box-sizing: border-box; }
-.disp-pick-tags { display: flex; flex-wrap: wrap; gap: 4px; max-height: 76px; overflow-y: auto; }
-.disp-pick-tags:empty { display: none; }
-.disp-pick-list { max-height: 210px; overflow: auto; }
-.disp-pick-list .topic-bind-opt-code { white-space: nowrap; color: #6b7280; }
-.disp-pick-foot { display: flex; align-items: center; justify-content: flex-end; gap: 10px; padding-top: 2px; border-top: 1px solid var(--border-subtle, #f1f5f9); }
+.disp-pick.topic-bind { max-width: 100%; align-self: flex-start; }
+.disp-pick .topic-bind-menu { z-index: 40; }
+.dev-doc-card-modal[hidden] { display: none !important; }
 .topic-bind-tag.is-src { background: #f0fdf4; border-color: #bbf7d0; }
 .gl-conv-badge { display: inline-flex; align-items: center; gap: 3px; margin-right: 6px; padding: 1px 8px; border-radius: 10px; background: #eef2ff; color: #4f46e5; border: 1px solid #c7d2fe; cursor: pointer; font-size: 12px; }
 .gl-conv-pop { position: fixed; z-index: 2000; background: #fff; border: 1px solid #e5e7eb; border-radius: 8px; box-shadow: 0 8px 24px rgba(0,0,0,.12); padding: 6px; min-width: 220px; max-width: 360px; max-height: 300px; overflow: auto; }

@@ -6,7 +6,7 @@
   <meta name="format-detection" content="telephone=no">
   <meta name="theme-color" content="#F3F4F6">
   <title>iBPC 开发工作台 - 百胜集团人才发展与蓝筹数字化系统</title>
-  <link rel="stylesheet" href="/style.css?v=20261116nat6">
+  <link rel="stylesheet" href="/style.css?v=20261117bind1">
   <link rel="stylesheet" href="/mobile.css?v=20261115q78b">
   <link rel="stylesheet" href="/insights.css?v=20261115compact2">
   <link rel="icon" type="image/png" sizes="32x32" href="/favicon-yumchina.png?v=20261102yum">
@@ -1136,19 +1136,20 @@
             <select id="dispTaskSelect" class="form-select" hidden>
               <option value="">不关联（自由讨论）</option>
             </select>
-            <div class="disp-pick" id="dispPick">
-              <button type="button" class="disp-pick-trigger" id="dispPickTrigger" aria-haspopup="dialog" aria-expanded="false">
-                <span class="disp-pick-summary" id="dispPickSummary">不关联条目（自由讨论）</span>
-                <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" aria-hidden="true"><polyline points="6 9 12 15 18 9"></polyline></svg>
+            <div class="topic-bind disp-pick" id="dispPick">
+              <button type="button" class="topic-bind-chip" id="dispPickTrigger" aria-haspopup="dialog" aria-expanded="false" title="选择关联条目">
+                <span id="dispPickSummary">未绑定</span>
+                <svg width="12" height="12" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" aria-hidden="true"><polyline points="6 9 12 15 18 9"></polyline></svg>
               </button>
-              <div class="disp-pick-menu" id="dispPickMenu" hidden role="dialog" aria-label="选择清单与关联条目">
+              <div class="topic-bind-menu" id="dispPickMenu" hidden role="dialog" aria-label="更改关联条目">
                 <select id="dispListSelect" class="topic-bind-list-select" aria-label="选择清单"></select>
-                <div class="topic-bind-tags disp-pick-tags" id="dispPickTags" aria-label="已选条目"></div>
-                <input type="search" class="topic-bind-search" id="dispPickSearch" placeholder="搜索标题或序号" autocomplete="off">
-                <div class="topic-bind-list disp-pick-list" id="dispPickList" role="group" aria-label="可关联的条目"></div>
-                <div class="disp-pick-foot">
-                  <button type="button" class="btn-link-inline" id="dispPickClear" hidden>清空已选</button>
-                  <button type="button" class="btn btn-secondary btn-sm" id="dispPickDone">完成</button>
+                <div class="topic-bind-tags" id="dispPickTags" aria-label="已选条目"></div>
+                <input type="search" class="topic-bind-search" id="dispPickSearch" placeholder="搜索编号或名称" autocomplete="off">
+                <div class="topic-bind-list" id="dispPickList" role="group" aria-label="可关联的条目"></div>
+                <div class="topic-bind-actions">
+                  <button type="button" class="btn btn-danger-outline btn-sm topic-bind-clear" id="dispPickClear" hidden>清空绑定</button>
+                  <span class="topic-bind-count" id="dispPickCount"></span>
+                  <button type="button" class="btn btn-primary btn-sm topic-bind-save" id="dispPickSave" disabled>保存</button>
                 </div>
               </div>
             </div>
@@ -1235,7 +1236,7 @@
       <span id="convContextPinLabel">置顶会话</span>
     </button>
   </div>
-  <script src="/app.js?v=20261116nat6"></script>
+  <script src="/app.js?v=20261117bind1"></script>
   <script src="/insights.js?v=20261115compact2"></script>
   <script src="/mobile.js?v=20261115q78b"></script>
   <dialog id="convSnapshotDialog" class="snap-dialog" aria-labelledby="convSnapshotTitle">
