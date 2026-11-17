@@ -5008,6 +5008,7 @@ async function wsLoadKids(key, n, more, refresh = false) {
     if (!json || json.loading) throw new Error('目录仍在同步，请稍后重试');
     if (json.code === 0) {
       const items = (json.data || []);
+      if (items.length > 0) n.expandable = true;
       items.forEach(c => { WS.nodes[wsNodeKey(key.split('|')[0], c)] = c; });
       WS.kids[key] = { items: (more ? cur.items : []).concat(items), next: json.next_page || '', updatedAt: more ? cur.updatedAt : json.updated_at };
     } else {
@@ -5043,7 +5044,8 @@ function wsRowsHTML(ctx, nodes, depth, opts) {
     const key = wsNodeKey(ctx, n);
     WS.nodes[key] = n;
     const open = !!WS.open[key];
-    const arrow = n.expandable
+    const isExpandable = !!(n.expandable || WS.kids[key]?.items?.length || (open && WS.kids[key]));
+    const arrow = isExpandable
       ? `<span class="ws-arrow" data-ws-toggle="${escapeHTML(key)}">${open ? '▾' : '▸'}</span>`
       : '<span class="ws-arrow ws-arrow-empty"></span>';
     const label = n.url
@@ -5058,7 +5060,7 @@ function wsRowsHTML(ctx, nodes, depth, opts) {
       ? `<span class="ws-row-status" role="status"><span class="ws-mini-spin" aria-hidden="true"></span><span>${escapeHTML(busyInfo.label || '放入中…')}</span></span>`
       : '';
     let html = `<div class="ws-row${busyInfo?.count > 0 ? ' is-busy' : ''}"${dragAttr} style="padding-left:${6 + depth * 14}px" data-ws-node="${escapeHTML(key)}">${arrow}<span class="ws-ico">${wsIcon(n)}</span>${label}${busyBadge}${act}</div>`;
-    if (open && n.expandable) {
+    if (open && isExpandable) {
       const k = WS.kids[key];
       if (!k || k.loading && !k.items.length) html += `<div class="ws-hint" style="padding-left:${24 + depth * 14}px">加载中…</div>`;
       else {
@@ -5352,9 +5354,18 @@ function installWorkspaceDrag() {
         showToast('操作失败: ' + (json.msg || ''), 'error'); return;
       }
       showToast('已放入「' + ((json.data && json.data.name) || '文件') + '」到「' + t.n.name + '」', 'success');
+      t.n.expandable = true;
       delete WS.kids[key];
       WS.open[key] = true;
       await wsLoadKids(key, t.n, false, true);
+      const createdName = json.data?.name;
+      const createdUrl = json.data?.url;
+      if ((createdName || createdUrl) && !WS.kids[key]?.items?.some(x => (createdUrl && x.url === createdUrl) || (createdName && x.name === createdName))) {
+        setTimeout(() => {
+          delete WS.kids[key];
+          wsLoadKids(key, t.n, false, true);
+        }, 900);
+      }
     } catch (err) {
       showToast('操作失败: ' + err.message, 'error');
     } finally {
