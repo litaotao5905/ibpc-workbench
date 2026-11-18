@@ -881,7 +881,7 @@ const TASK_CACHE_KEY = 'ibpc.devlist.v1';
 // 上次停留的界面（视图、筛选、选中的开发项和会话）。localStorage 按 open_id 分开；
 // sessionStorage 只给同标签页的刷新用，好在拿到登录身份之前先把视图摆对。
 const UI_STATE_KEY = 'ibpc.uistate.v1';
-const UI_VIEWS = new Set(['tasks', 'conversations', 'insights', 'settings', 'project-settings', 'system-settings', 'config-center']);
+const UI_VIEWS = new Set(['tasks', 'conversations', 'insights', 'settings', 'project-settings', 'system-settings', 'config-center', 'no-project']);
 // 可配置清单视图名为 list:<清单 ID>
 function isUIView(v) { return UI_VIEWS.has(v) || (typeof v === 'string' && /^list:[\w-]{1,80}$/.test(v)); }
 const UI_CONV_FILTERS = new Set(['all', 'current', 'general']);
@@ -1077,6 +1077,11 @@ async function init() {
   if (!authed) return;
   window.addEventListener('message', onFeishuOAuthMessage);
   await loadProjects();
+  if (!state.projects.length) {
+    switchView('no-project', { chromeOnly: true });
+    void loadFeishuAuthStatus();
+    return;
+  }
   if (typeof insightUpdateAccess === 'function') void insightUpdateAccess();
   void loadMyPrompts();
   const restored = restoreUIPlace();
@@ -1132,6 +1137,13 @@ function bindEvents() {
   bindImgViewer();
   bindDispPicker();
   bindDevSelection();
+  document.getElementById('btnCopyNoProjOpenID')?.addEventListener('click', () => {
+    const id = state.sessionUser?.open_id || '';
+    if (!id) return;
+    navigator.clipboard?.writeText(id).then(() => showToast('已复制 Open ID', 'success')).catch(() => showToast(id, 'info'));
+  });
+  document.getElementById('btnRefreshNoProject')?.addEventListener('click', () => window.location.reload());
+  document.getElementById('btnNoProjectSettings')?.addEventListener('click', () => switchView('settings'));
 
   // 侧边栏开发机卡片快捷前往个人配置
   el.sidebarDevCard.addEventListener('click', () => openPersonalCenter('projectCfg'));
@@ -1364,13 +1376,18 @@ const glEditState = { listId: '', recordId: '', initial: {}, clientToken: '', sa
 function switchView(viewName, opts = {}) {
   if (viewName === 'tasks') viewName = 'list:' + DEV_LIST_ID; // 开发清单已并入通用清单
   if (!isUIView(viewName)) return;
-  if (viewName === 'project-settings' && !document.body.classList.contains('is-project-mgr')) viewName = 'tasks';
-  if (viewName === 'system-settings' && state.sessionUser?.role !== 'admin') viewName = 'tasks';
+  const hasProjects = Array.isArray(state.projects) && state.projects.length > 0;
+  if (!hasProjects && !['no-project', 'settings', 'project-settings', 'system-settings'].includes(viewName)) {
+    viewName = 'no-project';
+  }
+  if (viewName === 'project-settings' && !document.body.classList.contains('is-project-mgr')) viewName = hasProjects ? 'tasks' : 'no-project';
+  if (viewName === 'system-settings' && state.sessionUser?.role !== 'admin') viewName = hasProjects ? 'tasks' : 'no-project';
   if (glEditState.listId && viewName !== listView(glDef(glEditState.listId))) glCloseEdit();
   state.currentView = viewName;
   document.querySelectorAll('.sidebar-menu .nav-item').forEach(item => {
     item.classList.toggle('active', item.dataset.view === viewName);
   });
+  document.getElementById('viewNoProject')?.classList.toggle('active', viewName === 'no-project');
   const isList = viewName.startsWith('list:');
   document.getElementById('viewList')?.classList.toggle('active', isList);
   if (isList && !opts.chromeOnly) glOpen(viewName.slice(5));
@@ -7579,10 +7596,16 @@ async function loadSession() {
 
 function applySessionChrome() {
   const systemAdmin = state.sessionUser?.role === 'admin';
+  const hasProjects = Array.isArray(state.projects) && state.projects.length > 0;
   document.body.classList.toggle('is-admin', systemAdmin);
   document.body.classList.toggle('is-project-admin', systemAdmin || !!state.currentProject?.can_manage);
   // 「项目管理」菜单：系统管理员，或至少管理一个项目的项目管理员
   document.body.classList.toggle('is-project-mgr', systemAdmin || (state.projects || []).some(p => p.can_manage));
+  document.body.classList.toggle('has-no-project', !hasProjects);
+  const nameEl = document.getElementById('noProjectUserName');
+  const idEl = document.getElementById('noProjectOpenID');
+  if (nameEl) nameEl.textContent = state.sessionUser?.name || '—';
+  if (idEl) idEl.textContent = state.sessionUser?.open_id || '—';
   updateSidebarProfile(state.config);
 }
 

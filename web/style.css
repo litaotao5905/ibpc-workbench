@@ -3405,6 +3405,55 @@ a.gl-field-button:hover { color: var(--primary); border-color: var(--primary); }
 .person-opt-check { font-size: 12px; font-weight: 700; flex-shrink: 0; }
 .person-picker-empty { padding: 10px 8px; text-align: center; font-size: 12px; color: var(--text-3); }
 
+/* ---------- 0 项目等待分配引导页 ---------- */
+body.has-no-project .sidebar-menu .nav-item[data-view="conversations"],
+body.has-no-project .sidebar-menu .nav-item[data-view="config-center"],
+body.has-no-project .sidebar-menu .nav-item[data-view="insights"],
+body.has-no-project #navLists { display: none; }
+.no-project-wrap {
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  min-height: calc(100vh - 48px);
+  padding: 24px;
+}
+.no-project-card {
+  width: min(520px, 100%);
+  padding: 28px 30px;
+  border: 1px solid var(--border);
+  border-radius: var(--radius-lg);
+  background: var(--surface);
+  box-shadow: 0 8px 24px rgba(15, 23, 42, 0.06);
+}
+.no-project-badge {
+  display: inline-flex;
+  align-items: center;
+  height: 24px;
+  padding: 0 10px;
+  border-radius: 999px;
+  background: var(--primary-bg);
+  color: var(--primary-hover);
+  font-size: 12px;
+  font-weight: 600;
+  margin-bottom: 12px;
+}
+.no-project-card h2 { margin: 0 0 8px; font-size: 18px; font-weight: 600; color: var(--text); }
+.no-project-desc { margin: 0 0 18px; font-size: 13px; line-height: 1.65; color: var(--text-2); }
+.no-project-info {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+  padding: 12px 14px;
+  border-radius: var(--radius-md);
+  background: var(--bg-subtle, #f8fafc);
+  border: 1px solid var(--border);
+  margin-bottom: 18px;
+}
+.no-project-row { display: flex; align-items: center; gap: 8px; font-size: 13px; flex-wrap: wrap; }
+.no-project-row span { color: var(--text-3); min-width: 84px; }
+.no-project-row code { font-family: var(--font-mono); font-size: 12px; color: var(--text); word-break: break-all; }
+.no-project-actions { display: flex; align-items: center; gap: 10px; flex-wrap: wrap; }
+
 /* ---------- 12. 焦点轮廓与强对比模式适配 ---------- */
 :where(button, a, .nav-item, .thread-item):focus-visible {
   outline: 2px solid var(--primary);

@@ -26,8 +26,9 @@ const defaultStatusField = "状态"
 type StoreData struct {
 	UserAuth      *model.FeishuUserAuth            `json:"user_auth,omitempty"`  // 旧版单槽；仍写入最近一次个人令牌，供兼容读取
 	UserAuths     map[string]*model.FeishuUserAuth `json:"user_auths,omitempty"` // 按 open_id 保存的个人 user_access_token
-	Users         map[string]*model.WorkbenchUser  `json:"users,omitempty"`      // 工作台登录成员（admin / member）
-	Sessions      map[string]*model.Session        `json:"sessions,omitempty"`   // 登录会话，key 为 cookie 中的会话 ID
+	Users         map[string]*model.WorkbenchUser  `json:"users,omitempty"`         // 工作台登录成员（admin / member）
+	RemovedUsers  map[string]time.Time             `json:"removed_users,omitempty"` // 被管理员显式移除的 open_id（禁止自动重新加入，管理员手动重新添加后解除）
+	Sessions      map[string]*model.Session        `json:"sessions,omitempty"`      // 登录会话，key 为 cookie 中的会话 ID
 	BitableFields []model.BitableField             `json:"bitable_fields"`
 	// Tasks 旧版开发清单任务：只在加载时迁移进 ListCaches["dev"] 后清空，不再写入
 	Tasks          map[string]*model.Task           `json:"tasks,omitempty"`

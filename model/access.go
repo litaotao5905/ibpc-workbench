@@ -20,8 +20,8 @@ const (
 )
 
 var (
-	// ErrNotMember 飞书身份通过，但不在工作台成员名单中。
-	ErrNotMember = errors.New("该飞书账号尚未开通工作台，请联系管理员")
+	// ErrNotMember 飞书身份通过，但已被管理员移除或停用。
+	ErrNotMember = errors.New("该飞书账号未开通或已被管理员移除，请联系管理员")
 	// ErrLastAdmin 操作会让管理员数量变为 0。
 	ErrLastAdmin = errors.New("至少需要保留一名管理员")
 	// ErrSeedProtected 种子管理员不可移除、不可降级。

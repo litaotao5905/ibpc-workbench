@@ -6,7 +6,7 @@
   <meta name="format-detection" content="telephone=no">
   <meta name="theme-color" content="#F3F4F6">
   <title>iBPC 开发工作台 - 百胜集团人才发展与蓝筹数字化系统</title>
-  <link rel="stylesheet" href="/style.css?v=20261118brand2">
+  <link rel="stylesheet" href="/style.css?v=20261118autoadmit1">
   <link rel="stylesheet" href="/mobile.css?v=20261115q78b">
   <link rel="stylesheet" href="/insights.css?v=20261115compact2">
   <link rel="icon" type="image/png" sizes="32x32" href="/favicon-yumchina.png?v=20261102yum">
@@ -220,6 +220,24 @@
             <div class="ins-grant-actions">
               <button id="insGrantClose" type="button" class="ins-tiny-button">取消</button>
               <button id="insGrantSave" type="button" class="ins-send">保存授权</button>
+            </div>
+          </div>
+        </div>
+      </section>
+      <!-- 视图: 0 项目等待分配引导页 -->
+      <section id="viewNoProject" class="view-page" aria-label="暂无可用项目">
+        <div class="no-project-wrap">
+          <div class="no-project-card">
+            <div class="no-project-badge">账号已开通</div>
+            <h2>已加入全局工作台，暂未分配项目</h2>
+            <p class="no-project-desc">你已通过飞书授权进入工作台。当前尚未加入任何项目，暂无法查看项目任务、清单或协同会话。请通知对应项目管理员在「项目管理 → 成员」搜索你的姓名并添加即可使用。</p>
+            <div class="no-project-info">
+              <div class="no-project-row"><span>当前账号</span><strong id="noProjectUserName">—</strong></div>
+              <div class="no-project-row"><span>飞书 Open ID</span><code id="noProjectOpenID">—</code><button type="button" class="btn btn-secondary btn-sm" id="btnCopyNoProjOpenID">复制</button></div>
+            </div>
+            <div class="no-project-actions">
+              <button type="button" class="btn btn-primary" id="btnRefreshNoProject">刷新项目权限</button>
+              <button type="button" class="btn btn-secondary" id="btnNoProjectSettings">前往个人中心</button>
             </div>
           </div>
         </div>
@@ -902,7 +920,7 @@
 
             <!-- Pane 4: 成员管理（仅管理员） -->
             <div class="pane admin-only" id="settingsPaneMembers">
-              <p class="section-intro">只有管理员和成员可以登录。种子管理员不可移除、不可降级。添加时填写对方的飞书 Open ID（形如 <code>ou_</code> 加十六进制），对方下次用飞书登录即可进入。</p>
+              <p class="section-intro">同事首次使用飞书授权登录时会自动加入全局成员名单（默认不分配任何项目）；管理员可在「项目管理 → 成员」搜索并拉入对应项目。如需预先开通或恢复已移除成员，也可填写飞书 Open ID 手动添加；种子管理员不可移除、不可降级。</p>
               <form id="memberAddForm" class="member-add-form">
                 <input type="text" id="memberOpenID" placeholder="ou_ 开头的 Open ID" autocomplete="off" spellcheck="false" />
                 <input type="text" id="memberName" placeholder="姓名（可选）" autocomplete="off" />
@@ -1237,7 +1255,7 @@
       <span id="convContextPinLabel">置顶会话</span>
     </button>
   </div>
-  <script src="/app.js?v=20261118brand2"></script>
+  <script src="/app.js?v=20261118autoadmit1"></script>
   <script src="/insights.js?v=20261115compact2"></script>
   <script src="/mobile.js?v=20261115q78b"></script>
   <dialog id="convSnapshotDialog" class="snap-dialog" aria-labelledby="convSnapshotTitle">

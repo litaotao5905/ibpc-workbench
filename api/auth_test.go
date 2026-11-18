@@ -171,8 +171,9 @@ func TestOAuthLoginSessionAndRejectStranger(t *testing.T) {
 		t.Fatal("登录应同时保存该用户的个人令牌")
 	}
 
-	// 未开通的飞书账号不能登录，也不留令牌
-	setID("ou_ffffffffffffffffffffffffffffffff", "路人")
+	// 首次授权的飞书同企业新成员会自动加入全局成员名单（role=member），但不分配任何项目
+	const newcomerID = "ou_ffffffffffffffffffffffffffffffff"
+	setID(newcomerID, "新同事")
 	w2 := do(mux, http.MethodGet, "/api/auth/login?format=json", "", nil)
 	var issued2 struct {
 		Data struct {
@@ -181,15 +182,51 @@ func TestOAuthLoginSessionAndRejectStranger(t *testing.T) {
 	}
 	_ = json.Unmarshal(w2.Body.Bytes(), &issued2)
 	u2, _ := url.Parse(issued2.Data.URL)
-	denied := do(mux, http.MethodGet, "/api/feishu/oauth/callback?code=nope&state="+url.QueryEscape(u2.Query().Get("state")), "", nil)
-	if denied.Code != http.StatusForbidden || !strings.Contains(denied.Body.String(), "ou_ffffffffffffffffffffffffffffffff") {
-		t.Fatalf("未开通用户应被拒绝并展示 open_id: %d %s", denied.Code, denied.Body.String())
+	cb2 := do(mux, http.MethodGet, "/api/feishu/oauth/callback?code=newcomer&state="+url.QueryEscape(u2.Query().Get("state")), "", nil)
+	if cb2.Code != http.StatusFound || cb2.Header().Get("Location") != "/" {
+		t.Fatalf("新成员首次授权应自动加入并跳转 /，实际 %d %s", cb2.Code, cb2.Body.String())
+	}
+	c2 := cookieFrom(cb2)
+	if c2 == nil {
+		t.Fatal("新成员自动开通后应下发会话 cookie")
+	}
+	me2 := do(mux, http.MethodGet, "/api/auth/me", "", c2)
+	if me2.Code != http.StatusOK || !strings.Contains(me2.Body.String(), newcomerID) || !strings.Contains(me2.Body.String(), `"role":"member"`) {
+		t.Fatalf("新成员身份不对: %d %s", me2.Code, me2.Body.String())
+	}
+	if !h.svc.HasPersonalAuthorization(newcomerID) {
+		t.Fatal("新成员授权后应保留其个人令牌")
+	}
+	// 默认不分配任何项目：项目列表为空且无法访问默认项目数据
+	projs := do(mux, http.MethodGet, "/api/projects", "", c2)
+	if projs.Code != http.StatusOK || !strings.Contains(projs.Body.String(), `"data":[]`) {
+		t.Fatalf("新成员默认不应分配任何项目: %d %s", projs.Code, projs.Body.String())
+	}
+	if convResp := do(mux, http.MethodGet, "/api/conversations", "", c2); convResp.Code != http.StatusForbidden {
+		t.Fatalf("未加入项目的新成员不应访问项目会话: %d %s", convResp.Code, convResp.Body.String())
+	}
+
+	// 管理员显式移除该成员后，再点飞书登录必须拒绝且不留令牌
+	if del := do(mux, http.MethodDelete, "/api/admin/users/"+newcomerID, "", c); del.Code != http.StatusOK {
+		t.Fatalf("管理员移除成员失败: %d %s", del.Code, del.Body.String())
+	}
+	w3 := do(mux, http.MethodGet, "/api/auth/login?format=json", "", nil)
+	var issued3 struct {
+		Data struct {
+			URL string `json:"url"`
+		} `json:"data"`
+	}
+	_ = json.Unmarshal(w3.Body.Bytes(), &issued3)
+	u3, _ := url.Parse(issued3.Data.URL)
+	denied := do(mux, http.MethodGet, "/api/feishu/oauth/callback?code=nope&state="+url.QueryEscape(u3.Query().Get("state")), "", nil)
+	if denied.Code != http.StatusForbidden || !strings.Contains(denied.Body.String(), newcomerID) {
+		t.Fatalf("被管理员移除的用户应被拒绝并展示 open_id: %d %s", denied.Code, denied.Body.String())
 	}
 	if cookieFrom(denied) != nil {
 		t.Fatal("拒绝登录不应下发会话")
 	}
-	if h.svc.HasPersonalAuthorization("ou_ffffffffffffffffffffffffffffffff") {
-		t.Fatal("未开通用户的令牌不应留下")
+	if h.svc.HasPersonalAuthorization(newcomerID) {
+		t.Fatal("拒绝登录用户的令牌不应留下")
 	}
 }
 

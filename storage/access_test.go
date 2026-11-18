@@ -214,3 +214,30 @@ func TestSaveRefreshedUserAuthKeepsNewGrant(t *testing.T) {
 		t.Fatal("refresh of the current grant was not saved")
 	}
 }
+
+func TestAdmitOAuthUser_AutoAddsMemberAndBlocksRemoved(t *testing.T) {
+	st, err := NewStore(t.TempDir())
+	if err != nil {
+		t.Fatal(err)
+	}
+	newID := "ou_newmember00000000000000000001"
+	u, err := st.AdmitOAuthUser(&model.FeishuUserAuth{OpenID: newID, Name: "新同事", Email: "new@example.com"})
+	if err != nil {
+		t.Fatalf("auto-admit failed: %v", err)
+	}
+	if u.Role != model.RoleMember || u.Name != "新同事" || st.UserByOpenID(newID) == nil {
+		t.Fatalf("unexpected admitted user: %+v", u)
+	}
+	if err := st.RemoveWorkbenchUser(newID); err != nil {
+		t.Fatalf("remove user failed: %v", err)
+	}
+	if _, err := st.AdmitOAuthUser(&model.FeishuUserAuth{OpenID: newID, Name: "新同事"}); err != model.ErrNotMember {
+		t.Fatalf("removed user should be blocked until admin restores, got %v", err)
+	}
+	if _, err := st.UpsertWorkbenchUser(newID, "新同事", model.RoleMember); err != nil {
+		t.Fatalf("restore user failed: %v", err)
+	}
+	if u, err := st.AdmitOAuthUser(&model.FeishuUserAuth{OpenID: newID, Name: "新同事"}); err != nil || u.OpenID != newID {
+		t.Fatalf("restored user should be admitted again, got u=%+v err=%v", u, err)
+	}
+}
