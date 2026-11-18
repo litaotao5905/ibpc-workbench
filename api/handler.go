@@ -162,6 +162,7 @@ func (h *Handler) RegisterRoutes(mux *http.ServeMux) {
 		{"/api/project-background-brief", (*Handler).handleProjectBackgroundBrief, false},
 		{"/api/bitable/fields", (*Handler).handleBitableFields, false},
 		{"/api/bitable/tables", (*Handler).handleBitableTables, false},
+		{"/api/dispatch-prompt-draft", (*Handler).handleDispatchPromptDraft, false},
 		{"/api/tasks-dispatch", (*Handler).handleDispatchTask, false},
 		{"/api/conversations", (*Handler).handleConversationsList, false},
 		{"/api/conversation-pins", (*Handler).handleConversationPins, false},
@@ -212,6 +213,7 @@ func (h *Handler) RegisterRoutes(mux *http.ServeMux) {
 		{"/api/feishu/auth/test-bitable", (*Handler).handleTestBitable, false},
 		{"/api/feishu/data-scope-check",(*Handler).handleFeishuScopeCheck,false},
 		{"/api/user-avatars", (*Handler).handleUserAvatars, false},
+		{"/api/person-options", (*Handler).handlePersonOptions, false},
 
 		{"/api/admin/users", (*Handler).handleAdminUsers, false},
 		{"/api/admin/users/", (*Handler).handleAdminUserByID, false},
@@ -366,7 +368,7 @@ func (h *Handler) guard(next http.HandlerFunc, public bool) http.HandlerFunc {
 			return
 		}
 		if r.Method == http.MethodPost && (isConversationSummaryPath(r.URL.Path) || listAction == "ai-assist" || listAction == "sync" ||
-			r.URL.Path == "/api/project-profile/check" || r.URL.Path == "/api/project-background-brief" || r.URL.Path == "/api/projects") {
+			r.URL.Path == "/api/project-profile/check" || r.URL.Path == "/api/project-background-brief" || r.URL.Path == "/api/dispatch-prompt-draft" || r.URL.Path == "/api/projects") {
 			_ = http.NewResponseController(w).SetWriteDeadline(time.Now().Add(syncWriteTimeout))
 			next(w, r)
 			return
@@ -396,7 +398,7 @@ func isLocalRead(r *http.Request) bool {
 	}
 	switch r.URL.Path {
 	case "/api/auth/me", "/api/config", "/api/projects", "/api/project-users", "/api/personal-config", "/api/project-config", "/api/project-profile",
-		"/api/bitable/fields", "/api/feishu/data-scope-check", "/api/user-avatars",
+		"/api/bitable/fields", "/api/feishu/data-scope-check", "/api/user-avatars", "/api/person-options",
 		"/api/admin/users", "/api/system-config", "/api/ai-config", "/api/feishu/auth/status",
 		"/api/config-center/catalog", "/api/config-center/logs",
 		// 会话列表、置顶、可配置清单（定义 / 缓存数据 / 条目）、单元格同步状态、
@@ -426,7 +428,7 @@ func isCachedMessageRead(r *http.Request) bool {
 	}
 	rest := strings.Trim(strings.TrimPrefix(r.URL.Path, prefix), "/")
 	parts := strings.Split(rest, "/")
-	return len(parts) == 2 && parts[0] != "" && parts[1] == "messages"
+	return len(parts) == 2 && parts[0] != "" && (parts[1] == "messages" || parts[1] == "snapshot")
 }
 
 // isMediaRead 媒体代理与会话资源下载接口优先无锁读本地磁盘缓存，仅在缓存未命中时在 service 层内部按需获取 actorMu，
@@ -657,6 +659,56 @@ type updateTaskStatusReq struct {
 	SyncToBitable bool             `json:"sync_to_bitable"`
 }
 
+func (h *Handler) handleConversationSnapshot(w http.ResponseWriter, r *http.Request, convID string) {
+	if r.Method != http.MethodGet {
+		h.error(w, http.StatusMethodNotAllowed, "Method not allowed")
+		return
+	}
+	snap, err := h.svc.GetConversationSnapshot(convID)
+	if err != nil {
+		h.serviceError(w, http.StatusNotFound, "获取会话快照失败: ", err)
+		return
+	}
+	h.json(w, http.StatusOK, map[string]interface{}{"code": 0, "data": snap})
+}
+
+func (h *Handler) handleDispatchPromptDraft(w http.ResponseWriter, r *http.Request) {
+	if r.Method != http.MethodPost {
+		h.error(w, http.StatusMethodNotAllowed, "Method not allowed")
+		return
+	}
+	var req struct {
+		SourceItems       []model.SourceItem `json:"source_items"`
+		UserNote          string             `json:"user_note"`
+		Mode              string             `json:"mode"`
+		IncludeBackground bool               `json:"include_background"`
+	}
+	if err := json.NewDecoder(r.Body).Decode(&req); err != nil {
+		h.error(w, http.StatusBadRequest, "解析请求体失败: "+err.Error())
+		return
+	}
+	u := userFrom(r)
+	if u == nil {
+		h.error(w, http.StatusUnauthorized, "未登录")
+		return
+	}
+	var snaps []model.SnapshotItem
+	if len(req.SourceItems) > 0 {
+		if !h.svc.ViewerScopeMockMode() {
+			_, _, scopedSnaps, err := h.svc.ScopedSourceItemsWithSnapshots(u.OpenID, req.SourceItems)
+			if err != nil {
+				h.viewerScopeError(w, err)
+				return
+			}
+			snaps = scopedSnaps
+		} else {
+			snaps = h.svc.BuildLocalSnapshots(req.SourceItems)
+		}
+	}
+	res := h.svc.BuildDispatchPromptDraft(r.Context(), service.ActorFromUser(u), snaps, req.UserNote, req.Mode, req.IncludeBackground)
+	h.json(w, http.StatusOK, map[string]interface{}{"code": 0, "data": res})
+}
+
 func (h *Handler) handleDispatchTask(w http.ResponseWriter, r *http.Request) {
 	if r.Method != http.MethodPost {
 		h.error(w, http.StatusMethodNotAllowed, "Method not allowed")
@@ -696,11 +748,12 @@ func (h *Handler) handleDispatchTask(w http.ResponseWriter, r *http.Request) {
       }
       if req.SourceListID!=""&&req.SourceRecordID!=""{sources=append(sources,model.SourceItem{ListID:req.SourceListID,RecordID:req.SourceRecordID})}
       sources=append(sources,req.SourceItems...)
-      items,brief,err:=h.svc.ScopedSourceItemsUnderActor(user.OpenID,sources)
+      items,brief,snaps,err:=h.svc.ScopedSourceItemsWithSnapshots(user.OpenID,sources)
       if err!=nil{h.viewerScopeError(w,err);return}
       req.SourceItems=items
       req.TaskID="";req.TaskIDs=nil;req.SourceListID="";req.SourceRecordID=""
       req.AuthorizedTask=brief
+      req.AuthorizedSnapshots=snaps
     }
 	conv, initialMsg, err := h.svc.DispatchTask(service.ActorFromUser(userFrom(r)), req)
 	if err != nil {
@@ -810,6 +863,11 @@ func (h *Handler) handleConversations(w http.ResponseWriter, r *http.Request) {
 
 	if len(parts) == 2 && parts[1] == "summary" {
 		h.handleConversationSummary(w, r, convID)
+		return
+	}
+
+	if len(parts) == 2 && parts[1] == "snapshot" {
+		h.handleConversationSnapshot(w, r, convID)
 		return
 	}
 
@@ -1096,7 +1154,10 @@ func (h *Handler) handleOAuthURL(w http.ResponseWriter, r *http.Request) {
 	actor := service.ActorFromUser(userFrom(r))
 	state := h.issueOAuthState(oauthStateRecord{purpose: oauthPurposeBind, origin: origin, openID: actor.OpenID})
 	urlStr := h.svc.GenerateOAuthURL(redirectURI, state)
-	if r.URL.Query().Get("dev_doc") == "true" {
+	devDoc := r.URL.Query().Get("dev_doc") == "true"
+	if r.URL.Query().Get("workspace") == "true" {
+		urlStr = h.svc.GenerateWorkspaceOAuthURL(redirectURI, state, devDoc)
+	} else if devDoc {
 		urlStr = h.svc.GenerateDevDocOAuthURL(redirectURI, state)
 	}
 	h.json(w, http.StatusOK, map[string]interface{}{
@@ -1260,11 +1321,15 @@ func (h *Handler) devDocInfo(r *http.Request) map[string]interface{} {
 	info := map[string]interface{}{
 		"exists":       ok,
 		"url":          "",
+		"doc_id":       "",
 		"created_at":   nil,
 		"from_history": ok && fromHistory,
 	}
 	if ok {
 		info["url"] = docURL
+		if i := strings.LastIndex(strings.TrimRight(docURL, "/"), "/"); i >= 0 {
+			info["doc_id"] = strings.TrimSpace(strings.TrimRight(docURL, "/")[i+1:])
+		}
 		if !createdAt.IsZero() {
 			info["created_at"] = createdAt
 		}
@@ -1516,7 +1581,7 @@ func (h *Handler) handleWorkspaceCopy(w http.ResponseWriter, r *http.Request) {
 	}
 	name, u, err := h.svc.CopyToWorkspace(service.ActorFromUser(userFrom(r)), req)
 	if err != nil {
-		if errors.Is(err, feishu.ErrDrivePermission) {
+		if errors.Is(err, feishu.ErrDrivePermission) || feishu.IsPermissionError(err) || feishu.IsMissingScopeError(err) {
 			h.json(w, http.StatusOK, map[string]interface{}{"code": 1, "msg": err.Error(), "need_scope": true})
 			return
 		}

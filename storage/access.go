@@ -29,6 +29,9 @@ func (s *Store) ensureMapsLocked() {
 	if s.data.Users == nil {
 		s.data.Users = map[string]*model.WorkbenchUser{}
 	}
+	if s.data.RemovedUsers == nil {
+		s.data.RemovedUsers = map[string]time.Time{}
+	}
 	if s.data.Sessions == nil {
 		s.data.Sessions = map[string]*model.Session{}
 	}
@@ -267,11 +270,16 @@ func (s *Store) UpsertWorkbenchUser(openID, name, role string) (*model.Workbench
 		u.CreatedAt = now
 	}
 	s.data.Users[openID] = u
+	prevRemovedAt, hadRemoved := s.data.RemovedUsers[openID]
+	delete(s.data.RemovedUsers, openID)
 	if err := s.save(); err != nil {
 		if previous != nil {
 			s.data.Users[openID] = previous
 		} else {
 			delete(s.data.Users, openID)
+		}
+		if hadRemoved {
+			s.data.RemovedUsers[openID] = prevRemovedAt
 		}
 		return nil, err
 	}
@@ -296,6 +304,11 @@ func (s *Store) RemoveWorkbenchUser(openID string) error {
 	}
 	previous := s.data
 	s.data.Users = maps.Clone(previous.Users)
+	s.data.RemovedUsers = maps.Clone(previous.RemovedUsers)
+	if s.data.RemovedUsers == nil {
+		s.data.RemovedUsers = map[string]time.Time{}
+	}
+	s.data.RemovedUsers[openID] = time.Now()
 	s.data.Sessions = maps.Clone(previous.Sessions)
 	s.data.UserAuths = maps.Clone(previous.UserAuths)
 	s.data.DevProfiles = maps.Clone(previous.DevProfiles)
@@ -325,18 +338,35 @@ func (s *Store) RemoveWorkbenchUser(openID string) error {
 	return nil
 }
 
-// AdmitOAuthUser 飞书登录成功后的准入：必须已在成员表中（种子管理员启动时已写入）。
+// AdmitOAuthUser 飞书登录成功后的准入：
+// 1. 若已被管理员显式移除且未重新添加，则拒绝登录；
+// 2. 首次登录的飞书同企业账号会自动加入全局成员表（role=member），但不加入任何项目（0 项目状态）；
+// 3. 已开通账号同步姓名、头像等画像并更新最近登录时间。
 func (s *Store) AdmitOAuthUser(auth *model.FeishuUserAuth) (*model.WorkbenchUser, error) {
 	if auth == nil || strings.TrimSpace(auth.OpenID) == "" {
 		return nil, fmt.Errorf("缺少 open_id")
 	}
+	openID := strings.TrimSpace(auth.OpenID)
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	s.ensureMapsLocked()
 	changed := s.ensureSeedLocked()
-	previous := s.data.Users[auth.OpenID]
+	if _, removed := s.data.RemovedUsers[openID]; removed {
+		if changed {
+			_ = s.save()
+		}
+		return nil, model.ErrNotMember
+	}
+	now := time.Now()
+	previous := s.data.Users[openID]
 	u := cloneWorkbenchUser(previous)
-	if u == nil || !model.ValidRole(u.Role) {
+	if u == nil {
+		u = &model.WorkbenchUser{
+			OpenID:    openID,
+			Role:      model.RoleMember,
+			CreatedAt: now,
+		}
+	} else if !model.ValidRole(u.Role) {
 		if changed {
 			_ = s.save()
 		}
@@ -354,12 +384,18 @@ func (s *Store) AdmitOAuthUser(auth *model.FeishuUserAuth) (*model.WorkbenchUser
 	if auth.Email != "" {
 		u.Email = auth.Email
 	}
-	now := time.Now()
+	if u.CreatedAt.IsZero() {
+		u.CreatedAt = now
+	}
 	u.LastLoginAt = now
 	u.UpdatedAt = now
-	s.data.Users[auth.OpenID] = u
+	s.data.Users[openID] = u
 	if err := s.save(); err != nil {
-		s.data.Users[auth.OpenID] = previous
+		if previous != nil {
+			s.data.Users[openID] = previous
+		} else {
+			delete(s.data.Users, openID)
+		}
 		return nil, err
 	}
 	return cloneWorkbenchUser(u), nil

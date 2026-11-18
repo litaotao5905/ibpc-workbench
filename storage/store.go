@@ -26,8 +26,9 @@ const defaultStatusField = "状态"
 type StoreData struct {
 	UserAuth      *model.FeishuUserAuth            `json:"user_auth,omitempty"`  // 旧版单槽；仍写入最近一次个人令牌，供兼容读取
 	UserAuths     map[string]*model.FeishuUserAuth `json:"user_auths,omitempty"` // 按 open_id 保存的个人 user_access_token
-	Users         map[string]*model.WorkbenchUser  `json:"users,omitempty"`      // 工作台登录成员（admin / member）
-	Sessions      map[string]*model.Session        `json:"sessions,omitempty"`   // 登录会话，key 为 cookie 中的会话 ID
+	Users         map[string]*model.WorkbenchUser  `json:"users,omitempty"`         // 工作台登录成员（admin / member）
+	RemovedUsers  map[string]time.Time             `json:"removed_users,omitempty"` // 被管理员显式移除的 open_id（禁止自动重新加入，管理员手动重新添加后解除）
+	Sessions      map[string]*model.Session        `json:"sessions,omitempty"`      // 登录会话，key 为 cookie 中的会话 ID
 	BitableFields []model.BitableField             `json:"bitable_fields"`
 	// Tasks 旧版开发清单任务：只在加载时迁移进 ListCaches["dev"] 后清空，不再写入
 	Tasks          map[string]*model.Task           `json:"tasks,omitempty"`
@@ -62,6 +63,8 @@ type StoreData struct {
 	PersonalSkills map[string][]model.PersonalSkill `json:"personal_skills,omitempty"`
 	// ConfigChanges 配置中心的变更记录（新的在后，最多保留 configChangeLimit 条；敏感值已打码）
 	ConfigChanges []model.ConfigChange `json:"config_changes,omitempty"`
+	// ConversationSnapshots 发起会话瞬间捕获的条目字段 JSON 证据快照（key=conversation_id）
+	ConversationSnapshots map[string]*model.ConversationSnapshot `json:"conversation_snapshots,omitempty"`
 }
 
 // Store 本地 JSON 持久化存储。
@@ -1454,6 +1457,35 @@ func (s *Store) saveWorkspaceLinksLocked(openID, scope string, links []model.Wor
 	s.data.WorkspaceLinks[openID] = scopes
 	if err := s.save(); err != nil {
 		s.data.WorkspaceLinks = previous
+		return err
+	}
+	return nil
+}
+
+// GetConversationSnapshot 读取某会话的发起时条目 JSON 快照（深拷贝，不存在返回 nil）
+func (s *Store) GetConversationSnapshot(convID string) *model.ConversationSnapshot {
+	s.mu.RLock()
+	defer s.mu.RUnlock()
+	return s.data.ConversationSnapshots[convID].Clone()
+}
+
+// SaveConversationSnapshot 保存某会话的发起时条目 JSON 快照，落盘失败时回滚
+func (s *Store) SaveConversationSnapshot(convID string, snap *model.ConversationSnapshot) error {
+	if strings.TrimSpace(convID) == "" || snap == nil {
+		return nil
+	}
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	previous := s.data.ConversationSnapshots
+	s.data.ConversationSnapshots = maps.Clone(previous)
+	if s.data.ConversationSnapshots == nil {
+		s.data.ConversationSnapshots = make(map[string]*model.ConversationSnapshot)
+	}
+	cp := snap.Clone()
+	cp.ConversationID = convID
+	s.data.ConversationSnapshots[convID] = cp
+	if err := s.save(); err != nil {
+		s.data.ConversationSnapshots = previous
 		return err
 	}
 	return nil

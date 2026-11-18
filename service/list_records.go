@@ -44,30 +44,50 @@ func (s *WorkbenchService) editableList(id string) (*model.ListDef, []model.List
 }
 
 func listRecordValues(fields []model.ListField, values map[string]string, creating bool) (map[string]any, map[string]string, error) {
+	remote, local, _, err := listRecordValuesWithDir(fields, values, creating, nil)
+	return remote, local, err
+}
+
+func (s *WorkbenchService) listRecordValuesWithUsers(fields []model.ListField, values map[string]string, creating bool) (map[string]any, map[string]string, map[string][]string, error) {
+	var dir map[string]model.PersonOption
+	for _, field := range fields {
+		if _, ok := values[field.Name]; ok && cellKind(listFieldAsBitable(field)) == "user" {
+			dir = s.personDirectory()
+			break
+		}
+	}
+	return listRecordValuesWithDir(fields, values, creating, dir)
+}
+
+func listRecordValuesWithDir(fields []model.ListField, values map[string]string, creating bool, dir map[string]model.PersonOption) (map[string]any, map[string]string, map[string][]string, error) {
 	meta := make(map[string]model.ListField, len(fields))
 	for _, field := range fields {
 		meta[field.Name] = field
 	}
 	remote := make(map[string]any, len(values))
 	local := make(map[string]string, len(values))
+	userIDs := make(map[string][]string)
 	for name, raw := range values {
 		f, ok := meta[name]
 		if !ok || !ListFieldEditable(f) {
-			return nil, nil, fmt.Errorf("%w：字段【%s】不可编辑", ErrListRecordInput, name)
+			return nil, nil, nil, fmt.Errorf("%w：字段【%s】不可编辑", ErrListRecordInput, name)
 		}
 		if creating && strings.TrimSpace(raw) == "" {
 			continue
 		}
-		lv, rv, err := convertCellValue(listFieldAsBitable(f), raw)
+		lv, rv, ids, err := convertCellValueWithDir(listFieldAsBitable(f), raw, dir)
 		if err != nil {
-			return nil, nil, fmt.Errorf("%w：%v", ErrListRecordInput, err)
+			return nil, nil, nil, fmt.Errorf("%w：%v", ErrListRecordInput, err)
 		}
 		if number, ok := rv.(float64); ok && (math.IsInf(number, 0) || math.IsNaN(number)) {
-			return nil, nil, fmt.Errorf("%w：【%s】需要填写有限数字", ErrListRecordInput, name)
+			return nil, nil, nil, fmt.Errorf("%w：【%s】需要填写有限数字", ErrListRecordInput, name)
 		}
 		remote[name], local[name] = rv, listDisplayValue(lv)
+		if cellKind(listFieldAsBitable(f)) == "user" {
+			userIDs[name] = ids
+		}
 	}
-	return remote, local, nil
+	return remote, local, userIDs, nil
 }
 
 // CreateListRecord writes with the request's Feishu identity. The caller holds actorMu.
@@ -79,7 +99,7 @@ func (s *WorkbenchService) CreateListRecordWithAttachments(id, clientToken strin
 	if s.cfg.Snapshot().Server.Mock {
 		return nil, ErrListRecordOffline
 	}
-	remote, local, err := listRecordValues(fields, values, true)
+	remote, local, userIDs, err := s.listRecordValuesWithUsers(fields, values, true)
 	if err != nil {
 		return nil, err
 	}
@@ -137,6 +157,14 @@ func (s *WorkbenchService) CreateListRecordWithAttachments(id, clientToken strin
 	for name, value := range local {
 		if _, exists := rec.Fields[name]; !exists {
 			rec.Fields[name] = value
+		}
+	}
+	for name, ids := range userIDs {
+		if len(ids) > 0 && len(rec.UserIDs[name]) == 0 {
+			if rec.UserIDs == nil {
+				rec.UserIDs = map[string][]string{}
+			}
+			rec.UserIDs[name] = append([]string(nil), ids...)
 		}
 	}
 	if def.Kind == model.ListKindDevelopment {
@@ -257,8 +285,23 @@ func (s *WorkbenchService) assistListRecord(ctx context.Context, def *model.List
 			}
 			value = string(raw)
 		}
-		_, valid, err := listRecordValues([]model.ListField{field}, map[string]string{name: value}, true)
+		_, valid, uids, err := s.listRecordValuesWithUsers([]model.ListField{field}, map[string]string{name: value}, true)
 		if text, ok := valid[name]; err == nil && ok {
+			if len(uids[name]) > 0 {
+				dir := s.personDirectory()
+				picks := make([]map[string]string, 0, len(uids[name]))
+				for _, uid := range uids[name] {
+					pname := uid
+					if opt, exists := dir[uid]; exists && opt.Name != "" {
+						pname = opt.Name
+					}
+					picks = append(picks, map[string]string{"id": uid, "name": pname})
+				}
+				if encoded, mErr := json.Marshal(picks); mErr == nil {
+					result[name] = string(encoded)
+					continue
+				}
+			}
 			result[name] = text
 		}
 	}

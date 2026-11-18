@@ -23,5 +23,5 @@ assert.ok(js.includes('class="thread-pinned-mark"'),'pinned conversations retain
 assert.ok(js.includes('role="button" tabindex="0"'),'conversation rows support keyboard focus');
 assert.ok(css.includes('.conv-context-menu[hidden]'),'hidden menu cannot intercept clicks');
 assert.ok(css.includes('.thread-pinned-mark')&&css.includes('pointer-events: none'),'pin status badge never acts as a button');
-assert.ok(html.includes('/app.js?v=20261118feedback1')&&html.includes('/style.css?v=20261118feedback1'),'browser loads updated assets');
+assert.ok(html.includes('/app.js?v=20261118feedback2')&&html.includes('/style.css?v=20261118feedback2'),'browser loads updated assets');
 console.log('Conversation pin scheme C passed: right-click, long-press and keyboard context menu.');

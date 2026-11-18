@@ -317,17 +317,17 @@ func (h *Handler) finishLoginCallback(w http.ResponseWriter, r *http.Request, co
 	user, sess, err := h.svc.CompleteLogin(code, redirectURI)
 	if err != nil {
 		if errors.Is(err, model.ErrNotMember) {
-			detail := "该飞书账号不在成员名单中。请管理员在「个人配置 → 成员管理」添加该 Open ID 后再登录。"
+			detail := "该飞书账号未开通或已被管理员移除。请管理员在「系统配置 → 成员管理」重新添加后再登录。"
 			var denied *service.LoginDeniedError
 			if errors.As(err, &denied) && denied.OpenID != "" {
 				who := denied.Name
 				if who == "" {
 					who = "该用户"
 				}
-				detail = fmt.Sprintf("飞书账号 <b>%s</b> 的 Open ID <code>%s</code> 不在成员名单中。请管理员添加后再登录。",
+				detail = fmt.Sprintf("飞书账号 <b>%s</b>（<code>%s</code>）已被管理员移除或停用，如需恢复访问请联系管理员在系统配置中重新添加。",
 					html.EscapeString(who), html.EscapeString(denied.OpenID))
 			}
-			writeOAuthResultPage(w, http.StatusForbidden, false, "尚未开通工作台", detail, "")
+			writeOAuthResultPage(w, http.StatusForbidden, false, "暂无登录权限", detail, "")
 			return
 		}
 		log.Printf("工作台登录失败: %v", err)

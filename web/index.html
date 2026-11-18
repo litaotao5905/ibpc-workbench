@@ -6,7 +6,7 @@
   <meta name="format-detection" content="telephone=no">
   <meta name="theme-color" content="#F3F4F6">
   <title>iBPC 开发工作台 - 百胜集团人才发展与蓝筹数字化系统</title>
-  <link rel="stylesheet" href="/style.css?v=20261118feedback1">
+  <link rel="stylesheet" href="/style.css?v=20261118feedback2">
   <link rel="stylesheet" href="/mobile.css?v=20261115q78b">
   <link rel="stylesheet" href="/insights.css?v=20261115compact2">
   <link rel="icon" type="image/png" sizes="32x32" href="/favicon-yumchina.png?v=20261102yum">
@@ -28,12 +28,13 @@
           </div>
           <div class="brand-title">
             <div class="brand-project-row">
-              <select id="sbProjectSelect" class="brand-project-select" title="切换项目" aria-label="切换项目">
-                <option value="">加载中...</option>
-              </select>
+              <span class="brand-project-label" id="sbProjectLabel" aria-hidden="true">加载中...</span>
               <svg class="brand-chevron" aria-hidden="true" width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round">
                 <polyline points="6 9 12 15 18 9"></polyline>
               </svg>
+              <select id="sbProjectSelect" class="brand-project-select" title="切换项目" aria-label="切换项目">
+                <option value="">加载中...</option>
+              </select>
             </div>
             <span class="brand-sub" id="sbProjectSub">开发工作台</span>
           </div>
@@ -242,6 +243,24 @@
             <div class="ins-grant-actions">
               <button id="insGrantClose" type="button" class="ins-tiny-button">取消</button>
               <button id="insGrantSave" type="button" class="ins-send">保存授权</button>
+            </div>
+          </div>
+        </div>
+      </section>
+      <!-- 视图: 0 项目等待分配引导页 -->
+      <section id="viewNoProject" class="view-page" aria-label="暂无可用项目">
+        <div class="no-project-wrap">
+          <div class="no-project-card">
+            <div class="no-project-badge">账号已开通</div>
+            <h2>已加入全局工作台，暂未分配项目</h2>
+            <p class="no-project-desc">你已通过飞书授权进入工作台。当前尚未加入任何项目，暂无法查看项目任务、清单或协同会话。请通知对应项目管理员在「项目管理 → 成员」搜索你的姓名并添加即可使用。</p>
+            <div class="no-project-info">
+              <div class="no-project-row"><span>当前账号</span><strong id="noProjectUserName">—</strong></div>
+              <div class="no-project-row"><span>飞书 Open ID</span><code id="noProjectOpenID">—</code><button type="button" class="btn btn-secondary btn-sm" id="btnCopyNoProjOpenID">复制</button></div>
+            </div>
+            <div class="no-project-actions">
+              <button type="button" class="btn btn-primary" id="btnRefreshNoProject">刷新项目权限</button>
+              <button type="button" class="btn btn-secondary" id="btnNoProjectSettings">前往个人中心</button>
             </div>
           </div>
         </div>
@@ -924,7 +943,7 @@
 
             <!-- Pane 4: 成员管理（仅管理员） -->
             <div class="pane admin-only" id="settingsPaneMembers">
-              <p class="section-intro">只有管理员和成员可以登录。种子管理员不可移除、不可降级。添加时填写对方的飞书 Open ID（形如 <code>ou_</code> 加十六进制），对方下次用飞书登录即可进入。</p>
+              <p class="section-intro">同事首次使用飞书授权登录时会自动加入全局成员名单（默认不分配任何项目）；管理员可在「项目管理 → 成员」搜索并拉入对应项目。如需预先开通或恢复已移除成员，也可填写飞书 Open ID 手动添加；种子管理员不可移除、不可降级。</p>
               <form id="memberAddForm" class="member-add-form">
                 <input type="text" id="memberOpenID" placeholder="ou_ 开头的 Open ID" autocomplete="off" spellcheck="false" />
                 <input type="text" id="memberName" placeholder="姓名（可选）" autocomplete="off" />
@@ -1155,60 +1174,85 @@
         </div>
         <div class="modal-body">
           <div class="form-group">
-            <label for="dispListSelect">清单 <span class="label-sub">（一个会话只能关联同一清单的条目，切换清单会清空已选条目）</span></label>
-            <select id="dispListSelect" class="form-select disp-list-select" aria-label="选择清单"></select>
-          </div>
-          <div class="form-group">
-            <label for="dispPickSearch" id="dispTaskLabel">关联条目 <span class="label-sub">（可多选，限所选清单）</span></label>
+            <label for="dispPickTrigger" id="dispTaskLabel">关联条目</label>
             <select id="dispTaskSelect" class="form-select" hidden>
-              <option value="">不关联（通用协同 / 自由问答）</option>
+              <option value="">不关联（自由讨论）</option>
             </select>
-            <div class="disp-pick" id="dispPick">
-              <div class="topic-bind-tags disp-pick-tags" id="dispPickTags" aria-label="已选条目"></div>
-              <input type="search" class="topic-bind-search" id="dispPickSearch" placeholder="搜索标题或序号添加条目（不选则为通用协同 / 自由问答）" autocomplete="off">
-              <div class="topic-bind-list disp-pick-list" id="dispPickList" role="group" aria-label="可关联的条目" hidden></div>
+            <div class="topic-bind disp-pick" id="dispPick">
+              <button type="button" class="topic-bind-chip" id="dispPickTrigger" aria-haspopup="dialog" aria-expanded="false" title="选择关联条目">
+                <span id="dispPickSummary">未绑定</span>
+                <svg width="12" height="12" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" aria-hidden="true"><polyline points="6 9 12 15 18 9"></polyline></svg>
+              </button>
+              <div class="topic-bind-menu" id="dispPickMenu" hidden role="dialog" aria-label="更改关联条目">
+                <select id="dispListSelect" class="topic-bind-list-select" aria-label="选择清单"></select>
+                <div class="topic-bind-tags" id="dispPickTags" aria-label="已选条目"></div>
+                <input type="search" class="topic-bind-search" id="dispPickSearch" placeholder="搜索编号或名称" autocomplete="off">
+                <div class="topic-bind-list" id="dispPickList" role="group" aria-label="可关联的条目"></div>
+                <div class="topic-bind-actions">
+                  <button type="button" class="btn btn-danger-outline btn-sm topic-bind-clear" id="dispPickClear" hidden>清空绑定</button>
+                  <span class="topic-bind-count" id="dispPickCount"></span>
+                  <button type="button" class="btn btn-primary btn-sm topic-bind-save" id="dispPickSave" disabled>保存</button>
+                </div>
+              </div>
             </div>
-            <p class="field-hint" id="dispBindHint">不选则为通用协同 / 自由问答。新建后所有关联条目都能在各自清单里看到这个会话。</p>
+            <p class="field-hint" id="dispBindHint" hidden></p>
             <input type="hidden" id="dispTaskCode" />
           </div>
           <div class="form-group">
             <div class="label-row">
-              <label for="dispConvTitle">会话主题 <span class="label-sub">（将作为飞书群话题标题）</span></label>
-              <span id="dispTitleCounter" class="char-counter">0/80 字</span>
+              <label for="dispConvTitle">会话主题</label>
+              <span id="dispTitleCounter" class="char-counter">0/20 字</span>
             </div>
-            <input type="text" id="dispConvTitle" maxlength="80" placeholder="如：架构设计方案讨论（≤80 字）" />
+            <input type="text" id="dispConvTitle" maxlength="20" autocomplete="off" placeholder="简短标题（≤20 字）" />
           </div>
           <div class="form-group">
-            <div class="label-row"><label id="dispPromptLabel" for="dispPrompt">首次协同指令 / 提问内容：</label><span class="label-sub" id="dispPromptSource"></span></div>
-            <textarea id="dispPrompt" rows="6" placeholder="以你本人身份发到飞书项目群话题的第一条消息，写明需要协助的具体研发事项..."></textarea>
-          </div>
-          <div class="form-group" id="dispBackgroundGroup" hidden>
-            <button type="button" class="btn btn-secondary btn-sm" id="dispBackgroundBrief">提炼项目背景并加入指令</button>
-            <small class="form-hint">加入后可编辑，发起会话时将随指令发到项目群。</small>
+            <div class="label-row">
+              <label id="dispPromptLabel" for="dispPrompt">想让我做什么</label>
+              <div class="disp-prompt-meta">
+                <span class="label-sub" id="dispPromptSource"></span>
+                <label class="disp-bg-check" id="dispBackgroundGroup" hidden title="勾选后将在生成/整理时结合项目背景资料">
+                  <input type="checkbox" id="dispIncludeBg" />
+                  <span>带上项目背景</span>
+                </label>
+                <button type="button" class="btn-link-inline" id="dispAiDraftBtn" title="由 AI 重新生成或润色当前内容">✨ 重新生成</button>
+              </div>
+            </div>
+            <div class="disp-prompt-wrap" id="dispPromptWrap">
+              <textarea id="dispPrompt" rows="6" placeholder="直接用平时沟通的自然语言说明诉求即可…"></textarea>
+              <div class="disp-ai-loading" id="dispAiLoading" hidden aria-live="polite">
+                <span class="disp-ai-spinner" aria-hidden="true"></span>
+                <span class="disp-ai-loading-text" id="dispAiLoadingText">AI 正在总结所选条目…</span>
+                <button type="button" class="btn-link-inline" id="dispAiSkipBtn">改为手写</button>
+              </div>
+            </div>
+            <div class="disp-struct-warn" id="dispPromptStructWarn" hidden role="status">
+              <span class="disp-struct-warn-text" id="dispPromptStructWarnText">当前输入偏模板化/结构化，建议用自然口语直接描述，效果更好。</span>
+              <div class="disp-struct-warn-actions">
+                <button type="button" class="btn btn-secondary btn-sm" id="dispStructToNatural">AI 转为自然语言</button>
+                <button type="button" class="btn-link-inline" id="dispStructIgnore">忽略</button>
+              </div>
+            </div>
           </div>
           <div class="checkbox-group">
             <label>
               <input type="checkbox" id="dispAttachProfile" checked />
-              <span>附带我的开发机与 Git 连接信息（私密云文档，仅本人可见，群内不显示）</span>
+              <span>附带我的连接信息文档</span>
             </label>
           </div>
           <div class="form-group disp-repo-group" id="dispRepoGroup" hidden>
-            <label>本次涉及的仓库 <span class="label-sub">（群话题里只写仓库名称）</span></label>
+            <label>涉及仓库</label>
             <div class="repo-check-list" id="dispRepoList"></div>
           </div>
           <div class="form-group disp-repo-group" id="dispSkillGroup" hidden>
-            <label>附带 Skill <span class="label-sub">（链接追加在指令末尾，可在个人中心维护）</span></label>
+            <label>附带 Skill</label>
             <div class="repo-check-list" id="dispSkillList"></div>
           </div>
           <div class="dev-doc-card dev-doc-card-modal" id="dispDevDocCard">
             <div class="dev-doc-main">
-              <span class="dev-doc-label">私密云文档</span>
+              <span class="dev-doc-label">连接文档</span>
               <span class="dev-doc-status" id="dispDevDocStatus">正在查询…</span>
             </div>
-            <button type="button" class="btn btn-sm btn-secondary" data-action="rotate-dev-doc" title="按最新开发机与 Git 配置立即生成新文档，成功后即为有效版本，旧文档作废">重新生成</button>
-          </div>
-          <div class="modal-tip">
-            话题与消息将<b>以你本人身份</b>发送到飞书群。开发机与 Git 连接信息只写入你本人的私密云文档（仅本人可见、关闭链接分享），<b>群聊中不出现任何连接信息</b>。
+            <button type="button" class="btn btn-sm btn-secondary" id="dispDevDocBtn" data-action="rotate-dev-doc" title="按最新配置生成连接文档">立即生成</button>
           </div>
         </div>
         <div class="modal-footer">
@@ -1234,9 +1278,19 @@
       <span id="convContextPinLabel">置顶会话</span>
     </button>
   </div>
-  <script src="/app.js?v=20261118feedback1"></script>
+  <script src="/app.js?v=20261118feedback2"></script>
   <script src="/insights.js?v=20261115compact2"></script>
   <script src="/mobile.js?v=20261115q78b"></script>
+  <dialog id="convSnapshotDialog" class="snap-dialog" aria-labelledby="convSnapshotTitle">
+    <div class="snap-dialog-head">
+      <div>
+        <h3 id="convSnapshotTitle">发起时条目快照</h3>
+        <p class="form-hint" id="convSnapshotMeta"></p>
+      </div>
+      <button type="button" class="modal-close" id="convSnapshotClose" aria-label="关闭">&times;</button>
+    </div>
+    <div class="snap-dialog-body" id="convSnapshotBody"></div>
+  </dialog>
   <dialog id="pcAdminPromptDialog" class="pc-admin-dialog">
     <form method="dialog" id="pcAdminPromptForm">
       <h3 id="pcAdminPromptTitle">默认提示词</h3>

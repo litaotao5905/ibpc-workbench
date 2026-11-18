@@ -285,7 +285,7 @@ func TestDispatchAndSend_UseLoginUserIdentity(t *testing.T) {
 	}
 }
 
-// 回归：陶雨发起的通用话题，群里正文里的【发起人】必须是陶雨，且私密文档只以纯文本 ID 出现
+// 回归：陶雨发起的通用话题，conv.Creator 属于陶雨，群里正文不出现人名/敏感词/结构化外壳，仅附纯文本连接文档 ID
 func TestDispatchTask_OnlineTopicShowsLoginUserAndPlainTextDocID(t *testing.T) {
 	svc, _, cfg := newMockServiceWithCfg(t)
 	cfg.Server.Mock = false
@@ -329,16 +329,13 @@ func TestDispatchTask_OnlineTopicShowsLoginUserAndPlainTextDocID(t *testing.T) {
 	}
 	mu.Lock()
 	defer mu.Unlock()
-	if !strings.Contains(content, "【发起人】：陶雨") {
-		t.Errorf("群里的发起人应是陶雨: %s", content)
+	if !strings.Contains(content, "开发连接信息见文档：doxcnSECRETID") {
+		t.Errorf("话题正文应带纯文本连接文档 ID: %s", content)
 	}
-	for _, bad := range []string{"李涛涛", "https://", "feishu.cn", `"tag":"a"`, "10.1.1.1", "pwd-a", "tok-a"} {
+	for _, bad := range []string{"李涛涛", "陶雨", "【发起人】", "私密文档", "开发机", "https://", "feishu.cn", `"tag":"a"`, "10.1.1.1", "pwd-a", "tok-a"} {
 		if strings.Contains(content, bad) {
 			t.Errorf("话题正文不应包含 %q: %s", bad, content)
 		}
-	}
-	if !strings.Contains(content, "doxcnSECRETID") {
-		t.Errorf("话题正文应带私密文档 ID（纯文本）: %s", content)
 	}
 }
 

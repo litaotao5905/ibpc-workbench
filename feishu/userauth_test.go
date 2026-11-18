@@ -367,12 +367,13 @@ func TestSecureDocAndDispatch_NoSecretsNoMention(t *testing.T) {
 		dev.Server.Host, dev.Server.Username, dev.Server.Password, dev.Server.WorkDir,
 		dev.Git.RepoURL, dev.Git.Username, dev.Git.Token, dev.Git.Branch,
 		// 私密文档只能以纯文本 ID 出现：带链接飞书会展开成文档卡片并预览内容，权限就不可控了
-		doc.DocURL, "feishu.cn/docx", "https://", `"tag":"a"`} {
+		doc.DocURL, "feishu.cn/docx", "https://", `"tag":"a"`,
+		"私密文档", "开发机", "【发起人】", "陶雨", "【开发编号】", "🎯"} {
 		if strings.Contains(content, bad) {
 			t.Fatalf("topic message contains forbidden %q: %s", bad, content)
 		}
 	}
-	for _, want := range []string{"DEV-003", "我的蓝筹-填写", "备注内容", "请开始开发", doc.DocToken} {
+	for _, want := range []string{"DEV-003", "请开始开发", "开发连接信息见文档：" + doc.DocToken} {
 		if !strings.Contains(content, want) {
 			t.Fatalf("topic message missing %q: %s", want, content)
 		}
@@ -610,29 +611,26 @@ func TestParseStatusText_RealOptions(t *testing.T) {
 	}
 }
 
-func TestBuildTopicParagraphs_DocRefIsPlainTextAndInitiatorIsLoginUser(t *testing.T) {
+func TestBuildTopicParagraphs_DocRefIsPlainTextAndUnstructured(t *testing.T) {
 	doc := &SecureDocResult{DocToken: "doxSECRET123", DocURL: "https://feishu.cn/docx/doxSECRET123"}
-	raw, err := json.Marshal(buildTopicParagraphs(nil, "通用话题", "问个问题", doc, "陶雨"))
+	raw, err := json.Marshal(buildTopicParagraphs(nil, "通用话题", "问个问题", doc, "陶雨", "ibpc-web"))
 	if err != nil {
 		t.Fatal(err)
 	}
 	got := string(raw)
-	if !strings.Contains(got, "【发起人】：陶雨") {
-		t.Errorf("发起人应是传入的登录人: %s", got)
+	if !strings.Contains(got, "涉及仓库：ibpc-web，开发连接信息见文档：doxSECRET123") {
+		t.Errorf("应只带仓库名和纯文本连接文档 ID: %s", got)
 	}
-	if !strings.Contains(got, "doxSECRET123") {
-		t.Errorf("应带上私密文档 ID（纯文本）: %s", got)
-	}
-	for _, bad := range []string{doc.DocURL, "feishu.cn", "https://", `"tag":"a"`, "李涛涛"} {
+	for _, bad := range []string{doc.DocURL, "feishu.cn", "https://", `"tag":"a"`, "李涛涛", "陶雨", "【发起人】", "私密", "开发机", "📌", "🎯"} {
 		if strings.Contains(got, bad) {
 			t.Errorf("话题正文不应包含 %q: %s", bad, got)
 		}
 	}
 
-	// 没有发起人姓名时不写这一行；没有私密文档时不写文档段
-	raw2, _ := json.Marshal(buildTopicParagraphs(nil, "通用话题", "问个问题", nil, ""))
-	if strings.Contains(string(raw2), "发起人") || strings.Contains(string(raw2), "私密文档") {
-		t.Errorf("没有发起人 / 文档时不应出现相关文字: %s", raw2)
+	// 没有文档时不写文档段，也绝不带结构化外壳
+	raw2, _ := json.Marshal(buildTopicParagraphs(nil, "通用话题", "问个问题", nil, "陶雨"))
+	if strings.Contains(string(raw2), "发起人") || strings.Contains(string(raw2), "开发连接信息") || strings.Contains(string(raw2), "陶雨") {
+		t.Errorf("没有文档时不应出现相关文字或人名: %s", raw2)
 	}
 }
 
