@@ -6,16 +6,19 @@ import (
 	"errors"
 	"fmt"
 	"log"
+	"os"
 	"path/filepath"
 	"reflect"
 	"sort"
 	"strings"
 	"sync"
+	"testing"
 	"time"
 
 	"ibpc-workbench/config"
 	"ibpc-workbench/feishu"
 	"ibpc-workbench/model"
+	"ibpc-workbench/piagent"
 	"ibpc-workbench/storage"
 )
 
@@ -147,6 +150,7 @@ type WorkbenchService struct {
 	listFetchFn       func(def model.ListDef, openID string) ([]model.ListField, []model.ListRecord, error)
 	listWriteFn       func(appToken, tableID, recordID string, fields map[string]interface{}) error
 	wikiResolveFn     func(node, openID string) (string, error)
+	piAgent           *piagent.Runner
 }
 
 func NewWorkbenchService(cfg *config.AppConfig, store *storage.Store) *WorkbenchService {
@@ -240,6 +244,13 @@ func newWorkbenchService(cfg *config.AppConfig, store, accounts *storage.Store, 
 	if projectID == "" {
 		svc.migrateProjectsUniformRules()
 		svc.warnLegacyDeveloperConfig()
+		if !testing.Testing() && os.Getenv("PI_AGENT_DISABLE") == "" && piagent.Available() {
+			if err := svc.InitPiAgent(snap.Server.DataDir); err != nil {
+				log.Printf("⚠️ Pi Agent 初始化失败（将回退基础接口）: %v", err)
+			} else {
+				log.Printf("🤖 Pi Agent 引擎已就绪")
+			}
+		}
 	}
 	return svc
 }

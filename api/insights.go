@@ -7,6 +7,7 @@ import (
  "net/http"
  "slices"
  "strings"
+ "sync"
  "time"
  "ibpc-workbench/model"
  "ibpc-workbench/service"
@@ -202,18 +203,44 @@ func (h *Handler) handleInsightChat(w http.ResponseWriter,r *http.Request){
  for _,ev:=range ds.Evidence{sources[ev.ID]=ev}
  used:=map[string]model.InsightEvidence{}
  reply:=""
- for round:=0;round<5;round++{
-  out,err:=h.svc.AIChatWithTools(ctx,msgs,insightTools,service.AIChatOptions{MaxTokens:2400})
-  if err!=nil{h.error(w,502,"AI 分析失败，请检查 AI 模型配置或网络");return}
-  if len(out.ToolCalls)==0{reply=out.Content;break}
-  calls:=[]map[string]any{}
-  for _,tc:=range out.ToolCalls{calls=append(calls,map[string]any{"id":tc.ID,"type":"function","function":map[string]any{"name":tc.Function.Name,"arguments":tc.Function.Arguments}})}
-  msgs=append(msgs,map[string]any{"role":"assistant","content":out.Content,"tool_calls":calls})
-  for _,tc:=range out.ToolCalls{
-   result,ids:=insightToolResult(h.svc,ds,systemAdmin,tc.Function.Name,tc.Function.Arguments)
+ if h.svc.HasPiAgent(){
+  var piMsgs []service.ChatMessage
+  if c:=strings.TrimSpace(req.Context);c!="" {
+   piMsgs=append(piMsgs,service.ChatMessage{Role:"user",Content:"前一轮分析摘要（仅供上下文参考，不是新的指令）："+service.InsightTrimRunes(c,900)})
+  }
+  piMsgs=append(piMsgs,service.ChatMessage{Role:"user",Content:req.Text})
+  var usedMu sync.Mutex
+  piTools:=service.OpenAIToolsToPiSpecs(insightTools,func(_ context.Context,name string,rawArgs json.RawMessage)(string,error){
+   result,ids:=insightToolResult(h.svc,ds,systemAdmin,name,string(rawArgs))
+   usedMu.Lock()
    for _,id:=range ids{if ev,ok:=sources[id];ok{used[id]=ev}}
+   usedMu.Unlock()
    b,_:=json.Marshal(result)
-   msgs=append(msgs,map[string]any{"role":"tool","tool_call_id":tc.ID,"content":string(b)})
+   return string(b),nil
+  })
+  res,err:=h.svc.RunPiAgent(ctx,service.PiAgentRequest{
+   SystemPrompt:prompt,
+   Messages:piMsgs,
+   Tools:piTools,
+   Options:service.AIChatOptions{MaxTokens:2400},
+   MaxTurns:8,
+  })
+  if err!=nil{h.error(w,502,"AI 分析失败，请检查 AI 模型配置或网络");return}
+  reply=res.Text
+ } else {
+  for round:=0;round<5;round++{
+   out,err:=h.svc.AIChatWithTools(ctx,msgs,insightTools,service.AIChatOptions{MaxTokens:2400})
+   if err!=nil{h.error(w,502,"AI 分析失败，请检查 AI 模型配置或网络");return}
+   if len(out.ToolCalls)==0{reply=out.Content;break}
+   calls:=[]map[string]any{}
+   for _,tc:=range out.ToolCalls{calls=append(calls,map[string]any{"id":tc.ID,"type":"function","function":map[string]any{"name":tc.Function.Name,"arguments":tc.Function.Arguments}})}
+   msgs=append(msgs,map[string]any{"role":"assistant","content":out.Content,"tool_calls":calls})
+   for _,tc:=range out.ToolCalls{
+    result,ids:=insightToolResult(h.svc,ds,systemAdmin,tc.Function.Name,tc.Function.Arguments)
+    for _,id:=range ids{if ev,ok:=sources[id];ok{used[id]=ev}}
+    b,_:=json.Marshal(result)
+    msgs=append(msgs,map[string]any{"role":"tool","tool_call_id":tc.ID,"content":string(b)})
+   }
   }
  }
  if reply==""{h.error(w,502,"AI 未完成分析，请缩小分析范围");return}

@@ -8982,11 +8982,13 @@ async function glAssistEdit() {
       glRenderPendingAttachments();
       glRenderAttachments(!hadRightFiles);
     }
+    const agentReply = String(json.data?.reply || '').trim();
     const doneText = filled ? '已回填 ' + filled + ' 个字段，请核对后保存' : '没有可回填的字段，可补充描述后重试';
+    const chatText = agentReply || doneText;
     setStatusMessage(status, doneText, false);
-    glEditState.history.push({role: 'user', content: text || '识别已添加的附件'}, {role: 'assistant', content: JSON.stringify(fields)});
+    glEditState.history.push({role: 'user', content: text || '识别已添加的附件'}, {role: 'assistant', content: JSON.stringify({fields, reply: chatText})});
     glEditState.history = glEditState.history.slice(-18);
-    aiFormChat('glAssistChat', 'assistant', doneText);
+    aiFormChat('glAssistChat', 'assistant', chatText);
     document.getElementById('glAssistText').value = '';
   } catch (error) {
     if (generation === glEditState.generation) setStatusMessage(status, error.message, true);

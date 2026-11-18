@@ -106,18 +106,33 @@ func (s *WorkbenchService) GenerateConversationSummary(ctx context.Context, acto
 	input := facts
 	budget := 1024
 	for attempt := 0; attempt < 3; attempt++ {
-		out, _, err := s.aiCompletion(ctx, []ChatMessage{
-			{Role: "system", Content: prompt},
-			{Role: "user", Content: input},
-		}, nil, AIChatOptions{MaxTokens: budget, NoThinking: true})
-		if err != nil {
-			return "", err
+		var reply, finishReason string
+		if s.HasPiAgent() {
+			res, err := s.RunPiAgent(ctx, PiAgentRequest{
+				Messages: []ChatMessage{
+					{Role: "system", Content: prompt},
+					{Role: "user", Content: input},
+				},
+				Options: AIChatOptions{MaxTokens: budget, NoThinking: true},
+			})
+			if err != nil {
+				return "", err
+			}
+			reply, finishReason = strings.TrimSpace(res.Text), res.FinishReason
+		} else {
+			out, _, err := s.aiCompletion(ctx, []ChatMessage{
+				{Role: "system", Content: prompt},
+				{Role: "user", Content: input},
+			}, nil, AIChatOptions{MaxTokens: budget, NoThinking: true})
+			if err != nil {
+				return "", err
+			}
+			reply, finishReason = strings.TrimSpace(out.Content), out.FinishReason
 		}
-		reply := strings.TrimSpace(out.Content)
 		count := utf8.RuneCountInString(reply)
 		switch {
-		case !isCompleteSummary(out.FinishReason, reply):
-			log.Printf("会话总结生成不完整：第 %d 次，结束原因=%q，正文=%d 字", attempt+1, out.FinishReason, count)
+		case !isCompleteSummary(finishReason, reply):
+			log.Printf("会话总结生成不完整：第 %d 次，结束原因=%q，正文=%d 字", attempt+1, finishReason, count)
 			if attempt == 1 && budget == 2048 {
 				return "", ErrSummaryIncomplete
 			}

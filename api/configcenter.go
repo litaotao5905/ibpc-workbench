@@ -1124,7 +1124,58 @@ func (h *Handler) ccHandleChat(w http.ResponseWriter, r *http.Request, user *mod
 func (h *Handler) ccGenerateChat(ctx context.Context, r *http.Request, user *model.WorkbenchUser, req ccChatRequest, attachmentMessage *service.ChatMessage) (int, map[string]any) {
 	projectID := strings.TrimSpace(req.ProjectID)
 	catalog := h.ccCatalog(ctx, r, projectID)
-	msgs := []any{map[string]any{"role": "system", "content": h.ccSystemPrompt(user, projectID, catalog)}}
+	sysPrompt := h.ccSystemPrompt(user, projectID, catalog)
+	var proposals []*ccProposal
+
+	if h.svc.HasPiAgent() {
+		var piMsgs []service.ChatMessage
+		for i, m := range req.Messages {
+			if attachmentMessage != nil && i == len(req.Messages)-1 {
+				piMsgs = append(piMsgs, *attachmentMessage)
+				continue
+			}
+			if (m.Role == "user" || m.Role == "assistant") && strings.TrimSpace(m.Content) != "" {
+				piMsgs = append(piMsgs, service.ChatMessage{Role: m.Role, Content: m.Content})
+			}
+		}
+		var propMu sync.Mutex
+		piTools := service.OpenAIToolsToPiSpecs(ccTools, func(tctx context.Context, name string, rawArgs json.RawMessage) (string, error) {
+			propMu.Lock()
+			localProposals := append([]*ccProposal(nil), proposals...)
+			propMu.Unlock()
+			res := h.ccRunTool(tctx, r, user, projectID, name, string(rawArgs), &localProposals)
+			propMu.Lock()
+			if len(localProposals) > len(proposals) {
+				proposals = append(proposals, localProposals[len(proposals):]...)
+			}
+			propMu.Unlock()
+			return res, nil
+		})
+		res, err := h.svc.RunPiAgent(ctx, service.PiAgentRequest{
+			SystemPrompt: sysPrompt,
+			Messages:     piMsgs,
+			Tools:        piTools,
+			MaxTurns:     ccMaxToolRounds,
+		})
+		if err != nil {
+			status := http.StatusBadGateway
+			msg := "AI 调用失败：" + err.Error()
+			if attachmentMessage != nil {
+				msg = "AI 未能处理附件，请重试，或请管理员确认当前模型支持该附件类型。"
+			}
+			if errors.Is(err, service.ErrAINotConfigured) {
+				status, msg = http.StatusBadRequest, "AI 模型尚未配置，请系统管理员先在「系统配置 → AI 能力」里配置"
+			}
+			return status, map[string]any{"code": 1, "msg": msg, "data": map[string]any{"proposals": proposals}}
+		}
+		reply := strings.TrimSpace(res.Text)
+		if reply == "" && len(proposals) > 0 {
+			reply = "已生成修改提议，请在下方卡片确认。"
+		}
+		return http.StatusOK, map[string]any{"code": 0, "data": map[string]any{"reply": reply, "proposals": proposals}}
+	}
+
+	msgs := []any{map[string]any{"role": "system", "content": sysPrompt}}
 	for i, m := range req.Messages {
 		if attachmentMessage != nil && i == len(req.Messages)-1 {
 			msgs = append(msgs, *attachmentMessage)
@@ -1134,7 +1185,6 @@ func (h *Handler) ccGenerateChat(ctx context.Context, r *http.Request, user *mod
 			msgs = append(msgs, map[string]any{"role": m.Role, "content": m.Content})
 		}
 	}
-	var proposals []*ccProposal
 	reply := ""
 	for round := 0; ; round++ {
 		if round >= ccMaxToolRounds {

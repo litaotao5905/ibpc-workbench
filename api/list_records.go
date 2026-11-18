@@ -94,11 +94,11 @@ func (h *Handler) handleListAIAssist(w http.ResponseWriter, r *http.Request, id 
 	}
 	ctx, cancel := context.WithTimeout(r.Context(), 170*time.Second)
 	defer cancel()
-	var fields map[string]string
+	var res service.AssistListResult
 	if u := userFrom(r); u != nil && !h.svc.ViewerScopeMockMode() {
-		fields, err = h.svc.AssistListRecordForViewer(ctx, u.OpenID, id, req.Text, files, req.History...)
+		res, err = h.svc.AssistListRecordRichForViewer(ctx, u.OpenID, id, req.Text, files, req.History...)
 	} else {
-		fields, err = h.svc.AssistListRecordWithAttachments(ctx, id, req.Text, files, req.History...)
+		res, err = h.svc.AssistListRecordRichWithAttachments(ctx, id, req.Text, files, req.History...)
 	}
 	if err != nil {
 		if errors.Is(err, service.ErrViewerAuthRequired) || errors.Is(err, service.ErrViewerDataUnavailable) {
@@ -108,7 +108,11 @@ func (h *Handler) handleListAIAssist(w http.ResponseWriter, r *http.Request, id 
 		h.listRecordError(w, err)
 		return
 	}
-	h.json(w, http.StatusOK, map[string]any{"code": 0, "data": map[string]any{"fields": fields}})
+	data := map[string]any{"fields": res.Fields}
+	if res.Reply != "" {
+		data["reply"] = res.Reply
+	}
+	h.json(w, http.StatusOK, map[string]any{"code": 0, "data": data})
 }
 
 func isNewListRecordPath(path string) bool {

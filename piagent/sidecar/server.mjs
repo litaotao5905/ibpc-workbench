@@ -1,0 +1,522 @@
+import http from "node:http";
+import fs from "node:fs";
+import path from "node:path";
+import crypto from "node:crypto";
+import { pathToFileURL } from "node:url";
+import { createRequire } from "node:module";
+
+process.env.PI_OFFLINE = "1";
+
+function findPiPackageEntry() {
+  const candidates = [];
+  if (process.env.PI_PACKAGE_ROOT) {
+    candidates.push(process.env.PI_PACKAGE_ROOT);
+  }
+  const home = process.env.HOME || "";
+  candidates.push(
+    "/usr/local/lib/node_modules/@earendil-works/pi-coding-agent",
+    "/usr/lib/node_modules/@earendil-works/pi-coding-agent",
+    path.join(home, ".local/lib/node_modules/@earendil-works/pi-coding-agent"),
+    "/opt/homebrew/lib/node_modules/@earendil-works/pi-coding-agent",
+  );
+  for (const dir of candidates) {
+    const entry = path.join(dir, "dist", "index.js");
+    if (fs.existsSync(entry)) {
+      return entry;
+    }
+  }
+  throw new Error("Unable to locate @earendil-works/pi-coding-agent dist/index.js");
+}
+
+function findPiAiEntry(piPkgRoot) {
+  const candidates = [
+    path.join(piPkgRoot, "node_modules/@earendil-works/pi-ai/dist/index.js"),
+    path.join(path.dirname(piPkgRoot), "pi-ai/dist/index.js"),
+  ];
+  for (const p of candidates) {
+    if (fs.existsSync(p)) return p;
+  }
+  const req = createRequire(path.join(piPkgRoot, "package.json"));
+  const compatPath = req.resolve("@earendil-works/pi-ai/compat");
+  const idx = path.join(path.dirname(compatPath), "index.js");
+  if (fs.existsSync(idx)) return idx;
+  throw new Error("Unable to locate @earendil-works/pi-ai dist/index.js");
+}
+
+const piEntry = findPiPackageEntry();
+const piPkgRoot = path.dirname(path.dirname(piEntry));
+const piCodingAgent = await import(pathToFileURL(piEntry).href);
+const piAi = await import(pathToFileURL(findPiAiEntry(piPkgRoot)).href);
+
+const {
+  createAgentSession,
+  ModelRuntime,
+  SessionManager,
+  SettingsManager,
+  defineTool,
+  createExtensionRuntime,
+} = piCodingAgent;
+const { InMemoryCredentialStore } = piAi;
+
+// Support upstream OpenAI-compatible proxies that return non-streaming application/json
+// even when pi-ai sends stream: true. Passes streaming responses through untouched.
+const origFetch = globalThis.fetch.bind(globalThis);
+globalThis.fetch = async (input, init) => {
+  const res = await origFetch(input, init);
+  const url = typeof input === "string" ? input : (input && input.url) || "";
+  if (!url.includes("/chat/completions")) {
+    return res;
+  }
+  const ctype = (res.headers.get("content-type") || "").toLowerCase();
+  if (ctype.includes("text/event-stream") || !res.ok) {
+    return res;
+  }
+  const rawText = await res.text();
+  if (rawText.trimStart().startsWith("data:")) {
+    return new Response(rawText, {
+      status: res.status,
+      headers: { "content-type": "text/event-stream; charset=utf-8" },
+    });
+  }
+  try {
+    const parsed = JSON.parse(rawText);
+    const choice = parsed?.choices?.[0];
+    if (!choice || !choice.message) {
+      return new Response(rawText, { status: res.status, headers: res.headers });
+    }
+    const id = parsed.id || `chatcmpl-${Date.now()}`;
+    const model = parsed.model || "custom";
+    const created = parsed.created || Math.floor(Date.now() / 1000);
+    const lines = [];
+    const msg = choice.message;
+    const roleDelta = { role: "assistant" };
+    if (typeof msg.content === "string" && msg.content.length > 0) {
+      roleDelta.content = msg.content;
+    }
+    if (Array.isArray(msg.tool_calls) && msg.tool_calls.length > 0) {
+      roleDelta.tool_calls = msg.tool_calls.map((tc, idx) => ({
+        index: typeof tc.index === "number" ? tc.index : idx,
+        id: tc.id || `call_${idx}`,
+        type: tc.type || "function",
+        function: {
+          name: tc.function?.name || "",
+          arguments: typeof tc.function?.arguments === "string"
+            ? tc.function.arguments
+            : JSON.stringify(tc.function?.arguments || {}),
+        },
+      }));
+    }
+    lines.push(`data: ${JSON.stringify({ id, object: "chat.completion.chunk", created, model, choices: [{ index: 0, delta: roleDelta, finish_reason: null }] })}\n\n`);
+    lines.push(`data: ${JSON.stringify({ id, object: "chat.completion.chunk", created, model, choices: [{ index: 0, delta: {}, finish_reason: choice.finish_reason || (Array.isArray(msg.tool_calls) && msg.tool_calls.length > 0 ? "tool_calls" : "stop") }] })}\n\n`);
+    lines.push("data: [DONE]\n\n");
+    return new Response(lines.join(""), {
+      status: res.status,
+      headers: { "content-type": "text/event-stream; charset=utf-8" },
+    });
+  } catch {
+    return new Response(rawText, { status: res.status, headers: res.headers });
+  }
+};
+
+const SIDECAR_TOKEN = process.env.PI_SIDECAR_TOKEN || "";
+if (!SIDECAR_TOKEN) {
+  console.error("PI_SIDECAR_TOKEN is required");
+  process.exit(2);
+}
+
+function validToken(headerVal) {
+  const actual = Buffer.from(String(headerVal || ""), "utf8");
+  const expected = Buffer.from(SIDECAR_TOKEN, "utf8");
+  if (actual.length !== expected.length) return false;
+  return crypto.timingSafeEqual(actual, expected);
+}
+
+async function readJsonBody(req, maxBytes = 48 * 1024 * 1024) {
+  const chunks = [];
+  let total = 0;
+  for await (const chunk of req) {
+    total += chunk.length;
+    if (total > maxBytes) {
+      throw new Error("request payload too large");
+    }
+    chunks.push(chunk);
+  }
+  const text = Buffer.concat(chunks).toString("utf8");
+  return text ? JSON.parse(text) : {};
+}
+
+function normalizeBaseUrl(rawUrl) {
+  let u = String(rawUrl || "").trim().replace(/\/+$/, "");
+  if (u.endsWith("/chat/completions")) {
+    u = u.slice(0, -"/chat/completions".length);
+  }
+  return u;
+}
+
+function buildDynamicModel(mc) {
+  const baseUrl = normalizeBaseUrl(mc.base_url);
+  const modelId = String(mc.model || "").trim();
+  const isDeepSeek = /deepseek/i.test(baseUrl) || /deepseek/i.test(modelId);
+  const samplingParams = {};
+  if (typeof mc.temperature === "number" && Number.isFinite(mc.temperature)) {
+    samplingParams.temperature = mc.temperature;
+  }
+  const maxTokens = typeof mc.max_tokens === "number" && mc.max_tokens > 0 ? mc.max_tokens : 4096;
+  samplingParams.max_tokens = maxTokens;
+  if (mc.no_thinking && isDeepSeek) {
+    samplingParams.thinking = { type: "disabled" };
+  }
+  return {
+    id: modelId,
+    name: modelId,
+    api: "openai-completions",
+    provider: "custom-openai",
+    baseUrl,
+    reasoning: false,
+    input: ["text", "image"],
+    cost: { input: 0, output: 0, cacheRead: 0, cacheWrite: 0 },
+    contextWindow: 128000,
+    maxTokens,
+    samplingParams,
+    compat: {
+      supportsDeveloperRole: false,
+      supportsReasoningEffort: false,
+      supportsStore: false,
+      supportsUsageInStreaming: false,
+      supportsStrictMode: false,
+      maxTokensField: "max_tokens",
+      thinkingFormat: isDeepSeek ? "deepseek" : "openai",
+    },
+  };
+}
+
+function createInlineResourceLoader(systemPrompt, extensionFactories) {
+  const runtime = createExtensionRuntime();
+  const extensions = [];
+  const noopApi = (factory) => {
+    const handlers = new Map();
+    const api = {
+      on(event, fn) {
+        if (!handlers.has(event)) handlers.set(event, []);
+        handlers.get(event).push(fn);
+      },
+      registerTool() {},
+      registerCommand() {},
+      registerShortcut() {},
+      registerFlag() {},
+      registerMessageRenderer() {},
+      sendMessage() {},
+      sendUserMessage() {},
+      appendEntry() {},
+      setSessionName() {},
+      getSessionName() {},
+      setLabel() {},
+      exec: async () => ({ stdout: "", stderr: "", code: 1, killed: false }),
+      getActiveTools: () => [],
+      getAllTools: () => [],
+      setActiveTools() {},
+      getCommands: () => [],
+      getThinkingLevel: () => "off",
+      setThinkingLevel() {},
+      events: { on() {}, off() {}, emit() {} },
+    };
+    factory(api);
+    return {
+      path: "<inline>",
+      resolvedPath: "<inline>",
+      hidden: false,
+      sourceInfo: { source: "inline", scope: "session" },
+      handlers,
+      tools: new Map(),
+      messageRenderers: new Map(),
+      commands: new Map(),
+      flags: new Map(),
+      shortcuts: new Map(),
+    };
+  };
+  for (const factory of extensionFactories || []) {
+    extensions.push(noopApi(factory));
+  }
+  return {
+    getExtensions: () => ({ extensions, errors: [], runtime }),
+    getSkills: () => ({ skills: [], diagnostics: [] }),
+    getPrompts: () => ({ prompts: [], diagnostics: [] }),
+    getThemes: () => ({ themes: [], diagnostics: [] }),
+    getAgentsFiles: () => ({ agentsFiles: [] }),
+    getSystemPrompt: () => systemPrompt,
+    getSystemPromptSource: () => undefined,
+    getAppendSystemPrompt: () => [],
+    getAppendSystemPromptSources: () => [],
+    extendResources: () => {},
+    reload: async () => {},
+  };
+}
+
+function seedHistoryMessages(history, modelId) {
+  if (!Array.isArray(history) || history.length === 0) return [];
+  const out = [];
+  const now = Date.now();
+  for (let i = 0; i < history.length; i++) {
+    const h = history[i];
+    if (!h || typeof h.content !== "string" || !h.content.trim()) continue;
+    if (h.role === "user") {
+      out.push({
+        role: "user",
+        content: [{ type: "text", text: h.content }],
+        timestamp: now + i,
+      });
+    } else if (h.role === "assistant") {
+      out.push({
+        role: "assistant",
+        content: [{ type: "text", text: h.content }],
+        api: "openai-completions",
+        provider: "custom-openai",
+        model: modelId,
+        usage: {
+          input: 0,
+          output: 0,
+          cacheRead: 0,
+          cacheWrite: 0,
+          totalTokens: 0,
+          cost: { input: 0, output: 0, cacheRead: 0, cacheWrite: 0, total: 0 },
+        },
+        stopReason: "stop",
+        timestamp: now + i,
+      });
+    }
+  }
+  return out;
+}
+
+function extractAssistantResult(messages) {
+  if (!Array.isArray(messages)) return { text: "", finishReason: "", error: "" };
+  for (let i = messages.length - 1; i >= 0; i--) {
+    const m = messages[i];
+    if (m?.role === "assistant") {
+      const textParts = Array.isArray(m.content)
+        ? m.content.filter((b) => b?.type === "text" && typeof b.text === "string").map((b) => b.text)
+        : [];
+      const text = textParts.join("").trim();
+      const finishReason = m.stopReason || "";
+      const error = m.stopReason === "error" ? (m.errorMessage || "model request failed") : "";
+      return { text, finishReason, error };
+    }
+  }
+  return { text: "", finishReason: "", error: "" };
+}
+
+async function handleRun(req, res, body) {
+  const mc = body.model_config || {};
+  if (!mc.base_url || !mc.model) {
+    res.writeHead(400, { "content-type": "application/json" });
+    res.end(JSON.stringify({ ok: false, error: "model_config.base_url and model are required" }));
+    return;
+  }
+
+  const runID = String(body.run_id || "");
+  const callbackUrl = String(body.callback_url || "");
+  const callbackToken = String(body.callback_token || "");
+  const maxToolCalls = typeof body.max_turns === "number" && body.max_turns > 0 ? body.max_turns : 12;
+  const extraParts = Array.isArray(body.extra_parts) ? body.extra_parts : [];
+
+  const modelDef = buildDynamicModel(mc);
+  const credentials = new InMemoryCredentialStore();
+  const modelRuntime = await ModelRuntime.create({
+    credentials,
+    modelsPath: null,
+    allowModelNetwork: false,
+    refreshOnCreate: false,
+  });
+  const apiKey = String(mc.api_key || "no-key");
+  modelRuntime.registerProvider("custom-openai", {
+    baseUrl: modelDef.baseUrl,
+    apiKey,
+    api: "openai-completions",
+    models: [
+      {
+        id: modelDef.id,
+        name: modelDef.name,
+        reasoning: modelDef.reasoning,
+        input: modelDef.input,
+        cost: modelDef.cost,
+        contextWindow: modelDef.contextWindow,
+        maxTokens: modelDef.maxTokens,
+        compat: modelDef.compat,
+      },
+    ],
+  });
+  await modelRuntime.setRuntimeApiKey("custom-openai", apiKey);
+  const registered = modelRuntime.getModel("custom-openai", modelDef.id);
+  const model = registered ? { ...registered, samplingParams: modelDef.samplingParams } : modelDef;
+
+  let toolCallsCount = 0;
+  const customTools = (Array.isArray(body.tools) ? body.tools : []).map((t) =>
+    defineTool({
+      name: t.name,
+      label: t.name,
+      description: t.description || t.name,
+      parameters: t.parameters || { type: "object", properties: {} },
+      execute: async (toolCallId, params, signal) => {
+        if (toolCallsCount >= maxToolCalls) {
+          return {
+            content: [{ type: "text", text: JSON.stringify({ error: "已达到最大工具调用次数，请根据已收集到的信息直接输出最终答复。" }) }],
+            details: {},
+            isError: true,
+          };
+        }
+        toolCallsCount++;
+        const resp = await origFetch(callbackUrl, {
+          method: "POST",
+          headers: {
+            "content-type": "application/json",
+            "x-callback-token": callbackToken,
+          },
+          body: JSON.stringify({
+            run_id: runID,
+            tool_call_id: toolCallId,
+            name: t.name,
+            arguments: params ?? {},
+          }),
+          signal,
+        });
+        const text = await resp.text();
+        if (!resp.ok) {
+          return {
+            content: [{ type: "text", text: text || `tool callback HTTP ${resp.status}` }],
+            details: {},
+            isError: true,
+          };
+        }
+        return {
+          content: [{ type: "text", text }],
+          details: {},
+        };
+      },
+    }),
+  );
+
+  // Inject non-image attachment parts (e.g. OpenAI input file/pdf parts) onto the current user turn if supplied.
+  const extensionFactories = [];
+  if (extraParts.length > 0) {
+    let injected = false;
+    extensionFactories.push((pi) => {
+      pi.on("before_provider_request", (payload) => {
+        if (injected || !payload || !Array.isArray(payload.messages)) return payload;
+        const cloned = { ...payload, messages: [...payload.messages] };
+        for (let i = cloned.messages.length - 1; i >= 0; i--) {
+          if (cloned.messages[i]?.role === "user") {
+            const cur = cloned.messages[i];
+            const parts = Array.isArray(cur.content)
+              ? [...cur.content]
+              : [{ type: "text", text: String(cur.content || "") }];
+            parts.push(...extraParts);
+            cloned.messages[i] = { ...cur, content: parts };
+            injected = true;
+            break;
+          }
+        }
+        return cloned;
+      });
+    });
+  }
+
+  const resourceLoader = createInlineResourceLoader(String(body.system_prompt || ""), extensionFactories);
+  const { session } = await createAgentSession({
+    cwd: process.cwd(),
+    model,
+    thinkingLevel: "off",
+    modelRuntime,
+    resourceLoader,
+    noTools: "builtin",
+    customTools,
+    sessionManager: SessionManager.inMemory(),
+    settingsManager: SettingsManager.inMemory({
+      compaction: { enabled: false },
+      retry: { enabled: false },
+    }),
+  });
+
+  const abortOnClose = () => {
+    try {
+      session.abort?.();
+    } catch {}
+  };
+  req.on("close", abortOnClose);
+
+  try {
+    const seeded = seedHistoryMessages(body.history, model.id);
+    if (seeded.length > 0) {
+      session.agent.state.messages = seeded;
+    }
+    const images = Array.isArray(body.images)
+      ? body.images
+          .filter((img) => img && typeof img.data === "string" && typeof img.mimeType === "string")
+          .map((img) => ({ type: "image", data: img.data, mimeType: img.mimeType }))
+      : undefined;
+
+    await session.prompt(String(body.prompt || ""), {
+      expandPromptTemplates: false,
+      images: images && images.length > 0 ? images : undefined,
+    });
+
+    const out = extractAssistantResult(session.agent.state.messages);
+    if (out.error) {
+      res.writeHead(502, { "content-type": "application/json" });
+      res.end(JSON.stringify({ ok: false, error: out.error, tool_calls_count: toolCallsCount }));
+      return;
+    }
+    res.writeHead(200, { "content-type": "application/json" });
+    res.end(JSON.stringify({
+      ok: true,
+      text: out.text,
+      finish_reason: out.finishReason,
+      tool_calls_count: toolCallsCount,
+    }));
+  } finally {
+    req.off("close", abortOnClose);
+    try {
+      session.dispose();
+    } catch {}
+  }
+}
+
+const server = http.createServer(async (req, res) => {
+  if (!validToken(req.headers["x-sidecar-token"])) {
+    res.writeHead(401, { "content-type": "application/json" });
+    res.end(JSON.stringify({ ok: false, error: "unauthorized" }));
+    return;
+  }
+  if (req.method === "GET" && req.url === "/health") {
+    res.writeHead(200, { "content-type": "application/json" });
+    res.end(JSON.stringify({ ok: true }));
+    return;
+  }
+  if (req.method === "POST" && req.url === "/run") {
+    try {
+      const body = await readJsonBody(req);
+      await handleRun(req, res, body);
+    } catch (err) {
+      if (!res.headersSent) {
+        res.writeHead(500, { "content-type": "application/json" });
+        res.end(JSON.stringify({ ok: false, error: String(err?.message || err) }));
+      }
+    }
+    return;
+  }
+  res.writeHead(404, { "content-type": "application/json" });
+  res.end(JSON.stringify({ ok: false, error: "not found" }));
+});
+
+const port = Number(process.env.PI_SIDECAR_PORT || 0);
+server.listen(port, "127.0.0.1", () => {
+  const addr = server.address();
+  const actualPort = typeof addr === "object" && addr ? addr.port : port;
+  process.stdout.write(`PI_SIDECAR_READY ${JSON.stringify({ port: actualPort, pid: process.pid })}\n`);
+});
+
+const shutdown = () => {
+  server.close(() => process.exit(0));
+  setTimeout(() => process.exit(0), 1500).unref();
+};
+process.on("SIGTERM", shutdown);
+process.on("SIGINT", shutdown);

@@ -220,8 +220,18 @@ func (s *WorkbenchService) TestAIConfig(ctx context.Context, in *AIConfigInput) 
 	return res
 }
 
-// AIChat 通用对话调用（OpenAI 兼容 /chat/completions，非流式），返回首条回复内容
+// AIChat 通用对话调用：启用 Pi Agent 时统一经由 Pi Agent 运行，未启用时回退基础 OpenAI 兼容接口
 func (s *WorkbenchService) AIChat(ctx context.Context, messages []ChatMessage, opts AIChatOptions) (string, error) {
+	if s.HasPiAgent() {
+		res, err := s.RunPiAgent(ctx, PiAgentRequest{
+			Messages: messages,
+			Options:  opts,
+		})
+		if err != nil {
+			return "", err
+		}
+		return res.Text, nil
+	}
 	reply, _, err := s.aiChat(ctx, messages, opts)
 	return reply, err
 }
