@@ -7656,6 +7656,8 @@ async function addMember(e) {
     if (json.code === 0) {
       if (el.memberOpenID) el.memberOpenID.value = '';
       if (el.memberName) el.memberName.value = '';
+      PM.users = null;
+      state.personOptionsCache = {};
       showToast('成员已保存', 'success');
       await loadMembers();
     } else {
@@ -7677,6 +7679,9 @@ async function onMemberRoleChange(e) {
     if (json.code !== 0) {
       showToast(json.msg || '更新角色失败', 'error');
       await loadMembers();
+    } else {
+      PM.users = null;
+      state.personOptionsCache = {};
     }
   } catch (err) {
     showToast(err.message, 'error');
@@ -7692,6 +7697,8 @@ async function onMemberRemoveClick(e) {
   try {
     const { json } = await apiFetch('/api/admin/users/' + encodeURIComponent(btn.dataset.openId), { method: 'DELETE' });
     if (json.code === 0) {
+      PM.users = null;
+      state.personOptionsCache = {};
       showToast('已移除成员', 'success');
       await loadMembers();
     } else {
@@ -9703,6 +9710,7 @@ async function pmSaveProject(patch, okText, files = []) {
       PM.chats = null;
     }
     showToast(okText || '已保存', 'success');
+    state.personOptionsCache = {};
     await loadProjects();
     return true;
   } catch (e) {
@@ -9741,14 +9749,22 @@ async function pmSubmitBasic(e) {
   }
 }
 
-async function pmLoadUsers() {
-  if (PM.users) return PM.users;
-  try {
-    const { json } = await apiFetch('/api/project-users');
-    if (json.code !== 0) throw new Error(json.msg || '读取失败');
-    PM.users = json.data || [];
-  } catch (e) { PM.users = null; }
-  return PM.users;
+async function pmLoadUsers(force = false) {
+  if (!force && PM.users) return PM.users;
+  if (PM.usersPromise) return PM.usersPromise;
+  PM.usersPromise = (async () => {
+    try {
+      const { json } = await apiFetch('/api/project-users');
+      if (json.code !== 0) throw new Error(json.msg || '读取失败');
+      PM.users = json.data || [];
+    } catch (e) {
+      if (!PM.users) PM.users = null;
+    } finally {
+      PM.usersPromise = null;
+    }
+    return PM.users;
+  })();
+  return PM.usersPromise;
 }
 
 function pmUserName(openId) {
@@ -9778,7 +9794,7 @@ async function pmRenderMembers() {
   const form = document.getElementById('projMemberAddForm');
   const box = document.getElementById('projMemberTable');
   if (!p) { box.innerHTML = ''; return; }
-  await pmLoadUsers();
+  await pmLoadUsers(true);
   if (pmProject() !== p) return;
   const admin = pmIsSystemAdmin();
   intro.textContent = admin ? '只有工作台已开通的账号可以加入项目。项目管理员可维护本项目的成员、菜单与默认工作区。'
@@ -9926,10 +9942,10 @@ function bindProjectHandlers() {
   document.getElementById('projBackgroundFiles').addEventListener('click', pmBackgroundAction);
   const memberSearch = document.getElementById('projMemberSearch');
   bindProjectLookup(memberSearch, pmRenderMemberOptions, async () => {
-    if (!PM.users) {
-      await pmLoadUsers();
-      pmRenderMemberOptions();
-    }
+    const prev = JSON.stringify(PM.users || []);
+    await pmLoadUsers(true);
+    if (!projectLookupBox(memberSearch).hidden) pmRenderMemberOptions();
+    if (PM.tab === 'members' && JSON.stringify(PM.users || []) !== prev) pmRenderMembers();
   });
   bindProjectLookup(document.getElementById('projGroupSearch'), pmRenderChatOptions, pmLoadChats);
   document.getElementById('projMemberAddForm')?.addEventListener('submit', pmAddMember);
