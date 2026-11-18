@@ -96,3 +96,40 @@ func TestLists_WikiMissingScopePromptsReauth(t *testing.T) {
 		t.Fatalf("expected 401 need_auth on 99991679 wiki scope error, got %d %s", w.Code, w.Body.String())
 	}
 }
+
+func TestLists_ManageViewForProjectAdminAndMemberDenied(t *testing.T) {
+	h, mux, cleanup := setupTestServer(t)
+	defer cleanup()
+	admin := mockAdminCookie(t, mux)
+	projMgr := memberCookie(t, h, testMemberOne, "项目管理员")
+	member := memberCookie(t, h, testMemberTwo, "普通成员")
+
+	created := do(mux, http.MethodPost, "/api/projects",
+		`{"name":"测试项目","group_chat_id":"oc_proj_mgr","group_name":"测试群","admin_ids":["`+testMemberOne+`"],"member_ids":["`+testMemberTwo+`"]}`, admin)
+	pid := str(getPath(t, created, "data", "id"))
+	if created.Code != http.StatusOK || pid == "" {
+		t.Fatalf("create project failed: %d %s", created.Code, created.Body.String())
+	}
+
+	projReq := func(method, path, body string, cookie *http.Cookie) *httptest.ResponseRecorder {
+		req := httptest.NewRequest(method, path, strings.NewReader(body))
+		req.Header.Set("Content-Type", "application/json")
+		req.Header.Set("X-Workbench-Project", pid)
+		req.AddCookie(cookie)
+		w := httptest.NewRecorder()
+		mux.ServeHTTP(w, req)
+		return w
+	}
+
+	wAdd := projReq(http.MethodPost, "/api/lists", `{"name":"问题清单","url":"https://u0vocx8xrmg.feishu.cn/base/UDgwb8rnYaFc75sTsGTcRBKfnPb?table=tblQgr1L0PEBDs5o"}`, projMgr)
+	if wAdd.Code != http.StatusOK {
+		t.Fatalf("project admin create list failed: %d %s", wAdd.Code, wAdd.Body.String())
+	}
+	if w := projReq(http.MethodGet, "/api/lists?manage=1", "", member); w.Code != http.StatusForbidden {
+		t.Fatalf("regular member must not access manage=1: %d %s", w.Code, w.Body.String())
+	}
+	wMgr := projReq(http.MethodGet, "/api/lists?manage=1", "", projMgr)
+	if wMgr.Code != http.StatusOK || !strings.Contains(wMgr.Body.String(), `"source_url":"https://u0vocx8xrmg.feishu.cn/base/UDgwb8rnYaFc75sTsGTcRBKfnPb?table=tblQgr1L0PEBDs5o"`) {
+		t.Fatalf("project admin manage=1 should receive full list defs: %d %s", wMgr.Code, wMgr.Body.String())
+	}
+}

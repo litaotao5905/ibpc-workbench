@@ -20,6 +20,13 @@ func (h *Handler) handleLists(w http.ResponseWriter, r *http.Request) {
 	switch r.Method {
 	case http.MethodGet:
 		user := userFrom(r)
+		if r.URL.Query().Get("manage") == "1" {
+			if _, ok := h.requireAdmin(w, r); !ok {
+				return
+			}
+			h.json(w, http.StatusOK, map[string]interface{}{"code": 0, "data": map[string]interface{}{"lists": h.svc.ListDefs()}})
+			return
+		}
 		defs, err := h.svc.VisibleListDefs(user.OpenID, user.Role == model.RoleAdmin)
 		if err != nil {
 			h.viewerScopeError(w, err)

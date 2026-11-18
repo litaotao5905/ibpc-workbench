@@ -237,3 +237,90 @@ func TestViewerScopeAndChatMemberBypassGlobalActorLockAndCoalesce(t *testing.T) 
 	}
 	_ = def
 }
+
+func TestVisibleListDefsUsesLightweightProbeAndSkipsUnconfigured(t *testing.T) {
+	var mu sync.Mutex
+	var recordQueries []string
+	var fieldCalls int
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("Content-Type", "application/json")
+		switch {
+		case strings.HasSuffix(r.URL.Path, "/fields"):
+			mu.Lock()
+			fieldCalls++
+			mu.Unlock()
+			fmt.Fprint(w, `{"code":0,"data":{"items":[{"field_name":"标题","type":1}]}}`)
+		case strings.HasSuffix(r.URL.Path, "/records"):
+			mu.Lock()
+			recordQueries = append(recordQueries, r.URL.RawQuery)
+			mu.Unlock()
+			if strings.Contains(r.URL.Path, "tblDenied") {
+				w.WriteHeader(403)
+				fmt.Fprint(w, `{"code":1254302,"msg":"permission denied"}`)
+				return
+			}
+			// Even if Feishu says has_more=true, VisibleListDefs must NOT paginate all pages.
+			fmt.Fprint(w, `{"code":0,"data":{"has_more":true,"page_token":"p2","items":[{"record_id":"rec1","fields":{"标题":"ok"}}]}}`)
+		default:
+			w.WriteHeader(404)
+		}
+	}))
+	defer srv.Close()
+
+	svc, store, cfg := newMockServiceWithCfg(t)
+	cfg.Server.Mock = false
+	cfg.Feishu.BaseURL = srv.URL
+	if _, err := store.CreateListDef(model.ListDef{ID: model.DevListID, Name: "开发清单", Kind: model.ListKindDevelopment}); err != nil {
+		t.Fatal(err)
+	}
+	okDef, err := store.CreateListDef(model.ListDef{Name: "问题清单", AppToken: "app1", TableID: "tblLarge", ViewID: "vew1", TitleField: "标题"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := store.CreateListDef(model.ListDef{Name: "无权清单", AppToken: "app1", TableID: "tblDenied", TitleField: "标题"}); err != nil {
+		t.Fatal(err)
+	}
+	if err := svc.accountStore.SaveUserAuth(&model.FeishuUserAuth{
+		OpenID: "ou_vis_1", AccessToken: "tok-vis-1", ExpiresAt: time.Now().Add(time.Hour),
+	}); err != nil {
+		t.Fatal(err)
+	}
+
+	got, err := svc.VisibleListDefs("ou_vis_1", false)
+	if err != nil {
+		t.Fatalf("VisibleListDefs error: %v", err)
+	}
+	if len(got) != 1 || got[0].ID != okDef.ID {
+		t.Fatalf("expected only %s visible, got %+v", okDef.ID, got)
+	}
+	if got[0].AppToken != "" || got[0].TableID != "" || got[0].SourceURL != "" {
+		t.Fatalf("expected source tokens redacted for non-admin, got %+v", got[0])
+	}
+	mu.Lock()
+	queries := append([]string(nil), recordQueries...)
+	fc := fieldCalls
+	mu.Unlock()
+	if fc != 2 {
+		t.Fatalf("expected 2 field calls (skipping unconfigured dev list), got %d", fc)
+	}
+	if len(queries) != 2 {
+		t.Fatalf("expected exactly 2 single-page record probes without pagination, got %v", queries)
+	}
+	for _, q := range queries {
+		if !strings.Contains(q, "page_size=1") || strings.Contains(q, "page_token=") {
+			t.Fatalf("expected lightweight page_size=1 probe, got query %q", q)
+		}
+	}
+
+	// Second call hits per-user visibility cache with zero remote requests.
+	got2, err := svc.VisibleListDefs("ou_vis_1", false)
+	if err != nil || len(got2) != 1 || got2[0].ID != okDef.ID {
+		t.Fatalf("cached VisibleListDefs mismatch: %+v %v", got2, err)
+	}
+	mu.Lock()
+	after := len(recordQueries)
+	mu.Unlock()
+	if after != 2 {
+		t.Fatalf("expected cached visibility check to skip remote calls, got %d total queries", after)
+	}
+}

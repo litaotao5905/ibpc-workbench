@@ -14,6 +14,8 @@ const state = {
   convOnlyMine: false, // 会话页「仅查看本人会话」
   listColumns: null, // {columns:[字段名], configured:bool}，开发清单列配置（全员共用）
   tasks: [],
+  lists: [],
+  manageLists: null,
   selectedTaskId: null,
   selectedTask: null,
   conversations: [], // 当前过滤后的会话列表
@@ -7770,8 +7772,9 @@ function compareCellText(a, b) {
 
 async function loadLists() {
   try {
-    const { json } = await apiFetch('/api/lists');
+    const { status, json } = await apiFetch('/api/lists', { timeout: 30000 });
     if (json.code === 0) state.lists = json.data?.lists || [];
+    else handleNeedAuth(status, json, '加载菜单列表');
   } catch (e) { /* 保持旧值 */ }
   // 开发清单条目的标题/负责人取决于清单定义：定义到了再按它重算一次
   if (state.taskListReady) void loadTasks();
@@ -7785,6 +7788,26 @@ async function loadLists() {
     renderTaskDetailSidebar();
   }
   if (state.currentView === 'project-settings' && PM.tab === 'lists') pmRenderLists();
+}
+
+function glManageLists() {
+  return Array.isArray(state.manageLists) ? state.manageLists : (state.lists || []);
+}
+
+function glAdminDef(id) {
+  return glManageLists().find(l => l.id === id) || null;
+}
+
+async function loadManageLists() {
+  if (!(state.sessionUser?.role === 'admin' || state.currentProject?.can_manage)) return;
+  const pid = state.currentProject?.id || 'default';
+  try {
+    const { json } = await apiFetch('/api/lists?manage=1', { projectId: pid, timeout: 30000 });
+    if (json.code === 0 && (state.currentProject?.id || 'default') === pid) {
+      state.manageLists = json.data?.lists || [];
+      if (state.currentView === 'project-settings' && PM.tab === 'lists') glRenderAdmin();
+    }
+  } catch (e) { /* 保持现有配置 */ }
 }
 
 function renderNavLists() {
@@ -7843,10 +7866,13 @@ async function glFetch() {
   if (!id) return;
   const hadTable = gl.renderedId === id && !!gl.renderedSnap && gl.renderedSnap !== 'missing';
   try {
-    const { json, status } = await apiFetch(`/api/lists/${encodeURIComponent(id)}/data`);
+    const { json, status } = await apiFetch(`/api/lists/${encodeURIComponent(id)}/data`, { timeout: 60000 });
     if (gl.id !== id || pending !== gl.manualSync) return;
     if (json.code === 0) { gl.data = json.data; glFinishManualSync(); }
     else if (status === 404) gl.data = { missing: true };
+    else if (!handleNeedAuth(status, json, '读取清单') && json.msg) {
+      gl.data = { fields: [], records: [], last_error: json.msg };
+    }
   } catch (e) { /* 保留旧数据 */ }
   const nextSnap = glDataFingerprint(gl.data);
   if (hadTable && nextSnap && nextSnap === gl.renderedSnap) {
@@ -9180,7 +9206,7 @@ async function aiCfgTest() {
 function glRenderAdmin() {
   const box = document.getElementById('glAdminTable');
   if (!box) return;
-  const lists = state.lists || [];
+  const lists = glManageLists();
   box.innerHTML = `<table class="member-table gl-admin-table"><thead><tr><th>顺序</th><th>名称</th><th>数据表</th><th>标题字段</th><th>允许编辑</th><th>发起会话</th><th>操作</th></tr></thead><tbody>
     ${lists.map((l, i) => `<tr data-gl-id="${escapeHTML(l.id)}"><td>${i + 1}</td><td>${escapeHTML(l.name)}</td>
       <td><code>${escapeHTML(l.table_id)}</code>${l.view_id ? ` / <code>${escapeHTML(l.view_id)}</code>` : ''}</td>
@@ -9326,7 +9352,7 @@ function bindConversationSummary() {
 
 async function glOpenForm(id) {
   gl.editId = id;
-  const def = id ? glDef(id) : null;
+  const def = id ? glAdminDef(id) : null;
   const form = document.getElementById('glAdminForm');
   form.hidden = true;
   const isDev = def?.kind === 'development';
@@ -9343,7 +9369,7 @@ async function glOpenForm(id) {
   let fields = [];
   if (def) {
     try {
-      const { json } = await apiFetch(`/api/lists/${encodeURIComponent(id)}/data`);
+      const { json } = await apiFetch(`/api/lists/${encodeURIComponent(id)}/data`, { timeout: 45000 });
       fields = json.data?.fields || [];
     } catch (e) { /* 无字段时只有默认 */ }
   }
@@ -9399,7 +9425,7 @@ async function glSaveForm() {
   body.parent_field = document.getElementById('glFParent').value;
   if (!body.name) { showToast('请填写名称', 'info'); return; }
   if (!id && !body.url) { showToast('请粘贴多维表格链接', 'info'); return; }
-  const def = id ? glDef(id) : null;
+  const def = id ? glAdminDef(id) : null;
   if (def && body.url === (def.source_url || '')) body.url = ''; // 链接未改：不重新解析
   if (!body.url) body.summary_field = document.getElementById('glFSummary').value;
   const btn = document.getElementById('glFSave');
@@ -9409,7 +9435,7 @@ async function glSaveForm() {
     if (json.code === 0) {
       document.getElementById('glAdminForm').hidden = true;
       showToast('已保存，正在后台同步', 'success');
-      await loadLists();
+      await Promise.all([loadLists(), loadManageLists()]);
     } else if (!handleNeedAuth(status, json, '保存清单')) {
       showToast('保存失败: ' + (json.msg || ''), 'error');
     }
@@ -9429,22 +9455,26 @@ async function glAdminAction(e) {
   if (act === 'edit') { glOpenForm(id); return; }
   if (act === 'prompt') { pcOpenAdminPrompt(id); return; }
   if (act === 'del') {
-    const def = glDef(id);
+    const def = glAdminDef(id);
     if (!confirm(`删除清单「${def?.name || ''}」？本地缓存一并清除（不影响飞书多维表格）。`)) return;
     const { json } = await apiFetch(`/api/lists/${encodeURIComponent(id)}`, { method: 'DELETE' }).catch(() => ({ json: { msg: '网络异常' } }));
     if (json.code !== 0) showToast('删除失败: ' + (json.msg || ''), 'error');
     if (state.currentView === 'list:' + id) switchView('tasks');
-    await loadLists();
+    await Promise.all([loadLists(), loadManageLists()]);
     return;
   }
-  const ids = (state.lists || []).map(l => l.id);
+  const ids = glManageLists().map(l => l.id);
   const i = ids.indexOf(id);
   const j = act === 'up' ? i - 1 : i + 1;
   if (i < 0 || j < 0 || j >= ids.length) return;
   [ids[i], ids[j]] = [ids[j], ids[i]];
   const { json } = await apiFetch('/api/lists-reorder', { method: 'POST', body: JSON.stringify({ ids }) }).catch(() => ({ json: { msg: '网络异常' } }));
-  if (json.code === 0) state.lists = json.data?.lists || state.lists;
-  else showToast('调整顺序失败: ' + (json.msg || ''), 'error');
+  if (json.code === 0) {
+    state.manageLists = json.data?.lists || state.manageLists;
+    void loadLists();
+  } else {
+    showToast('调整顺序失败: ' + (json.msg || ''), 'error');
+  }
   renderNavLists();
   glRenderAdmin();
 }
@@ -9904,6 +9934,7 @@ function pmRenderLists() {
   }
   document.getElementById('glAdminForm').hidden = true;
   glRenderAdmin();
+  void loadManageLists();
 }
 
 function reopenProjectMgmtAfterSwitch() {

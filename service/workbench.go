@@ -137,6 +137,8 @@ type WorkbenchService struct {
 	viewerMu          sync.Mutex
 	viewerScopes      map[viewerScopeKey]viewerScopeEntry
 	viewerLoads       map[viewerScopeKey]*viewerScopeCall
+	viewerListVisible map[viewerScopeKey]viewerListVisEntry
+	viewerListLoads   map[viewerScopeKey]*viewerScopeCall
 	viewerScopeEpoch  map[viewerScopeKey]uint64
 	viewerScopeDenied map[viewerScopeKey]time.Time
 	viewerAlertSent   map[viewerScopeKey]time.Time

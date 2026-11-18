@@ -43,6 +43,13 @@ type viewerScopeCall struct {
 	Done chan struct{}
 	Err  error
 }
+type viewerListVisEntry struct {
+	Source      string
+	Auth        [32]byte
+	VerifiedAt  time.Time
+	Until       time.Time
+	NextAttempt time.Time
+}
 
 // field names and values originate only from Feishu's user-scoped response;
 // the shared administrator snapshot is never used as input.
@@ -117,9 +124,16 @@ func (s *WorkbenchService) InvalidateViewerScope(openID, listID string) {
 	for k := range s.viewerLoads {
 		keys[k] = true
 	}
+	for k := range s.viewerListVisible {
+		keys[k] = true
+	}
+	for k := range s.viewerListLoads {
+		keys[k] = true
+	}
 	for k := range keys {
 		if (openID == "" || k.OpenID == openID) && (listID == "" || k.ListID == listID) {
 			delete(s.viewerScopes, k)
+			delete(s.viewerListVisible, k)
 			s.viewerScopeEpoch[k]++
 			delete(s.viewerScopeDenied, k)
 			delete(s.viewerAlertSent, k)
@@ -165,6 +179,9 @@ func (s *WorkbenchService) ListDataForViewer(listID, openID string, systemAdmin,
 	if s.cfg.Snapshot().Server.Mock {
 		c, _, err := s.ListData(listID)
 		return c, err
+	}
+	if strings.TrimSpace(def.AppToken) == "" || strings.TrimSpace(def.TableID) == "" {
+		return nil, ErrListNotFound
 	}
 	auth := s.personalAuth(openID)
 	if auth == nil || (auth.AccessToken == "" && auth.RefreshToken == "") || (auth.OpenID != "" && auth.OpenID != openID) {
@@ -394,8 +411,9 @@ func (s *WorkbenchService) AllListItemsForViewer(openID string, systemAdmin bool
 	return out, nil
 }
 
-// VisibleListDefs limits returned field metadata to names returned by the same
-// user-scoped API. If a table itself is inaccessible it is not listed.
+// VisibleListDefs limits returned definitions to lists the viewer can access
+// in Feishu, using lightweight table/field + 1-record probes instead of downloading
+// full multi-page table snapshots.
 func (s *WorkbenchService) VisibleListDefs(openID string, systemAdmin bool) ([]*model.ListDef, error) {
 	if systemAdmin {
 		return s.ListDefs(), nil
@@ -407,7 +425,7 @@ func (s *WorkbenchService) VisibleListDefs(openID string, systemAdmin bool) ([]*
 		wg.Add(1)
 		go func(idx int, id string) {
 			defer wg.Done()
-			_, errs[idx] = s.ListDataForViewer(id, openID, false, false)
+			errs[idx] = s.checkListVisibility(id, openID)
 		}(i, d.ID)
 	}
 	wg.Wait()
@@ -432,6 +450,144 @@ func (s *WorkbenchService) VisibleListDefs(openID string, systemAdmin bool) ([]*
 	return out, nil
 }
 
+func (s *WorkbenchService) checkListVisibility(listID, openID string) error {
+	if openID == "" {
+		return ErrViewerAuthRequired
+	}
+	def := s.store.GetListDef(listID)
+	if def == nil {
+		return ErrListNotFound
+	}
+	if s.cfg.Snapshot().Server.Mock {
+		return nil
+	}
+	auth := s.personalAuth(openID)
+	if auth == nil || (auth.AccessToken == "" && auth.RefreshToken == "") || (auth.OpenID != "" && auth.OpenID != openID) {
+		s.InvalidateViewerScope(openID, listID)
+		return ErrViewerAuthRequired
+	}
+	if strings.TrimSpace(def.AppToken) == "" || strings.TrimSpace(def.TableID) == "" {
+		return ErrViewerDataUnavailable
+	}
+	source, keyAuth := viewerScopeSource(def), viewerScopeAuthFingerprint(auth)
+	key := viewerScopeKey{OpenID: openID, ListID: listID}
+	for {
+		now := time.Now()
+		s.viewerMu.Lock()
+		if entry, has := s.viewerScopes[key]; has && entry.Source == source && entry.Auth == keyAuth && entry.Cache != nil && now.Before(entry.Until) {
+			s.viewerMu.Unlock()
+			return nil
+		}
+		if deniedUntil := s.viewerScopeDenied[key]; now.Before(deniedUntil) {
+			s.viewerMu.Unlock()
+			return ErrViewerDataUnavailable
+		}
+		if vis, has := s.viewerListVisible[key]; has {
+			if vis.Source != source || vis.Auth != keyAuth {
+				delete(s.viewerListVisible, key)
+			} else if now.Before(vis.Until) {
+				s.viewerMu.Unlock()
+				return nil
+			} else if now.Sub(vis.VerifiedAt) <= viewerScopeWarnAge {
+				if now.After(vis.NextAttempt) && s.viewerListLoads[key] == nil {
+					if s.viewerListLoads == nil {
+						s.viewerListLoads = map[viewerScopeKey]*viewerScopeCall{}
+					}
+					c := &viewerScopeCall{Done: make(chan struct{})}
+					s.viewerListLoads[key] = c
+					epoch := s.viewerScopeEpoch[key]
+					go s.fetchAndStoreListVisibility(key, source, keyAuth, epoch, c)
+				}
+				s.viewerMu.Unlock()
+				return nil
+			}
+		}
+		if c := s.viewerListLoads[key]; c != nil {
+			s.viewerMu.Unlock()
+			<-c.Done
+			if c.Err != nil {
+				return c.Err
+			}
+			continue
+		}
+		if s.viewerListLoads == nil {
+			s.viewerListLoads = map[viewerScopeKey]*viewerScopeCall{}
+		}
+		c := &viewerScopeCall{Done: make(chan struct{})}
+		s.viewerListLoads[key] = c
+		epoch := s.viewerScopeEpoch[key]
+		s.viewerMu.Unlock()
+		return s.fetchAndStoreListVisibility(key, source, keyAuth, epoch, c)
+	}
+}
+
+func (s *WorkbenchService) fetchAndStoreListVisibility(key viewerScopeKey, source string, authKey [32]byte, epoch uint64, call *viewerScopeCall) error {
+	def := s.store.GetListDef(key.ListID)
+	var checkErr error
+	if def == nil || viewerScopeSource(def) != source || strings.TrimSpace(def.AppToken) == "" || strings.TrimSpace(def.TableID) == "" {
+		checkErr = ErrListNotFound
+	} else {
+		actorClient, authErr := s.actorClientFor(key.OpenID)
+		if authErr != nil {
+			checkErr = authErr
+		} else {
+			checkErr = feishu.NewBitableService(actorClient, s.cfg).CheckGenericTableAccess(def.AppToken, def.TableID, def.ViewID)
+		}
+	}
+	if checkErr == nil {
+		after := s.personalAuth(key.OpenID)
+		if after == nil || (after.OpenID != "" && after.OpenID != key.OpenID) || viewerScopeAuthFingerprint(after) != authKey {
+			checkErr = ErrViewerAuthRequired
+		}
+	}
+	authMissing := errors.Is(checkErr, ErrViewerAuthRequired) || errors.Is(checkErr, feishu.ErrUserAuthRequired) || errors.Is(checkErr, feishu.ErrUserAuthExpired)
+	denied := !authMissing && viewerScopeExplicitDenial(checkErr)
+	now := time.Now()
+	s.viewerMu.Lock()
+	delete(s.viewerListLoads, key)
+	validEpoch := s.viewerScopeEpoch[key] == epoch
+	if validEpoch {
+		switch {
+		case checkErr == nil:
+			if s.viewerListVisible == nil {
+				s.viewerListVisible = map[viewerScopeKey]viewerListVisEntry{}
+			}
+			s.viewerListVisible[key] = viewerListVisEntry{
+				Source: source, Auth: authKey, VerifiedAt: now, Until: now.Add(viewerScopeTTL), NextAttempt: now.Add(viewerScopeTTL),
+			}
+			delete(s.viewerScopeDenied, key)
+		case authMissing:
+			delete(s.viewerListVisible, key)
+			delete(s.viewerScopes, key)
+		case denied:
+			delete(s.viewerListVisible, key)
+			delete(s.viewerScopes, key)
+			if s.viewerScopeDenied == nil {
+				s.viewerScopeDenied = map[viewerScopeKey]time.Time{}
+			}
+			s.viewerScopeDenied[key] = now.Add(viewerScopeRetryDelay)
+		default:
+			if vis, ok := s.viewerListVisible[key]; ok && vis.Source == source && vis.Auth == authKey {
+				vis.NextAttempt = now.Add(viewerScopeRetryDelay)
+				s.viewerListVisible[key] = vis
+			}
+		}
+	}
+	if checkErr != nil {
+		if authMissing {
+			call.Err = ErrViewerAuthRequired
+		} else {
+			call.Err = ErrViewerDataUnavailable
+		}
+	}
+	if !validEpoch {
+		call.Err = ErrViewerDataUnavailable
+	}
+	close(call.Done)
+	s.viewerMu.Unlock()
+	return call.Err
+}
+
 // ViewerSourceSnapshotUnderActor must be called ONLY when the HTTP guard already
 // holds the Feishu actorMu lock. It makes a fresh user-only request and never
 // consults the shared privileged cache. Do not call ListDataForViewer here:
@@ -442,7 +598,7 @@ func (s *WorkbenchService) ViewerSourceSnapshotUnderActor(openID, listID string)
 		return c, err
 	}
 	def := s.store.GetListDef(listID)
-	if def == nil {
+	if def == nil || strings.TrimSpace(def.AppToken) == "" || strings.TrimSpace(def.TableID) == "" {
 		return nil, ErrListNotFound
 	}
 	auth := s.client.GetUserAuth()
