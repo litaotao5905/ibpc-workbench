@@ -135,7 +135,11 @@ func NewRunner(workDir string) (*Runner, error) {
 	if strings.TrimSpace(workDir) == "" {
 		workDir = os.TempDir()
 	}
-	dir := filepath.Join(workDir, "pi-sidecar")
+	absWorkDir, err := filepath.Abs(workDir)
+	if err != nil {
+		return nil, fmt.Errorf("resolve sidecar workDir: %w", err)
+	}
+	dir := filepath.Join(absWorkDir, "pi-sidecar")
 	if err := os.MkdirAll(dir, 0o700); err != nil {
 		return nil, fmt.Errorf("create sidecar dir: %w", err)
 	}

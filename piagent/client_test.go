@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"net/http"
 	"net/http/httptest"
+	"os"
 	"strings"
 	"sync/atomic"
 	"testing"
@@ -126,5 +127,41 @@ func TestRunner_ToolLoopAndCallbackAuth(t *testing.T) {
 	}
 	if !strings.Contains(res.Text, `"后端技术":"张三"`) {
 		t.Fatalf("unexpected final text: %s", res.Text)
+	}
+}
+
+func TestRunner_RelativeWorkDir(t *testing.T) {
+	if !Available() {
+		t.Skip("node or @earendil-works/pi-coding-agent not available")
+	}
+	origWD, err := os.Getwd()
+	if err != nil {
+		t.Fatal(err)
+	}
+	tmp := t.TempDir()
+	if err := os.Chdir(tmp); err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = os.Chdir(origWD) })
+	runner, err := NewRunner("data")
+	if err != nil {
+		t.Fatalf("NewRunner relative: %v", err)
+	}
+	defer runner.Shutdown()
+
+	mockLLM := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("Content-Type", "application/json")
+		_, _ = w.Write([]byte(`{"choices":[{"finish_reason":"stop","message":{"role":"assistant","content":"ok"}}]}`))
+	}))
+	defer mockLLM.Close()
+
+	ctx, cancel := context.WithTimeout(context.Background(), 15*time.Second)
+	defer cancel()
+	res, err := runner.Run(ctx, RunRequest{
+		ModelConfig: ModelConfig{BaseURL: mockLLM.URL + "/v1", APIKey: "sk-test", Model: "test"},
+		Prompt:      "ping",
+	})
+	if err != nil || strings.TrimSpace(res.Text) != "ok" {
+		t.Fatalf("relative workDir run failed: res=%+v err=%v", res, err)
 	}
 }
