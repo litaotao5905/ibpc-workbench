@@ -7014,6 +7014,9 @@ function applySessionChrome() {
   document.body.classList.toggle('is-project-admin', systemAdmin || !!state.currentProject?.can_manage);
   // 「项目管理」菜单：系统管理员，或至少管理一个项目的项目管理员
   document.body.classList.toggle('is-project-mgr', systemAdmin || (state.projects || []).some(p => p.can_manage));
+  // 默认项目使用百胜 iBPC 的固定反馈表，项目改名不影响入口。
+  const showFeedback = !!state.sessionUser && state.currentProject?.id === 'default';
+  document.querySelectorAll('.workbench-feedback').forEach(link => { link.hidden = !showFeedback; });
   updateSidebarProfile(state.config);
 }
 

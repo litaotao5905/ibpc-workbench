@@ -2165,6 +2165,9 @@ body.is-admin .member-only { display: none !important; }
   background: transparent;
   border-top: 0;
 }
+.workbench-feedback[hidden] { display: none; }
+.workbench-feedback .feedback-external { margin-left: auto; color: var(--text-3); }
+.m-topbar .m-feedback { flex-shrink: 0; height: 40px; gap: 4px; padding: 0 8px; }
 .app-sidebar .dev-status-card,
 .app-sidebar .user-profile,
 .app-sidebar .btn-logout {
