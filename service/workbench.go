@@ -135,6 +135,7 @@ type WorkbenchService struct {
 	listSync              *listSyncState
 	// Per-user Feishu verified snapshots are never shared across users or projects.
 	viewerMu          sync.Mutex
+	viewerDiskMu      sync.Mutex
 	viewerScopes      map[viewerScopeKey]viewerScopeEntry
 	viewerLoads       map[viewerScopeKey]*viewerScopeCall
 	viewerListVisible map[viewerScopeKey]viewerListVisEntry

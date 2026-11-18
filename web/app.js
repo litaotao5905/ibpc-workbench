@@ -1086,10 +1086,11 @@ async function init() {
   }
   if (typeof insightUpdateAccess === 'function') void insightUpdateAccess();
   void loadMyPrompts();
+  // 开发清单和左侧菜单先画本人本地缓存，再后台静默拉取服务端校验；关联条目按需打开弹窗再加载。
+  hydrateTasksFromCache();
+  hydrateListsFromCache();
   const restored = restoreUIPlace();
   setChatInputEnabled(false, '请先在左侧选择或新建会话');
-  // 开发清单先画本地缓存，再拉服务端缓存。字段、状态选项、头像不再挡在列表前面（它们以前每次都要等飞书）。
-  hydrateTasksFromCache();
   const tasksPromise = loadTasks();
   // 会话列表不依赖开发清单：与开发清单并行请求，省掉一个串行往返（渲染与选中仍等开发清单加载完）
   const convPrefetch = apiFetch('/api/conversations').catch(() => null);
@@ -1100,7 +1101,6 @@ async function init() {
     loadConvPins(),
     loadBitableFields(),
     loadLists(),
-    loadListItems(),
   ]);
   await tasksPromise;
   void extras.then(() => {
@@ -1113,6 +1113,7 @@ async function init() {
   // 失效的开发项 / 会话已经在加载时丢掉了，把核对后的位置写回去。
   state.pendingConvRestore = false;
   if (restored) persistUIState();
+  scheduleIdleListPrefetch();
 
   // 只对当前打开的会话每 5 秒拉一次消息（服务端先回本地缓存，再按最多 50 条增量同步飞书）；会话列表每 30 秒拉一次（后端低频检查其他会话的新消息并返回 has_new）
   state.msgPollTimer = setInterval(pollActiveConversation, MSG_POLL_TICK);
@@ -5872,11 +5873,17 @@ function srcItemText(it) {
   return `${listNameOf(it.list_id)} · ${t || '（无标题）'}`;
 }
 
+let listItemsInFlight = null;
 async function loadListItems() {
-  try {
-    const { json } = await apiFetch('/api/list-items');
-    if (json.code === 0) state.listItems = json.data?.items || [];
-  } catch (e) { /* 保留旧候选 */ }
+  if (listItemsInFlight) return listItemsInFlight;
+  listItemsInFlight = (async () => {
+    try {
+      const { json } = await apiFetch('/api/list-items', { timeout: 30000 });
+      if (json.code === 0) state.listItems = json.data?.items || [];
+    } catch (e) { /* 保留旧候选 */ }
+    finally { listItemsInFlight = null; }
+  })();
+  return listItemsInFlight;
 }
 
 function truncRunes(str, n) { return Array.from(String(str || '')).slice(0, n).join(''); }
@@ -7621,6 +7628,7 @@ async function logoutWorkbench(e) {
   } catch (_) { /* 仍然离开控制台 */ }
   clearUIState();
   clearAllGlCache();
+  clearAllListsCache();
   try { localStorage.removeItem(TASK_CACHE_KEY); } catch (_) { /* 忽略 */ }
   window.location.replace('/login');
 }
@@ -7771,24 +7779,119 @@ function compareCellText(a, b) {
   return String(a).localeCompare(String(b), 'zh-CN');
 }
 
+const LISTS_CACHE_PREFIX = 'ibpc.lists.v1.';
+
+function listsCacheKey() {
+  const uid = uiOpenId();
+  const pid = state.currentProject?.id || 'default';
+  return uid ? `${LISTS_CACHE_PREFIX}${uid}:${pid}` : '';
+}
+
+function hydrateListsFromCache() {
+  const key = listsCacheKey();
+  if (!key) return;
+  try {
+    const raw = localStorage.getItem(key);
+    if (!raw) return;
+    const cached = JSON.parse(raw);
+    if (!Array.isArray(cached) || !cached.length) return;
+    state.lists = cached;
+    renderNavLists();
+    const createDev = document.getElementById('btnCreateDevelopment');
+    const dev = cached.find(def => def.kind === 'development');
+    if (createDev) createDev.hidden = !dev?.editable || !dev.app_token || !dev.table_id;
+  } catch (e) { /* 忽略损坏缓存 */ }
+}
+
+function saveListsCache(lists) {
+  const key = listsCacheKey();
+  if (!key || !Array.isArray(lists)) return;
+  try {
+    localStorage.setItem(key, JSON.stringify(lists));
+  } catch (e) { /* 忽略 */ }
+}
+
+function clearListsCache() {
+  const key = listsCacheKey();
+  if (key) {
+    try { localStorage.removeItem(key); } catch (e) { /* 忽略 */ }
+  }
+}
+
+function clearAllListsCache() {
+  try {
+    for (let i = localStorage.length - 1; i >= 0; i--) {
+      const k = localStorage.key(i);
+      if (k && k.startsWith(LISTS_CACHE_PREFIX)) localStorage.removeItem(k);
+    }
+  } catch (e) { /* 忽略 */ }
+}
+
+function listsSignature(lists) {
+  return JSON.stringify((lists || []).map(l => [l.id, l.name, l.icon || '', l.kind || '', !!l.editable, !!l.allow_dispatch, l.title_field || '', l.assignee_field || '', l.parent_field || '']));
+}
+
 async function loadLists() {
+  const prevSig = listsSignature(state.lists);
+  let changed = !document.getElementById('navLists')?.childElementCount;
   try {
     const { status, json } = await apiFetch('/api/lists', { timeout: 30000 });
-    if (json.code === 0) state.lists = json.data?.lists || [];
-    else handleNeedAuth(status, json, '加载菜单列表');
-  } catch (e) { /* 保持旧值 */ }
-  // 开发清单条目的标题/负责人取决于清单定义：定义到了再按它重算一次
-  if (state.taskListReady) void loadTasks();
-  renderNavLists();
+    if (json.code === 0) {
+      const next = json.data?.lists || [];
+      const nextSig = listsSignature(next);
+      state.lists = next;
+      saveListsCache(next);
+      changed = changed || nextSig !== prevSig;
+    } else {
+      if (status === 401 || status === 403) {
+        clearListsCache();
+        state.lists = [];
+        changed = true;
+      }
+      handleNeedAuth(status, json, '加载菜单列表');
+    }
+  } catch (e) { /* 网络超时保留已有本地缓存菜单，避免白屏 */ }
+  if (state.taskListReady && changed) void loadTasks();
+  if (changed) renderNavLists();
   const createDev = document.getElementById('btnCreateDevelopment');
   const dev = (state.lists || []).find(def => def.kind === 'development');
-  createDev.hidden = !dev?.editable || !dev.app_token || !dev.table_id;
-  if (String(state.currentView || '').startsWith('list:')) glOpen(state.currentView.slice(5));
-  if (state.currentView === 'conversations') {
+  if (createDev) createDev.hidden = !dev?.editable || !dev.app_token || !dev.table_id;
+  if (String(state.currentView || '').startsWith('list:')) {
+    const activeId = state.currentView.slice(5);
+    if (changed || gl.id !== activeId) {
+      glOpen(activeId);
+    } else if (gl.data) {
+      glRender({ table: false });
+    }
+  }
+  if (changed && state.currentView === 'conversations') {
     renderTopicBinding();
     renderTaskDetailSidebar();
   }
   if (state.currentView === 'project-settings' && PM.tab === 'lists') pmRenderLists();
+}
+
+function scheduleIdleListPrefetch() {
+  setTimeout(async () => {
+    if (!state.sessionUser || !(state.lists || []).length) return;
+    const pid = state.currentProject?.id || 'default';
+    for (const l of state.lists) {
+      if (l.kind === 'development') continue;
+      if ((state.currentProject?.id || 'default') !== pid) return;
+      if (String(state.currentView || '') === 'list:' + l.id) continue;
+      const cacheKey = glCacheKey(l.id);
+      if (cacheKey) {
+        try { if (localStorage.getItem(cacheKey)) continue; } catch (_) {}
+      }
+      try {
+        const { json } = await apiFetch(`/api/lists/${encodeURIComponent(l.id)}/data`, { projectId: pid, timeout: 15000 });
+        if (json?.code === 0 && (json.data?.records || []).length) {
+          glSaveCache(l.id, json.data);
+        }
+      } catch (_) { /* 静默预热失败不打扰用户 */ }
+      break; // 每次空闲仅预热 1 张未缓存表，零并发冲击
+    }
+  }, 2500);
 }
 
 function glManageLists() {
@@ -8093,17 +8196,17 @@ function glRender(opts = {}) {
   create.hidden = !def?.editable;
   create.disabled = !glEditableFields(d).length && !glAttachmentFields(d).length;
   const btn = document.getElementById('glBtnSync');
-  const syncing = !!d?.syncing;
+  const visualSyncing = !!d?.syncing && (!!gl.manualSync || !!d?.partial || !(d?.records || []).length);
   if (btn) {
-    btn.disabled = syncing || !def;
-    btn.innerHTML = syncing ? `${SPINNER}<span>同步中...</span>` : `<svg class="i" width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round"><polyline points="23 4 23 10 17 10"></polyline><polyline points="1 20 1 14 7 14"></polyline><path d="M3.51 9a9 9 0 0 1 14.85-3.36L23 10M1 14l4.64 4.36A9 9 0 0 0 20.49 15"></path></svg><span>手工同步</span>`;
+    btn.disabled = visualSyncing || !def;
+    btn.innerHTML = visualSyncing ? `${SPINNER}<span>同步中...</span>` : `<svg class="i" width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round"><polyline points="23 4 23 10 17 10"></polyline><polyline points="1 20 1 14 7 14"></polyline><path d="M3.51 9a9 9 0 0 1 14.85-3.36L23 10M1 14l4.64 4.36A9 9 0 0 0 20.49 15"></path></svg><span>手工同步</span>`;
   }
   const meta = document.getElementById('glSyncMeta');
   const synced = d?.last_synced_at && !String(d.last_synced_at).startsWith('0001');
   if (meta) {
-    if (syncing && d?.partial && (d.records || []).length) {
+    if (visualSyncing && d?.partial && (d.records || []).length) {
       meta.textContent = `已加载前 ${d.records.length} 条，后台同步中…`;
-    } else if (syncing && !(d?.records || []).length) {
+    } else if (visualSyncing && !(d?.records || []).length) {
       meta.textContent = '数据同步中，请稍候…';
     } else {
       meta.textContent = '上次同步: ' + (synced ? formatTime(d.last_synced_at) : '尚未成功同步');
@@ -8165,7 +8268,7 @@ function glRender(opts = {}) {
   const countEl = document.getElementById('glCount');
   if (countEl) {
     if (q) countEl.textContent = `匹配 ${rows.length} / 已加载 ${totalCount} 条`;
-    else if (d.syncing && d.partial) countEl.textContent = `已加载 ${totalCount} 条（同步中…）`;
+    else if (d.syncing && (d.partial || !!gl.manualSync)) countEl.textContent = `已加载 ${totalCount} 条（同步中…）`;
     else if (d.partial) countEl.textContent = `已加载 ${totalCount} 条（部分未同步）`;
     else countEl.textContent = `共 ${totalCount} 条`;
   }

@@ -97,9 +97,10 @@ func (b *BitableService) FetchGenericFields(appToken, tableID string) ([]model.L
 	return fields, nil
 }
 
-// CheckGenericTableAccess 轻量校验当前身份是否有权访问数据表，仅检查字段定义与首页 1 条记录，
-// 不拉取全量记录分页，避免大表阻塞菜单列表加载。
+// CheckGenericTableAccess 轻量校验当前身份是否有权访问数据表，仅检查字段定义与无视图单条记录探针，
+// 故意不传 view_id，避免飞书对数千行数据重算复杂视图过滤导致菜单出现延迟。
 func (b *BitableService) CheckGenericTableAccess(appToken, tableID, viewID string) error {
+	_ = viewID
 	appToken = strings.TrimSpace(appToken)
 	tableID = strings.TrimSpace(tableID)
 	if appToken == "" || tableID == "" {
@@ -110,9 +111,6 @@ func (b *BitableService) CheckGenericTableAccess(appToken, tableID, viewID strin
 	}
 	q := url.Values{}
 	q.Set("page_size", "1")
-	if strings.TrimSpace(viewID) != "" {
-		q.Set("view_id", strings.TrimSpace(viewID))
-	}
 	path := fmt.Sprintf("/open-apis/bitable/v1/apps/%s/tables/%s/records", url.PathEscape(appToken), url.PathEscape(tableID))
 	respBytes, err := b.client.DoRequest("GET", path+"?"+q.Encode(), nil)
 	if err != nil {

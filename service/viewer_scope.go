@@ -28,6 +28,7 @@ const (
 	viewerScopeRetryDelay    = 30 * time.Second
 	viewerScopeAlertInterval = time.Hour
 	viewerFirstPageWait      = 4 * time.Second
+	viewerVisWait            = 2500 * time.Millisecond
 )
 
 type viewerScopeKey struct {
@@ -151,6 +152,7 @@ func (s *WorkbenchService) InvalidateViewerScope(openID, listID string) {
 		}
 	}
 	_ = s.store.DeleteViewerCache(openID, listID)
+	_ = s.store.DeleteViewerVisibility(openID, listID)
 }
 
 // ViewerScopeRefreshing lets the UI distinguish in-flight validation from an
@@ -485,14 +487,20 @@ func (s *WorkbenchService) fetchAndStoreViewerScope(key viewerScopeKey, source s
 	if !validEpoch {
 		call.Err = ErrViewerDataUnavailable
 	}
-	call.markFirstPage()
-	close(call.Done)
 	s.viewerMu.Unlock()
 	if wipeDisk {
+		s.viewerDiskMu.Lock()
 		_ = s.store.DeleteViewerCache(key.OpenID, key.ListID)
+		_ = s.store.DeleteViewerVisibility(key.OpenID, key.ListID)
+		s.viewerDiskMu.Unlock()
 	} else if persistEntry != nil {
+		s.viewerDiskMu.Lock()
 		_ = s.store.SaveViewerCache(key.OpenID, key.ListID, *persistEntry)
+		s.viewerDiskMu.Unlock()
+		s.persistViewerVisibility(key.OpenID)
 	}
+	call.markFirstPage()
+	close(call.Done)
 	if alert {
 		// Never send a message while holding viewerMu or actorMu.
 		go s.sendViewerScopeAlert(key.OpenID, key.ListID, staleAge)
@@ -560,11 +568,14 @@ func (s *WorkbenchService) AllListItemsForViewer(openID string, systemAdmin bool
 }
 
 // VisibleListDefs limits returned definitions to lists the viewer can access
-// in Feishu, using lightweight table/field + 1-record probes instead of downloading
-// full multi-page table snapshots.
+// in Feishu, hydrating persisted per-user visibility first so page reloads paint
+// immediately while slow remote probes never stall fast tables.
 func (s *WorkbenchService) VisibleListDefs(openID string, systemAdmin bool) ([]*model.ListDef, error) {
 	if systemAdmin {
 		return s.ListDefs(), nil
+	}
+	if !s.cfg.Snapshot().Server.Mock {
+		s.hydrateViewerVisibility(openID)
 	}
 	defs := s.store.ListListDefs()
 	errs := make([]error, len(defs))
@@ -596,6 +607,66 @@ func (s *WorkbenchService) VisibleListDefs(openID string, systemAdmin bool) ([]*
 		out = append(out, &copy)
 	}
 	return out, nil
+}
+
+func (s *WorkbenchService) hydrateViewerVisibility(openID string) {
+	openID = strings.TrimSpace(openID)
+	if openID == "" {
+		return
+	}
+	auth := s.personalAuth(openID)
+	if auth == nil || (auth.AccessToken == "" && auth.RefreshToken == "") || (auth.OpenID != "" && auth.OpenID != openID) {
+		return
+	}
+	keyAuth := viewerScopeAuthFingerprint(auth)
+	persisted, err := s.store.LoadViewerVisibility(openID)
+	if err != nil || persisted == nil || len(persisted.Items) == 0 {
+		return
+	}
+	defs := s.store.ListListDefs()
+	defByID := make(map[string]*model.ListDef, len(defs))
+	for _, d := range defs {
+		defByID[d.ID] = d
+	}
+	now := time.Now()
+	s.viewerMu.Lock()
+	defer s.viewerMu.Unlock()
+	if s.viewerListVisible == nil {
+		s.viewerListVisible = map[viewerScopeKey]viewerListVisEntry{}
+	}
+	for listID, item := range persisted.Items {
+		d := defByID[listID]
+		if d == nil || viewerScopeSource(d) != item.Source || item.Auth != keyAuth {
+			continue
+		}
+		key := viewerScopeKey{OpenID: openID, ListID: listID}
+		if _, exists := s.viewerListVisible[key]; exists || now.Before(s.viewerScopeDenied[key]) {
+			continue
+		}
+		s.viewerListVisible[key] = viewerListVisEntry{
+			Source: item.Source, Auth: item.Auth, VerifiedAt: item.VerifiedAt, Until: item.Until,
+		}
+	}
+}
+
+func (s *WorkbenchService) persistViewerVisibility(openID string) {
+	openID = strings.TrimSpace(openID)
+	if openID == "" {
+		return
+	}
+	s.viewerMu.Lock()
+	items := make(map[string]storage.PersistedVisItem)
+	for k, v := range s.viewerListVisible {
+		if k.OpenID == openID {
+			items[k.ListID] = storage.PersistedVisItem{
+				ListID: k.ListID, Source: v.Source, Auth: v.Auth, VerifiedAt: v.VerifiedAt, Until: v.Until,
+			}
+		}
+	}
+	s.viewerMu.Unlock()
+	s.viewerDiskMu.Lock()
+	_ = s.store.SaveViewerVisibility(openID, items)
+	s.viewerDiskMu.Unlock()
 }
 
 func (s *WorkbenchService) checkListVisibility(listID, openID string) error {
@@ -644,7 +715,7 @@ func (s *WorkbenchService) checkListVisibility(listID, openID string) error {
 					c := &viewerScopeCall{Done: make(chan struct{})}
 					s.viewerListLoads[key] = c
 					epoch := s.viewerScopeEpoch[key]
-					go s.fetchAndStoreListVisibility(key, source, keyAuth, epoch, c)
+					go func() { _ = s.fetchAndStoreListVisibility(key, source, keyAuth, epoch, c) }()
 				}
 				s.viewerMu.Unlock()
 				return nil
@@ -652,11 +723,15 @@ func (s *WorkbenchService) checkListVisibility(listID, openID string) error {
 		}
 		if c := s.viewerListLoads[key]; c != nil {
 			s.viewerMu.Unlock()
-			<-c.Done
-			if c.Err != nil {
-				return c.Err
+			select {
+			case <-c.Done:
+				if c.Err != nil {
+					return c.Err
+				}
+				continue
+			case <-time.After(viewerVisWait):
+				return ErrViewerDataUnavailable
 			}
-			continue
 		}
 		if s.viewerListLoads == nil {
 			s.viewerListLoads = map[viewerScopeKey]*viewerScopeCall{}
@@ -665,7 +740,13 @@ func (s *WorkbenchService) checkListVisibility(listID, openID string) error {
 		s.viewerListLoads[key] = c
 		epoch := s.viewerScopeEpoch[key]
 		s.viewerMu.Unlock()
-		return s.fetchAndStoreListVisibility(key, source, keyAuth, epoch, c)
+		go func() { _ = s.fetchAndStoreListVisibility(key, source, keyAuth, epoch, c) }()
+		select {
+		case <-c.Done:
+			return c.Err
+		case <-time.After(viewerVisWait):
+			return ErrViewerDataUnavailable
+		}
 	}
 }
 
@@ -691,6 +772,8 @@ func (s *WorkbenchService) fetchAndStoreListVisibility(key viewerScopeKey, sourc
 	authMissing := errors.Is(checkErr, ErrViewerAuthRequired) || errors.Is(checkErr, feishu.ErrUserAuthRequired) || errors.Is(checkErr, feishu.ErrUserAuthExpired)
 	denied := !authMissing && viewerScopeExplicitDenial(checkErr)
 	now := time.Now()
+	wipeDisk := false
+	saveVis := false
 	s.viewerMu.Lock()
 	delete(s.viewerListLoads, key)
 	validEpoch := s.viewerScopeEpoch[key] == epoch
@@ -704,9 +787,11 @@ func (s *WorkbenchService) fetchAndStoreListVisibility(key viewerScopeKey, sourc
 				Source: source, Auth: authKey, VerifiedAt: now, Until: now.Add(viewerScopeTTL), NextAttempt: now.Add(viewerScopeTTL),
 			}
 			delete(s.viewerScopeDenied, key)
+			saveVis = true
 		case authMissing:
 			delete(s.viewerListVisible, key)
 			delete(s.viewerScopes, key)
+			wipeDisk = true
 		case denied:
 			delete(s.viewerListVisible, key)
 			delete(s.viewerScopes, key)
@@ -714,6 +799,7 @@ func (s *WorkbenchService) fetchAndStoreListVisibility(key viewerScopeKey, sourc
 				s.viewerScopeDenied = map[viewerScopeKey]time.Time{}
 			}
 			s.viewerScopeDenied[key] = now.Add(viewerScopeRetryDelay)
+			wipeDisk = true
 		default:
 			if vis, ok := s.viewerListVisible[key]; ok && vis.Source == source && vis.Auth == authKey {
 				vis.NextAttempt = now.Add(viewerScopeRetryDelay)
@@ -731,8 +817,16 @@ func (s *WorkbenchService) fetchAndStoreListVisibility(key viewerScopeKey, sourc
 	if !validEpoch {
 		call.Err = ErrViewerDataUnavailable
 	}
-	close(call.Done)
 	s.viewerMu.Unlock()
+	if wipeDisk {
+		s.viewerDiskMu.Lock()
+		_ = s.store.DeleteViewerCache(key.OpenID, key.ListID)
+		_ = s.store.DeleteViewerVisibility(key.OpenID, key.ListID)
+		s.viewerDiskMu.Unlock()
+	} else if saveVis {
+		s.persistViewerVisibility(key.OpenID)
+	}
+	close(call.Done)
 	return call.Err
 }
 

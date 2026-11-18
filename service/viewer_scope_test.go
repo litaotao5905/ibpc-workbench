@@ -430,3 +430,66 @@ func TestViewerScopeProgressiveFirstPageAndDiskPersistence(t *testing.T) {
 		t.Fatalf("expected InvalidateViewerScope to remove disk cache, still found %+v", persisted)
 	}
 }
+
+func TestVisibleListDefsPersistsAcrossRestartAndSkipsViewID(t *testing.T) {
+	var mu sync.Mutex
+	var recordQueries []string
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("Content-Type", "application/json")
+		switch {
+		case strings.HasSuffix(r.URL.Path, "/fields"):
+			fmt.Fprint(w, `{"code":0,"data":{"items":[{"field_name":"标题","type":1}]}}`)
+		case strings.HasSuffix(r.URL.Path, "/records"):
+			mu.Lock()
+			recordQueries = append(recordQueries, r.URL.RawQuery)
+			mu.Unlock()
+			fmt.Fprint(w, `{"code":0,"data":{"has_more":true,"items":[{"record_id":"rec1","fields":{"标题":"ok"}}]}}`)
+		default:
+			w.WriteHeader(404)
+		}
+	}))
+	defer srv.Close()
+
+	svc, store, cfg := newMockServiceWithCfg(t)
+	cfg.Server.Mock = false
+	cfg.Feishu.BaseURL = srv.URL
+	def, err := store.CreateListDef(model.ListDef{Name: "九号问题清单", AppToken: "app1", TableID: "tblLarge", ViewID: "vew39Alpco", TitleField: "标题"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := svc.accountStore.SaveUserAuth(&model.FeishuUserAuth{
+		OpenID: "ou_vis_persist_1", AccessToken: "tok-vis-p1", ExpiresAt: time.Now().Add(time.Hour),
+	}); err != nil {
+		t.Fatal(err)
+	}
+
+	got, err := svc.VisibleListDefs("ou_vis_persist_1", false)
+	if err != nil || len(got) != 1 || got[0].ID != def.ID {
+		t.Fatalf("initial VisibleListDefs failed: %+v %v", got, err)
+	}
+	mu.Lock()
+	if len(recordQueries) != 1 || strings.Contains(recordQueries[0], "view_id=") {
+		t.Fatalf("expected viewless probe query, got %v", recordQueries)
+	}
+	beforeRestart := len(recordQueries)
+	mu.Unlock()
+
+	// After service restart, persisted visibility index restores immediately with zero remote calls.
+	svcRestart := NewWorkbenchService(cfg, store)
+	gotAfterRestart, err := svcRestart.VisibleListDefs("ou_vis_persist_1", false)
+	if err != nil || len(gotAfterRestart) != 1 || gotAfterRestart[0].ID != def.ID {
+		t.Fatalf("restarted VisibleListDefs failed: %+v %v", gotAfterRestart, err)
+	}
+	mu.Lock()
+	afterRestart := len(recordQueries)
+	mu.Unlock()
+	if afterRestart != beforeRestart {
+		t.Fatalf("expected persisted visibility index to avoid cold remote probe, got %d -> %d", beforeRestart, afterRestart)
+	}
+
+	// Clearing scope deletes persisted visibility too.
+	svcRestart.InvalidateViewerScope("ou_vis_persist_1", def.ID)
+	if vis, _ := store.LoadViewerVisibility("ou_vis_persist_1"); vis != nil && len(vis.Items) > 0 {
+		t.Fatalf("expected InvalidateViewerScope to clear persisted visibility, got %+v", vis)
+	}
+}
