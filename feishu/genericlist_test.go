@@ -165,3 +165,99 @@ func TestGenericButtonLinks(t *testing.T) {
 		t.Fatalf("record link = %s, %v", got, err)
 	}
 }
+
+func TestFetchGenericTableRowDeltaSearchAndDeleteFallback(t *testing.T) {
+	var tenant, recordsCalls, searchCalls int32
+	var rev atomic.Int64
+	rev.Store(1)
+	var rows atomic.Value
+	rows.Store([]map[string]any{
+		{"record_id": "rec1", "last_modified_time": int64(2000), "fields": map[string]any{"标题": "第一行", "最后更新时间": int64(2000)}},
+		{"record_id": "rec2", "last_modified_time": int64(1000), "fields": map[string]any{"标题": "第二行", "最后更新时间": int64(1000)}},
+	})
+
+	mux := http.NewServeMux()
+	mux.HandleFunc("/open-apis/auth/v3/tenant_access_token/internal", tenantHandler(&tenant))
+	mux.HandleFunc("/open-apis/bitable/v1/apps/app1/tables", func(w http.ResponseWriter, r *http.Request) {
+		writeJSON(w, 200, map[string]any{"code": 0, "data": map[string]any{"items": []any{
+			map[string]any{"table_id": "tbl1", "name": "问题清单", "revision": rev.Load()},
+		}}})
+	})
+	mux.HandleFunc("/open-apis/bitable/v1/apps/app1/tables/tbl1/fields", func(w http.ResponseWriter, r *http.Request) {
+		writeJSON(w, 200, map[string]any{"code": 0, "data": map[string]any{"items": []any{
+			map[string]any{"field_name": "标题", "type": 1, "is_primary": true},
+			map[string]any{"field_name": "最后更新时间", "type": 1002, "ui_type": "ModifiedTime"},
+		}}})
+	})
+	mux.HandleFunc("/open-apis/bitable/v1/apps/app1/tables/tbl1/records", func(w http.ResponseWriter, r *http.Request) {
+		atomic.AddInt32(&recordsCalls, 1)
+		items := rows.Load().([]map[string]any)
+		writeJSON(w, 200, map[string]any{"code": 0, "data": map[string]any{"has_more": false, "total": len(items), "items": items}})
+	})
+	mux.HandleFunc("/open-apis/bitable/v1/apps/app1/tables/tbl1/records/search", func(w http.ResponseWriter, r *http.Request) {
+		if r.Method != http.MethodPost {
+			w.WriteHeader(405)
+			return
+		}
+		var req struct {
+			Sort []struct {
+				FieldName string `json:"field_name"`
+				Desc      bool   `json:"desc"`
+			} `json:"sort"`
+		}
+		if err := json.NewDecoder(r.Body).Decode(&req); err != nil || len(req.Sort) != 1 || req.Sort[0].FieldName != "最后更新时间" || !req.Sort[0].Desc {
+			t.Fatalf("unexpected search payload: %+v err=%v", req, err)
+		}
+		atomic.AddInt32(&searchCalls, 1)
+		items := rows.Load().([]map[string]any)
+		// Reverse order (newest modified first) as Feishu sort desc returns.
+		descItems := make([]map[string]any, len(items))
+		for i := range items {
+			descItems[i] = items[len(items)-1-i]
+		}
+		writeJSON(w, 200, map[string]any{"code": 0, "data": map[string]any{"has_more": false, "total": len(items), "items": descItems}})
+	})
+	srv := httptest.NewServer(mux)
+	defer srv.Close()
+	b := newBitableTestService(srv.URL)
+
+	// 1) Initial load uses /records (1 call).
+	r1, changed, fields, recs, err := b.FetchGenericTableIncremental("app1", "tbl1", "", nil)
+	if err != nil || !changed || r1 != 1 || len(recs) != 2 {
+		t.Fatalf("initial sync failed: %v changed=%v len=%d", err, changed, len(recs))
+	}
+	cache := &model.ListCache{Revision: r1, Fields: fields, Records: recs, LastSyncedAt: time.Now()}
+
+	// 2) Update rec2 + add rec3: uses /records/search ONLY (recordsCalls stays 1!).
+	rev.Store(2)
+	rows.Store([]map[string]any{
+		{"record_id": "rec1", "last_modified_time": int64(2000), "fields": map[string]any{"标题": "第一行", "最后更新时间": int64(2000)}},
+		{"record_id": "rec2", "last_modified_time": int64(3000), "fields": map[string]any{"标题": "第二行-已改", "最后更新时间": int64(3000)}},
+		{"record_id": "rec3", "last_modified_time": int64(4000), "fields": map[string]any{"标题": "第三行-新增", "最后更新时间": int64(4000)}},
+	})
+	r2, changed2, _, recs2, err := b.FetchGenericTableIncremental("app1", "tbl1", "", cache)
+	if err != nil || !changed2 || r2 != 2 || len(recs2) != 3 {
+		t.Fatalf("delta sync failed: err=%v changed=%v rev=%d len=%d", err, changed2, r2, len(recs2))
+	}
+	if recs2[1].Fields["标题"] != "第二行-已改" || recs2[2].RecordID != "rec3" {
+		t.Fatalf("delta merge mismatch: %+v", recs2)
+	}
+	if atomic.LoadInt32(&recordsCalls) != 1 || atomic.LoadInt32(&searchCalls) != 1 {
+		t.Fatalf("expected /records=1 and /records/search=1, got records=%d search=%d", recordsCalls, searchCalls)
+	}
+
+	// 3) Delete rec1 (total drops 3 -> 2): automatically falls back to /records to reconcile deletion.
+	rev.Store(3)
+	cache2 := &model.ListCache{Revision: r2, Fields: fields, Records: recs2, LastSyncedAt: time.Now()}
+	rows.Store([]map[string]any{
+		{"record_id": "rec2", "last_modified_time": int64(3000), "fields": map[string]any{"标题": "第二行-已改", "最后更新时间": int64(3000)}},
+		{"record_id": "rec3", "last_modified_time": int64(4000), "fields": map[string]any{"标题": "第三行-新增", "最后更新时间": int64(4000)}},
+	})
+	r3, changed3, _, recs3, err := b.FetchGenericTableIncremental("app1", "tbl1", "", cache2)
+	if err != nil || !changed3 || r3 != 3 || len(recs3) != 2 || recs3[0].RecordID != "rec2" {
+		t.Fatalf("deletion fallback failed: err=%v changed=%v recs=%+v", err, changed3, recs3)
+	}
+	if atomic.LoadInt32(&recordsCalls) != 2 {
+		t.Fatalf("expected fallback to /records on deletion, got recordsCalls=%d", recordsCalls)
+	}
+}

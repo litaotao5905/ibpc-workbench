@@ -66,11 +66,11 @@ func (s *WorkbenchService) refreshViewerScopesDue(limit int)int {
    continue
   }
   if s.viewerLoads==nil{s.viewerLoads=map[viewerScopeKey]*viewerScopeCall{}}
-  call:=&viewerScopeCall{Done:make(chan struct{})}
+  call:=&viewerScopeCall{Done:make(chan struct{}),FirstPage:make(chan struct{})}
   s.viewerLoads[p.key]=call
   epoch:=s.viewerScopeEpoch[p.key]
   s.viewerMu.Unlock()
-  go s.fetchAndStoreViewerScope(p.key,e.Source,e.Auth,epoch,call)
+  go s.fetchAndStoreViewerScope(p.key,e.Source,e.Auth,epoch,false,call)
   started++
  }
  return started

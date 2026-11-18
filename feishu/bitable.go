@@ -115,6 +115,7 @@ type bitablePageEnvelope struct {
 	Data struct {
 		HasMore   bool            `json:"has_more"`
 		PageToken string          `json:"page_token"`
+		Total     *int            `json:"total,omitempty"`
 		Items     json.RawMessage `json:"items"`
 	} `json:"data"`
 }
@@ -152,6 +153,36 @@ func (b *BitableService) fetchAllPages(basePath string, q url.Values, what strin
 	})
 }
 
+func (b *BitableService) fetchPageWithRetry(method, fullPath string, body any, what string) (bitablePageEnvelope, error) {
+	var env bitablePageEnvelope
+	var lastErr error
+	for attempt := 0; attempt < 3; attempt++ {
+		if attempt > 0 {
+			time.Sleep(time.Duration(attempt) * 500 * time.Millisecond)
+		}
+		respBytes, err := b.client.DoRequest(method, fullPath, body)
+		if err != nil {
+			lastErr = requestErr(what, err)
+			if isBitableTransientPageError(err, 0, "") && attempt < 2 {
+				continue
+			}
+			return env, lastErr
+		}
+		if err := json.Unmarshal(respBytes, &env); err != nil {
+			return env, fmt.Errorf("解析%s响应失败: %w", what, err)
+		}
+		if env.Code != 0 {
+			lastErr = fmt.Errorf("%s接口返回错误 [code=%d]: %s", what, env.Code, env.Msg)
+			if isBitableTransientPageError(nil, env.Code, env.Msg) && attempt < 2 {
+				continue
+			}
+			return env, lastErr
+		}
+		return env, nil
+	}
+	return env, lastErr
+}
+
 func (b *BitableService) fetchPagesLoop(basePath string, q url.Values, what string, onPage func(items json.RawMessage, hasMore bool) error) error {
 	if q == nil {
 		q = url.Values{}
@@ -163,35 +194,9 @@ func (b *BitableService) fetchPagesLoop(basePath string, q url.Values, what stri
 		} else {
 			q.Del("page_token")
 		}
-		var env bitablePageEnvelope
-		var lastErr error
-		for attempt := 0; attempt < 3; attempt++ {
-			if attempt > 0 {
-				time.Sleep(time.Duration(attempt) * 500 * time.Millisecond)
-			}
-			respBytes, err := b.client.DoRequest("GET", basePath+"?"+q.Encode(), nil)
-			if err != nil {
-				lastErr = requestErr(what, err)
-				if isBitableTransientPageError(err, 0, "") && attempt < 2 {
-					continue
-				}
-				return lastErr
-			}
-			if err := json.Unmarshal(respBytes, &env); err != nil {
-				return fmt.Errorf("解析%s响应失败: %w", what, err)
-			}
-			if env.Code != 0 {
-				lastErr = fmt.Errorf("%s接口返回错误 [code=%d]: %s", what, env.Code, env.Msg)
-				if isBitableTransientPageError(nil, env.Code, env.Msg) && attempt < 2 {
-					continue
-				}
-				return lastErr
-			}
-			lastErr = nil
-			break
-		}
-		if lastErr != nil {
-			return lastErr
+		env, err := b.fetchPageWithRetry("GET", basePath+"?"+q.Encode(), nil, what)
+		if err != nil {
+			return err
 		}
 		hasMore := env.Data.HasMore && env.Data.PageToken != ""
 		raw := env.Data.Items

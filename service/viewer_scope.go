@@ -252,7 +252,7 @@ func (s *WorkbenchService) ListDataForViewer(listID, openID string, systemAdmin,
 				s.viewerLoads[key] = c
 				epoch := s.viewerScopeEpoch[key]
 				// Refresh must not block navigation or the next list's read.
-				go s.fetchAndStoreViewerScope(key, source, keyAuth, epoch, c)
+				go s.fetchAndStoreViewerScope(key, source, keyAuth, epoch, false, c)
 			}
 			s.viewerMu.Unlock()
 			return view, nil
@@ -299,13 +299,13 @@ func (s *WorkbenchService) ListDataForViewer(listID, openID string, systemAdmin,
 		epoch := s.viewerScopeEpoch[key]
 		s.viewerMu.Unlock()
 		if force {
-			fresh, err := s.fetchAndStoreViewerScope(key, source, keyAuth, epoch, c)
+			fresh, err := s.fetchAndStoreViewerScope(key, source, keyAuth, epoch, true, c)
 			if err != nil {
 				return nil, err
 			}
 			return cloneViewerScopeData(fresh), nil
 		}
-		go s.fetchAndStoreViewerScope(key, source, keyAuth, epoch, c)
+		go s.fetchAndStoreViewerScope(key, source, keyAuth, epoch, false, c)
 		select {
 		case <-c.FirstPage:
 			s.viewerMu.Lock()
@@ -350,10 +350,20 @@ func viewerScopeView(entry viewerScopeEntry, now time.Time) *model.ListCache {
 	return c
 }
 
-// fetchAndStoreViewerScope runs a progressive user_access_token query (page-by-page),
-// exposing page 1 immediately while finishing remaining pages in the background.
-func (s *WorkbenchService) fetchAndStoreViewerScope(key viewerScopeKey, source string, authKey [32]byte, epoch uint64, call *viewerScopeCall) (*model.ListCache, error) {
+// fetchAndStoreViewerScope runs a progressive user_access_token query:
+// uses revision skip & type=1002 row-level delta search when prior cache exists,
+// or falls back to page-by-page streaming while exposing page 1 immediately.
+func (s *WorkbenchService) fetchAndStoreViewerScope(key viewerScopeKey, source string, authKey [32]byte, epoch uint64, force bool, call *viewerScopeCall) (*model.ListCache, error) {
 	def := s.store.GetListDef(key.ListID)
+	var prevCache *model.ListCache
+	if !force {
+		s.viewerMu.Lock()
+		if cur, ok := s.viewerScopes[key]; ok && cur.Source == source && cur.Auth == authKey && cur.Cache != nil && !cur.Cache.Partial {
+			prevCache = cloneViewerScopeData(cur.Cache)
+		}
+		s.viewerMu.Unlock()
+	}
+	var rev int64
 	var fields []model.ListField
 	var records []model.ListRecord
 	var partialFields []model.ListField
@@ -366,7 +376,7 @@ func (s *WorkbenchService) fetchAndStoreViewerScope(key viewerScopeKey, source s
 		if authErr != nil {
 			fetchErr = authErr
 		} else {
-			fields, records, fetchErr = feishu.NewBitableService(actorClient, s.cfg).FetchGenericTableStream(def.AppToken, def.TableID, def.ViewID, 200, func(f []model.ListField, recs []model.ListRecord, hasMore bool) {
+			rev, _, fields, records, fetchErr = feishu.NewBitableService(actorClient, s.cfg).FetchGenericTableIncrementalStream(def.AppToken, def.TableID, def.ViewID, prevCache, 200, func(f []model.ListField, recs []model.ListRecord, hasMore bool) {
 				partialFields = f
 				partialRecords = recs
 				if hasMore {
@@ -400,7 +410,7 @@ func (s *WorkbenchService) fetchAndStoreViewerScope(key viewerScopeKey, source s
 	authMissing := errors.Is(fetchErr, ErrViewerAuthRequired) || errors.Is(fetchErr, feishu.ErrUserAuthRequired) || errors.Is(fetchErr, feishu.ErrUserAuthExpired)
 	denied := !authMissing && viewerScopeExplicitDenial(fetchErr)
 	now := time.Now()
-	fresh := &model.ListCache{Fields: fields, Records: records, Partial: false, LastSyncedAt: now}
+	fresh := &model.ListCache{Revision: rev, Fields: fields, Records: records, Partial: false, LastSyncedAt: now}
 	alert := false
 	var staleAge time.Duration
 	var persistEntry *storage.PersistedViewerCache

@@ -2,6 +2,7 @@ package feishu
 
 import (
 	"encoding/json"
+	"errors"
 	"fmt"
 	"net/url"
 	"slices"
@@ -130,14 +131,67 @@ func (b *BitableService) CheckGenericTableAccess(appToken, tableID, viewID strin
 // FetchGenericTableStream 逐页流式拉取字段定义与记录：每完成一页即回调 onPage(fields, 已累积记录快照, 是否还有下一页)，
 // 便于首屏快速展示首页（>=50 条）并在后台继续补全后续分页。
 func (b *BitableService) FetchGenericTableStream(appToken, tableID, viewID string, pageSize int, onPage func(fields []model.ListField, records []model.ListRecord, hasMore bool)) ([]model.ListField, []model.ListRecord, error) {
+	_, _, fields, records, err := b.FetchGenericTableIncrementalStream(appToken, tableID, viewID, nil, pageSize, onPage)
+	return fields, records, err
+}
+
+// FetchGenericTable 拉取任意数据表的字段定义与全部记录（值已格式化为展示文本）。使用当前身份。
+func (b *BitableService) FetchGenericTable(appToken, tableID, viewID string) ([]model.ListField, []model.ListRecord, error) {
+	_, _, fields, records, err := b.FetchGenericTableIncremental(appToken, tableID, viewID, nil)
+	return fields, records, err
+}
+
+// FetchGenericTableIncremental 增量同步通用清单（优先 revision 跳过，其次按 type=1002 修改时间行级增量，删行则自动对账全量）。
+func (b *BitableService) FetchGenericTableIncremental(appToken, tableID, viewID string, prev *model.ListCache) (int64, bool, []model.ListField, []model.ListRecord, error) {
+	return b.FetchGenericTableIncrementalStream(appToken, tableID, viewID, prev, 500, nil)
+}
+
+// FetchGenericTableIncrementalStream 统一增量+流式拉取：
+// 1. 先检查表 revision，未变直接复用本地缓存（0 次记录请求）；
+// 2. 表字段未变且存在 type=1002（最后更新时间）列时，走 records/search 按更新时间倒序只拉变更行并与 total 对账删除；
+// 3. 有删行、改列或无修改时间列时，回退到分页流式拉取（每页复用未变行并即时回调 onPage）。
+func (b *BitableService) FetchGenericTableIncrementalStream(appToken, tableID, viewID string, prev *model.ListCache, pageSize int, onPage func(fields []model.ListField, records []model.ListRecord, hasMore bool)) (int64, bool, []model.ListField, []model.ListRecord, error) {
 	appToken = strings.TrimSpace(appToken)
 	tableID = strings.TrimSpace(tableID)
 	if appToken == "" || tableID == "" {
-		return nil, nil, fmt.Errorf("未配置多维表格数据源")
+		return 0, false, nil, nil, fmt.Errorf("未配置多维表格数据源")
+	}
+	rev, revErr := b.FetchTableRevision(appToken, tableID)
+	if revErr != nil {
+		rev = 0 // 权限受限或 mock 环境未实现 /tables 时降级继续常规同步
+	}
+	if rev > 0 && prev != nil && !prev.Partial && prev.Revision == rev && len(prev.Fields) > 0 && !prev.LastSyncedAt.IsZero() {
+		return rev, false, prev.Fields, prev.Records, nil
 	}
 	fields, err := b.FetchGenericFields(appToken, tableID)
 	if err != nil {
-		return nil, nil, err
+		return 0, false, nil, nil, err
+	}
+	types := genericFieldTypes(fields)
+	sameSchema := prev != nil && !prev.Partial && listFieldsEqual(prev.Fields, fields)
+	if sameSchema && len(prev.Records) > 0 {
+		modField := modifiedTimeFieldName(fields)
+		watermark := maxRecordModifiedTime(prev.Records)
+		if modField != "" && watermark > 0 && !anyNeedsPersonIDRefresh(prev.Records, types) {
+			remoteTotal, delta, incErr := b.searchRecordsModifiedSince(appToken, tableID, viewID, modField, watermark)
+			if incErr != nil {
+				if IsPermissionError(incErr) || errors.Is(incErr, ErrUserAuthRequired) || errors.Is(incErr, ErrUserAuthExpired) {
+					return 0, false, nil, nil, incErr
+				}
+			} else if remoteTotal != nil {
+				merged, changed := mergeIncrementalRecords(prev.Records, delta, types)
+				if len(merged) == *remoteTotal {
+					return rev, changed, fields, merged, nil
+				}
+			}
+		}
+	}
+	var prevByID map[string]model.ListRecord
+	if prev != nil && sameSchema && len(prev.Records) > 0 {
+		prevByID = make(map[string]model.ListRecord, len(prev.Records))
+		for _, r := range prev.Records {
+			prevByID[r.RecordID] = r
+		}
 	}
 	if pageSize <= 0 || pageSize > 500 {
 		pageSize = 200
@@ -149,16 +203,29 @@ func (b *BitableService) FetchGenericTableStream(appToken, tableID, viewID strin
 		q.Set("view_id", strings.TrimSpace(viewID))
 	}
 	path := fmt.Sprintf("/open-apis/bitable/v1/apps/%s/tables/%s/records", url.PathEscape(appToken), url.PathEscape(tableID))
-	types := genericFieldTypes(fields)
 	records := []model.ListRecord{}
+	recordsChanged := !sameSchema || prev == nil
+	idx := 0
 	err = b.fetchPagesLoop(path, q, "多维表格记录", func(items json.RawMessage, hasMore bool) error {
 		if len(items) > 0 {
 			var page []bitableRecordItem
 			if err := json.Unmarshal(items, &page); err != nil {
 				return err
 			}
-			for _, it := range page {
-				records = append(records, genericListRecord(it, types))
+			for _, item := range page {
+				if sameSchema {
+					if old, ok := prevByID[item.RecordID]; ok && item.LastModifiedTime > 0 && old.LastModifiedTime == item.LastModifiedTime && !needsPersonIDRefresh(old, types) {
+						if !recordsChanged && (idx >= len(prev.Records) || prev.Records[idx].RecordID != item.RecordID) {
+							recordsChanged = true
+						}
+						records = append(records, old)
+						idx++
+						continue
+					}
+				}
+				recordsChanged = true
+				records = append(records, genericListRecord(item, types))
+				idx++
 			}
 		}
 		if onPage != nil {
@@ -167,62 +234,128 @@ func (b *BitableService) FetchGenericTableStream(appToken, tableID, viewID strin
 		return nil
 	})
 	if err != nil {
-		return nil, nil, err
-	}
-	return fields, records, nil
-}
-
-// FetchGenericTable 拉取任意数据表的字段定义与全部记录（值已格式化为展示文本）。使用当前身份。
-func (b *BitableService) FetchGenericTable(appToken, tableID, viewID string) ([]model.ListField, []model.ListRecord, error) {
-	_, _, fields, records, err := b.FetchGenericTableIncremental(appToken, tableID, viewID, nil)
-	return fields, records, err
-}
-
-// FetchGenericTableIncremental 增量同步通用清单：
-// 1. 先检查数据表 revision，与缓存一致且已有已同步缓存时直接返回 changed=false；
-// 2. revision 不一致时拉取字段与记录（带 automatic_fields=true），字段未变时对 last_modified_time 未变的记录直接复用缓存。
-func (b *BitableService) FetchGenericTableIncremental(appToken, tableID, viewID string, prev *model.ListCache) (int64, bool, []model.ListField, []model.ListRecord, error) {
-	rev, revErr := b.FetchTableRevision(appToken, tableID)
-	if revErr != nil {
-		rev = 0 // 权限受限或 mock 环境未实现 /tables 时降级继续常规同步
-	}
-	if rev > 0 && prev != nil && prev.Revision == rev && len(prev.Fields) > 0 && !prev.LastSyncedAt.IsZero() {
-		return rev, false, prev.Fields, prev.Records, nil
-	}
-	fields, err := b.FetchGenericFields(appToken, tableID)
-	if err != nil {
 		return 0, false, nil, nil, err
 	}
-	items, err := b.listRecords(appToken, tableID, viewID, "多维表格记录")
-	if err != nil {
-		return 0, false, nil, nil, err
-	}
-	var prevByID map[string]model.ListRecord
-	sameSchema := prev != nil && listFieldsEqual(prev.Fields, fields)
-	if sameSchema && len(prev.Records) > 0 {
-		prevByID = make(map[string]model.ListRecord, len(prev.Records))
-		for _, r := range prev.Records {
-			prevByID[r.RecordID] = r
-		}
-	}
-	records := make([]model.ListRecord, 0, len(items))
-	types := genericFieldTypes(fields)
-	recordsChanged := !sameSchema || prev == nil || len(items) != len(prev.Records)
-	for i, item := range items {
-		if sameSchema {
-			if old, ok := prevByID[item.RecordID]; ok && item.LastModifiedTime > 0 && old.LastModifiedTime == item.LastModifiedTime && !needsPersonIDRefresh(old, types) {
-				if !recordsChanged && i < len(prev.Records) && prev.Records[i].RecordID != item.RecordID {
-					recordsChanged = true
-				}
-				records = append(records, old)
-				continue
-			}
-		}
+	if !recordsChanged && prev != nil && len(records) != len(prev.Records) {
 		recordsChanged = true
-		records = append(records, genericListRecord(item, types))
 	}
 	changed := recordsChanged || prev == nil || prev.LastSyncedAt.IsZero()
 	return rev, changed, fields, records, nil
+}
+
+func modifiedTimeFieldName(fields []model.ListField) string {
+	for _, f := range fields {
+		if f.Type == 1002 || f.UIType == "ModifiedTime" {
+			return f.Name
+		}
+	}
+	return ""
+}
+
+func maxRecordModifiedTime(records []model.ListRecord) int64 {
+	var maxTS int64
+	for _, r := range records {
+		if r.LastModifiedTime > maxTS {
+			maxTS = r.LastModifiedTime
+		}
+	}
+	return maxTS
+}
+
+func anyNeedsPersonIDRefresh(records []model.ListRecord, types map[string]int) bool {
+	for _, r := range records {
+		if needsPersonIDRefresh(r, types) {
+			return true
+		}
+	}
+	return false
+}
+
+// searchRecordsModifiedSince 按「最后更新时间（type=1002）」降序调用 POST .../records/search，
+// 一旦扫过本地水位时间戳即停止翻页，仅返回有变动（含新增）的记录及服务端 total 总条数。
+func (b *BitableService) searchRecordsModifiedSince(appToken, tableID, viewID, modField string, watermark int64) (*int, []bitableRecordItem, error) {
+	basePath := fmt.Sprintf("/open-apis/bitable/v1/apps/%s/tables/%s/records/search", url.PathEscape(appToken), url.PathEscape(tableID))
+	cutoff := watermark
+	if watermark > 1_000_000_000_000 { // 毫秒级时间戳留 5 秒时钟安全边界
+		cutoff = watermark - 5000
+	}
+	reqBody := map[string]any{
+		"automatic_fields": true,
+		"sort": []map[string]any{
+			{"field_name": modField, "desc": true},
+		},
+	}
+	if strings.TrimSpace(viewID) != "" {
+		reqBody["view_id"] = strings.TrimSpace(viewID)
+	}
+	var out []bitableRecordItem
+	var total *int
+	pageToken := ""
+	for page := 0; page < maxBitablePages; page++ {
+		q := url.Values{}
+		q.Set("page_size", "100")
+		if pageToken != "" {
+			q.Set("page_token", pageToken)
+		}
+		env, err := b.fetchPageWithRetry("POST", basePath+"?"+q.Encode(), reqBody, "多维表格增量检索")
+		if err != nil {
+			return nil, nil, err
+		}
+		if env.Data.Total != nil {
+			v := *env.Data.Total
+			total = &v
+		}
+		reachedOld := false
+		if len(env.Data.Items) > 0 && string(env.Data.Items) != "null" {
+			var items []bitableRecordItem
+			if err := json.Unmarshal(env.Data.Items, &items); err != nil {
+				return nil, nil, fmt.Errorf("解析多维表格增量检索数据失败: %w", err)
+			}
+			for _, it := range items {
+				if it.LastModifiedTime > 0 && it.LastModifiedTime < cutoff {
+					reachedOld = true
+					break
+				}
+				out = append(out, it)
+			}
+		}
+		if reachedOld || !env.Data.HasMore || env.Data.PageToken == "" {
+			return total, out, nil
+		}
+		pageToken = env.Data.PageToken
+	}
+	return total, out, fmt.Errorf("多维表格增量检索翻页超过 %d 页上限", maxBitablePages)
+}
+
+func mergeIncrementalRecords(prev []model.ListRecord, delta []bitableRecordItem, types map[string]int) ([]model.ListRecord, bool) {
+	if len(delta) == 0 {
+		return slices.Clone(prev), false
+	}
+	byID := make(map[string]bitableRecordItem, len(delta))
+	for _, it := range delta {
+		byID[it.RecordID] = it
+	}
+	merged := make([]model.ListRecord, len(prev))
+	changed := false
+	seen := make(map[string]bool, len(prev))
+	for i, old := range prev {
+		seen[old.RecordID] = true
+		if it, ok := byID[old.RecordID]; ok {
+			if it.LastModifiedTime == 0 || it.LastModifiedTime != old.LastModifiedTime || needsPersonIDRefresh(old, types) {
+				merged[i] = genericListRecord(it, types)
+				changed = true
+				continue
+			}
+		}
+		merged[i] = old
+	}
+	for _, it := range delta {
+		if !seen[it.RecordID] {
+			merged = append(merged, genericListRecord(it, types))
+			changed = true
+		}
+	}
+	return merged, changed
 }
 
 func boolPtrEqual(a, b *bool) bool {
