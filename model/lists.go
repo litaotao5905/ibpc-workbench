@@ -74,6 +74,7 @@ type ListCache struct {
 	Revision     int64        `json:"revision,omitempty"`
 	Fields       []ListField  `json:"fields"`
 	Records      []ListRecord `json:"records"`
+	Partial      bool         `json:"partial,omitempty"`
 	LastSyncedAt time.Time    `json:"last_synced_at,omitempty"`
 	LastError    string       `json:"last_error,omitempty"`
 	LastErrorAt  time.Time    `json:"last_error_at,omitempty"`

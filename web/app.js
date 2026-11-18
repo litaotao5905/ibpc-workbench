@@ -7620,6 +7620,7 @@ async function logoutWorkbench(e) {
     await apiFetch('/api/auth/logout', { method: 'POST' });
   } catch (_) { /* 仍然离开控制台 */ }
   clearUIState();
+  clearAllGlCache();
   try { localStorage.removeItem(TASK_CACHE_KEY); } catch (_) { /* 忽略 */ }
   window.location.replace('/login');
 }
@@ -7824,16 +7825,68 @@ function listView(def) { return 'list:' + (def?.id || ''); }
 
 function glDef(id) { return (state.lists || []).find(l => l.id === id) || null; }
 
+const GL_CACHE_PREFIX = 'ibpc.glcache.v1.';
+
+function glCacheKey(id) {
+  const uid = uiOpenId();
+  const pid = state.currentProject?.id || 'default';
+  return uid && id ? `${GL_CACHE_PREFIX}${uid}:${pid}:${id}` : '';
+}
+
+function glHydrateCache(id) {
+  const key = glCacheKey(id);
+  if (!key) return null;
+  try {
+    const raw = localStorage.getItem(key);
+    if (!raw) return null;
+    const cached = JSON.parse(raw);
+    if (!cached || !Array.isArray(cached.fields) || !Array.isArray(cached.records) || !cached.records.length) return null;
+    return { ...cached, syncing: true, cached_preview: true };
+  } catch (e) {
+    return null;
+  }
+}
+
+function glSaveCache(id, data) {
+  const key = glCacheKey(id);
+  if (!key || !data || !Array.isArray(data.fields) || !Array.isArray(data.records) || !data.records.length) return;
+  try {
+    const capped = data.records.slice(0, 200);
+    localStorage.setItem(key, JSON.stringify({
+      fields: data.fields,
+      records: capped,
+      partial: !!data.partial || data.records.length > capped.length,
+      last_synced_at: data.last_synced_at || '',
+    }));
+  } catch (e) { /* 配额满时静默忽略 */ }
+}
+
+function glDeleteCache(id) {
+  const key = glCacheKey(id);
+  if (key) {
+    try { localStorage.removeItem(key); } catch (e) { /* 忽略 */ }
+  }
+}
+
+function clearAllGlCache() {
+  try {
+    for (let i = localStorage.length - 1; i >= 0; i--) {
+      const k = localStorage.key(i);
+      if (k && k.startsWith(GL_CACHE_PREFIX)) localStorage.removeItem(k);
+    }
+  } catch (e) { /* 忽略 */ }
+}
+
 function glDataFingerprint(d) {
   if (!d) return '';
   if (d.missing) return 'missing';
-  return JSON.stringify([d.last_synced_at || '', d.fields || [], d.records || []]);
+  return JSON.stringify([d.last_synced_at || '', d.partial ? 1 : 0, (d.records || []).length, d.fields || [], d.records || []]);
 }
 
 async function glOpen(id) {
   if (gl.id !== id) {
     gl.manualSync = null; gl.revealRecord = ''; gl.renderedId = ''; gl.renderedSnap = '';
-    gl.id = id; gl.data = null; gl.search = ''; gl.sel = new Set(); gl.page = 1;
+    gl.id = id; gl.data = glHydrateCache(id); gl.search = ''; gl.sel = new Set(); gl.page = 1;
     const s = document.getElementById('glSearch'); if (s) s.value = '';
   }
   glRender();
@@ -7868,10 +7921,23 @@ async function glFetch() {
   try {
     const { json, status } = await apiFetch(`/api/lists/${encodeURIComponent(id)}/data`, { timeout: 60000 });
     if (gl.id !== id || pending !== gl.manualSync) return;
-    if (json.code === 0) { gl.data = json.data; glFinishManualSync(); }
-    else if (status === 404) gl.data = { missing: true };
-    else if (!handleNeedAuth(status, json, '读取清单') && json.msg) {
-      gl.data = { fields: [], records: [], last_error: json.msg };
+    if (json.code === 0) {
+      const incoming = json.data || {};
+      if (incoming.syncing && !(incoming.records || []).length && gl.data?.cached_preview && (gl.data.records || []).length) {
+        gl.data = { ...gl.data, syncing: true, partial: true };
+      } else {
+        gl.data = incoming;
+        if ((incoming.records || []).length) glSaveCache(id, incoming);
+      }
+      if (!incoming.syncing) glFinishManualSync();
+    } else if (status === 404) {
+      glDeleteCache(id);
+      gl.data = { missing: true };
+    } else {
+      if (status === 401 || status === 403) glDeleteCache(id);
+      if (!handleNeedAuth(status, json, '读取清单') && json.msg) {
+        gl.data = { fields: [], records: [], last_error: json.msg, last_error_at: json.data?.last_error_at || '' };
+      }
     }
   } catch (e) { /* 保留旧数据 */ }
   const nextSnap = glDataFingerprint(gl.data);
@@ -8034,11 +8100,22 @@ function glRender(opts = {}) {
   }
   const meta = document.getElementById('glSyncMeta');
   const synced = d?.last_synced_at && !String(d.last_synced_at).startsWith('0001');
-  if (meta) meta.textContent = '上次同步: ' + (synced ? formatTime(d.last_synced_at) : '尚未成功同步');
+  if (meta) {
+    if (syncing && d?.partial && (d.records || []).length) {
+      meta.textContent = `已加载前 ${d.records.length} 条，后台同步中…`;
+    } else if (syncing && !(d?.records || []).length) {
+      meta.textContent = '数据同步中，请稍候…';
+    } else {
+      meta.textContent = '上次同步: ' + (synced ? formatTime(d.last_synced_at) : '尚未成功同步');
+    }
+  }
   const errEl = document.getElementById('glError');
   if (errEl) {
     errEl.hidden = !d?.last_error;
-    errEl.textContent = d?.last_error ? (String(d.last_error).startsWith('权限') ? d.last_error : `最近一次同步失败（${formatTime(d.last_error_at)}）：${d.last_error}`) : '';
+    const hasErrAt = d?.last_error_at && !String(d.last_error_at).startsWith('0001');
+    errEl.textContent = d?.last_error
+      ? (String(d.last_error).startsWith('权限') || !hasErrAt ? d.last_error : `最近一次同步失败（${formatTime(d.last_error_at)}）：${d.last_error}`)
+      : '';
   }
   if (!rebuildTable) return;
   const head = document.getElementById('glHead');
@@ -8048,7 +8125,7 @@ function glRender(opts = {}) {
     gl.renderedId = '';
     gl.renderedSnap = '';
     head.innerHTML = '';
-    body.innerHTML = `<tr><td class="gl-empty">${d?.missing ? '清单不存在或已被删除' : '正在加载...'}</td></tr>`;
+    body.innerHTML = `<tr><td class="gl-empty">${d?.missing ? '清单不存在或已被删除' : `${SPINNER} 数据同步中，请稍候…`}</td></tr>`;
     document.getElementById('glCount').textContent = '-';
     return;
   }
@@ -8084,7 +8161,14 @@ function glRender(opts = {}) {
     });
   }
   const dispatch = def?.allow_dispatch;
-  document.getElementById('glCount').textContent = q ? `匹配 ${rows.length} / 共 ${(d.records || []).length} 条` : `共 ${(d.records || []).length} 条`;
+  const totalCount = (d.records || []).length;
+  const countEl = document.getElementById('glCount');
+  if (countEl) {
+    if (q) countEl.textContent = `匹配 ${rows.length} / 已加载 ${totalCount} 条`;
+    else if (d.syncing && d.partial) countEl.textContent = `已加载 ${totalCount} 条（同步中…）`;
+    else if (d.partial) countEl.textContent = `已加载 ${totalCount} 条（部分未同步）`;
+    else countEl.textContent = `共 ${totalCount} 条`;
+  }
   // 分页：默认 50 条/页，可切到 100 条/页
   if (gl.revealRecord) {
     const index = rows.findIndex(({r}) => r.record_id === gl.revealRecord);
@@ -8109,7 +8193,7 @@ function glRender(opts = {}) {
   glSyncSelBar();
   const colspan = fields.length + 2 + (dispatch ? 1 : 0);
   if (!rows.length) {
-    body.innerHTML = `<tr><td class="gl-empty" colspan="${colspan}">${(d.records || []).length ? '没有匹配的记录' : (d.syncing ? '正在同步...' : '暂无数据，可点击右上角「手工同步」')}</td></tr>`;
+    body.innerHTML = `<tr><td class="gl-empty" colspan="${colspan}">${(d.records || []).length ? '没有匹配的记录' : (d.syncing ? `${SPINNER} 数据同步中，请稍候…` : '暂无数据，可点击右上角「手工同步」')}</td></tr>`;
     return;
   }
   body.innerHTML = rows.map(({ r }, n) => `<tr data-rec="${escapeHTML(r.record_id)}">${dispatch ? `<td class="td-sel"><input type="checkbox" data-gl-sel="${escapeHTML(r.record_id)}"${gl.sel.has(r.record_id) ? ' checked' : ''}></td>` : ''}<td class="gl-seq">${page.start + n + 1}</td>${fields.map((f, fi) => {

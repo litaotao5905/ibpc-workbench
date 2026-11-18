@@ -345,7 +345,7 @@ func (h *Handler) writeListData(w http.ResponseWriter, r *http.Request, id strin
 		def.SourceURL = ""
 	}
 	h.json(w, http.StatusOK, map[string]interface{}{"code": 0, "data": map[string]interface{}{
-		"list": def, "fields": c.Fields, "records": c.Records,
+		"list": def, "fields": c.Fields, "records": c.Records, "partial": c.Partial,
 		"last_synced_at": c.LastSyncedAt, "last_error": c.LastError, "last_error_at": c.LastErrorAt, "syncing": syncing,
 	}})
 }

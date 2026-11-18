@@ -324,3 +324,109 @@ func TestVisibleListDefsUsesLightweightProbeAndSkipsUnconfigured(t *testing.T) {
 		t.Fatalf("expected cached visibility check to skip remote calls, got %d total queries", after)
 	}
 }
+
+func TestViewerScopeProgressiveFirstPageAndDiskPersistence(t *testing.T) {
+	page2Release := make(chan struct{})
+	page2Started := make(chan struct{})
+	var mu sync.Mutex
+	calls := 0
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("Content-Type", "application/json")
+		switch {
+		case strings.HasSuffix(r.URL.Path, "/fields"):
+			fmt.Fprint(w, `{"code":0,"data":{"items":[{"field_name":"标题","type":1}]}}`)
+		case strings.HasSuffix(r.URL.Path, "/records"):
+			mu.Lock()
+			calls++
+			mu.Unlock()
+			pt := r.URL.Query().Get("page_token")
+			if pt == "" {
+				fmt.Fprint(w, `{"code":0,"data":{"has_more":true,"page_token":"p2","items":[{"record_id":"rec1","fields":{"标题":"first-page-item"}}]}}`)
+				return
+			}
+			select {
+			case <-page2Started:
+			default:
+				close(page2Started)
+			}
+			<-page2Release
+			fmt.Fprint(w, `{"code":0,"data":{"has_more":false,"items":[{"record_id":"rec2","fields":{"标题":"second-page-item"}}]}}`)
+		default:
+			w.WriteHeader(404)
+		}
+	}))
+	defer srv.Close()
+
+	svc, store, cfg := newMockServiceWithCfg(t)
+	cfg.Server.Mock = false
+	cfg.Feishu.BaseURL = srv.URL
+	def, err := store.CreateListDef(model.ListDef{Name: "大表问题清单", AppToken: "appBig", TableID: "tblBig", TitleField: "标题"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := svc.accountStore.SaveUserAuth(&model.FeishuUserAuth{
+		OpenID: "ou_prog_1", AccessToken: "tok-prog-1", ExpiresAt: time.Now().Add(time.Hour),
+	}); err != nil {
+		t.Fatal(err)
+	}
+
+	// First call returns page 1 immediately while page 2 is still pending.
+	first, err := svc.ListDataForViewer(def.ID, "ou_prog_1", false, false)
+	if err != nil {
+		t.Fatalf("progressive first page failed: %v", err)
+	}
+	if !first.Partial || len(first.Records) != 1 || first.Records[0].RecordID != "rec1" {
+		t.Fatalf("expected partial first page with rec1, got %+v", first)
+	}
+	if !svc.ViewerScopeRefreshing("ou_prog_1", def.ID) {
+		t.Fatal("expected background full sync to remain in progress")
+	}
+	<-page2Started
+	close(page2Release)
+
+	// Wait for page 2 background completion.
+	deadline := time.Now().Add(3 * time.Second)
+	for svc.ViewerScopeRefreshing("ou_prog_1", def.ID) {
+		if time.Now().After(deadline) {
+			t.Fatal("background sync did not complete")
+		}
+		time.Sleep(10 * time.Millisecond)
+	}
+	full, err := svc.ListDataForViewer(def.ID, "ou_prog_1", false, false)
+	if err != nil {
+		t.Fatalf("full snapshot failed: %v", err)
+	}
+	if full.Partial || len(full.Records) != 2 {
+		t.Fatalf("expected complete 2-record snapshot, got %+v", full)
+	}
+
+	// Simulate service restart (new in-memory maps, same disk store): must load persisted user cache without calling Feishu!
+	svcRestart := NewWorkbenchService(cfg, store)
+	mu.Lock()
+	beforeRestartCalls := calls
+	mu.Unlock()
+	reloaded, err := svcRestart.ListDataForViewer(def.ID, "ou_prog_1", false, false)
+	if err != nil {
+		t.Fatalf("restarted ListDataForViewer failed: %v", err)
+	}
+	if len(reloaded.Records) != 2 || reloaded.Partial {
+		t.Fatalf("expected persisted 2-record snapshot after restart, got %+v", reloaded)
+	}
+	mu.Lock()
+	afterRestartCalls := calls
+	mu.Unlock()
+	if afterRestartCalls != beforeRestartCalls {
+		t.Fatalf("expected persisted cache hit without Feishu calls, got %d -> %d", beforeRestartCalls, afterRestartCalls)
+	}
+
+	// Another user must NOT inherit ou_prog_1's persisted disk cache.
+	if _, err := svcRestart.ListDataForViewer(def.ID, "ou_other_user", false, false); !errors.Is(err, ErrViewerAuthRequired) {
+		t.Fatalf("other user must fail closed instead of reading persisted cache: %v", err)
+	}
+
+	// Invalidating scope clears persisted disk cache too.
+	svcRestart.InvalidateViewerScope("ou_prog_1", def.ID)
+	if persisted, _ := store.LoadViewerCache("ou_prog_1", def.ID); persisted != nil {
+		t.Fatalf("expected InvalidateViewerScope to remove disk cache, still found %+v", persisted)
+	}
+}

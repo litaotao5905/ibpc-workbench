@@ -19,6 +19,8 @@ func (h *Handler) viewerScopeError(w http.ResponseWriter, err error) {
     "code":codeNeedAuth,"need_auth":true,
     "msg":"请先以本人飞书身份授权，然后重试读取清单",
   })
+ case errors.Is(err,service.ErrViewerSyncBusy):
+  h.error(w,http.StatusServiceUnavailable,"飞书数据量较大或暂未就绪，同步暂时超时；请稍候几秒刷新或点击右上角「手工同步」")
  default:
   h.error(w,http.StatusForbidden,"无法验证当前用户在飞书中的数据访问范围，已拒绝展示缓存；请检查飞书权限或重新授权")
  }

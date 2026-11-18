@@ -406,17 +406,30 @@ func (s *WorkbenchService) listIdentity(openID string) string {
 	return model.SeedAdminOpenID
 }
 
-// syncListRemote keeps the cache write in the same actor lock as the fetch, so an older
-// snapshot cannot overwrite a record created or edited while synchronization finishes.
+// syncListRemote runs per-list sync using an isolated per-actor client when available
+// so slow large-table pagination never blocks global actorMu for unrelated workspace operations.
 func (s *WorkbenchService) syncListRemote(def model.ListDef, openID string) {
 	if s.cfg.Snapshot().Server.Mock {
 		s.saveListSync(def, nil, nil, fmt.Errorf("mock 模式下不连接飞书，无法同步清单"))
 		return
 	}
+	if strings.TrimSpace(def.AppToken) == "" || strings.TrimSpace(def.TableID) == "" {
+		return
+	}
 	who := s.listIdentity(openID)
+	if ac, err := s.actorClientFor(who); err == nil {
+		current := s.store.GetListDef(def.ID)
+		if current == nil || strings.TrimSpace(current.AppToken) == "" || strings.TrimSpace(current.TableID) == "" {
+			return
+		}
+		prev := s.store.GetListCache(current.ID)
+		rev, changed, fields, records, fetchErr := feishu.NewBitableService(ac, s.cfg).FetchGenericTableIncremental(current.AppToken, current.TableID, current.ViewID, prev)
+		s.saveListSyncIncremental(*current, rev, changed, fields, records, fetchErr)
+		return
+	}
 	s.WithActor(who, func() {
 		current := s.store.GetListDef(def.ID)
-		if current == nil {
+		if current == nil || strings.TrimSpace(current.AppToken) == "" || strings.TrimSpace(current.TableID) == "" {
 			return
 		}
 		prev := s.store.GetListCache(current.ID)
@@ -431,6 +444,9 @@ func (s *WorkbenchService) SyncAllLists() {
 		return
 	}
 	for _, d := range s.store.ListListDefs() {
+		if strings.TrimSpace(d.AppToken) == "" || strings.TrimSpace(d.TableID) == "" {
+			continue
+		}
 		s.TriggerListSync(d.ID, "")
 	}
 }

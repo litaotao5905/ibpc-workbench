@@ -11,10 +11,12 @@ import (
 
 	"ibpc-workbench/feishu"
 	"ibpc-workbench/model"
+	"ibpc-workbench/storage"
 )
 
 var ErrViewerAuthRequired = errors.New("当前登录人没有有效的飞书个人授权，不能读取受权限保护的清单，请重新授权")
 var ErrViewerDataUnavailable = errors.New("无法验证当前登录人在飞书多维表格中的数据权限；为保护数据，已拒绝读取")
+var ErrViewerSyncBusy = fmt.Errorf("%w：飞书数据量较大或暂未就绪", ErrViewerDataUnavailable)
 
 // Two-stage freshness: fast stale-while-revalidate at two minutes; after
 // thirty minutes failed checks keep the SAME user's last verified snapshot,
@@ -25,6 +27,7 @@ const (
 	viewerScopeWarnAge       = 30 * time.Minute
 	viewerScopeRetryDelay    = 30 * time.Second
 	viewerScopeAlertInterval = time.Hour
+	viewerFirstPageWait      = 4 * time.Second
 )
 
 type viewerScopeKey struct {
@@ -40,8 +43,16 @@ type viewerScopeEntry struct {
 	Cache       *model.ListCache
 }
 type viewerScopeCall struct {
-	Done chan struct{}
-	Err  error
+	Done      chan struct{}
+	FirstPage chan struct{}
+	firstOnce sync.Once
+	Err       error
+}
+
+func (c *viewerScopeCall) markFirstPage() {
+	if c != nil && c.FirstPage != nil {
+		c.firstOnce.Do(func() { close(c.FirstPage) })
+	}
 }
 type viewerListVisEntry struct {
 	Source      string
@@ -139,6 +150,7 @@ func (s *WorkbenchService) InvalidateViewerScope(openID, listID string) {
 			delete(s.viewerAlertSent, k)
 		}
 	}
+	_ = s.store.DeleteViewerCache(openID, listID)
 }
 
 // ViewerScopeRefreshing lets the UI distinguish in-flight validation from an
@@ -191,6 +203,7 @@ func (s *WorkbenchService) ListDataForViewer(listID, openID string, systemAdmin,
 	}
 	source, keyAuth := viewerScopeSource(def), viewerScopeAuthFingerprint(auth)
 	key := viewerScopeKey{OpenID: openID, ListID: listID}
+	diskChecked := force
 	for {
 		now := time.Now()
 		s.viewerMu.Lock()
@@ -208,10 +221,31 @@ func (s *WorkbenchService) ListDataForViewer(listID, openID string, systemAdmin,
 			s.viewerMu.Unlock()
 			return nil, ErrViewerDataUnavailable
 		}
+		if !force && (!has || entry.Cache == nil) && !diskChecked {
+			epochBeforeDisk := s.viewerScopeEpoch[key]
+			s.viewerMu.Unlock()
+			diskChecked = true
+			if persisted, err := s.store.LoadViewerCache(openID, listID); err == nil && persisted != nil &&
+				persisted.Source == source && persisted.Auth == keyAuth && persisted.Cache != nil && !persisted.Cache.Partial {
+				s.viewerMu.Lock()
+				if s.viewerScopeEpoch[key] == epochBeforeDisk && !now.Before(s.viewerScopeDenied[key]) {
+					if _, already := s.viewerScopes[key]; !already {
+						if s.viewerScopes == nil {
+							s.viewerScopes = map[viewerScopeKey]viewerScopeEntry{}
+						}
+						s.viewerScopes[key] = viewerScopeEntry{
+							Source: source, Auth: keyAuth, Until: persisted.Until, Cache: cloneViewerScopeData(persisted.Cache),
+						}
+					}
+				}
+				s.viewerMu.Unlock()
+			}
+			continue
+		}
 		if !force && has && entry.Cache != nil {
 			view := viewerScopeView(entry, now)
 			if !now.Before(entry.Until) && !now.Before(entry.NextAttempt) && s.viewerLoads[key] == nil {
-				c := &viewerScopeCall{Done: make(chan struct{})}
+				c := &viewerScopeCall{Done: make(chan struct{}), FirstPage: make(chan struct{})}
 				if s.viewerLoads == nil {
 					s.viewerLoads = map[viewerScopeKey]*viewerScopeCall{}
 				}
@@ -225,6 +259,30 @@ func (s *WorkbenchService) ListDataForViewer(listID, openID string, systemAdmin,
 		}
 		if c := s.viewerLoads[key]; c != nil {
 			s.viewerMu.Unlock()
+			if !force && c.FirstPage != nil {
+				select {
+				case <-c.FirstPage:
+					s.viewerMu.Lock()
+					if ent, ok := s.viewerScopes[key]; ok && ent.Source == source && ent.Auth == keyAuth && ent.Cache != nil {
+						view := viewerScopeView(ent, time.Now())
+						s.viewerMu.Unlock()
+						return view, nil
+					}
+					s.viewerMu.Unlock()
+					<-c.Done
+					if c.Err != nil {
+						return nil, c.Err
+					}
+					continue
+				case <-c.Done:
+					if c.Err != nil {
+						return nil, c.Err
+					}
+					continue
+				case <-time.After(viewerFirstPageWait):
+					return &model.ListCache{Fields: []model.ListField{}, Records: []model.ListRecord{}, Partial: true}, nil
+				}
+			}
 			<-c.Done
 			if c.Err != nil {
 				// Forced diagnostics may not take an existing stale result as success.
@@ -232,20 +290,44 @@ func (s *WorkbenchService) ListDataForViewer(listID, openID string, systemAdmin,
 			}
 			continue
 		}
-		// No verified snapshot or a forced diagnostic: wait for this one real call.
+		// No verified snapshot or a forced diagnostic: start fetch.
 		if s.viewerLoads == nil {
 			s.viewerLoads = map[viewerScopeKey]*viewerScopeCall{}
 		}
-		c := &viewerScopeCall{Done: make(chan struct{})}
+		c := &viewerScopeCall{Done: make(chan struct{}), FirstPage: make(chan struct{})}
 		s.viewerLoads[key] = c
 		epoch := s.viewerScopeEpoch[key]
 		s.viewerMu.Unlock()
-		fresh, err := s.fetchAndStoreViewerScope(key, source, keyAuth, epoch, c)
-		// A forced verification response must reflect this call, never a stored one.
-		if err != nil {
-			return nil, err
+		if force {
+			fresh, err := s.fetchAndStoreViewerScope(key, source, keyAuth, epoch, c)
+			if err != nil {
+				return nil, err
+			}
+			return cloneViewerScopeData(fresh), nil
 		}
-		return cloneViewerScopeData(fresh), nil
+		go s.fetchAndStoreViewerScope(key, source, keyAuth, epoch, c)
+		select {
+		case <-c.FirstPage:
+			s.viewerMu.Lock()
+			if ent, ok := s.viewerScopes[key]; ok && ent.Source == source && ent.Auth == keyAuth && ent.Cache != nil {
+				view := viewerScopeView(ent, time.Now())
+				s.viewerMu.Unlock()
+				return view, nil
+			}
+			s.viewerMu.Unlock()
+			<-c.Done
+			if c.Err != nil {
+				return nil, c.Err
+			}
+			continue
+		case <-c.Done:
+			if c.Err != nil {
+				return nil, c.Err
+			}
+			continue
+		case <-time.After(viewerFirstPageWait):
+			return &model.ListCache{Fields: []model.ListField{}, Records: []model.ListRecord{}, Partial: true}, nil
+		}
 	}
 }
 
@@ -253,6 +335,10 @@ func viewerScopeView(entry viewerScopeEntry, now time.Time) *model.ListCache {
 	c := cloneViewerScopeData(entry.Cache)
 	if c == nil {
 		return nil
+	}
+	if entry.LastError != "" && c.Partial {
+		c.LastError = "飞书数据量较大，仅完成部分分页同步，可稍后点击「手工同步」补全"
+		return c
 	}
 	if now.After(entry.Until) {
 		if now.Sub(c.LastSyncedAt) > viewerScopeWarnAge {
@@ -264,12 +350,14 @@ func viewerScopeView(entry viewerScopeEntry, now time.Time) *model.ListCache {
 	return c
 }
 
-// fetchAndStoreViewerScope is one actual full query under the caller's
-// user_access_token. Distinguish clear denial from transient outage.
+// fetchAndStoreViewerScope runs a progressive user_access_token query (page-by-page),
+// exposing page 1 immediately while finishing remaining pages in the background.
 func (s *WorkbenchService) fetchAndStoreViewerScope(key viewerScopeKey, source string, authKey [32]byte, epoch uint64, call *viewerScopeCall) (*model.ListCache, error) {
 	def := s.store.GetListDef(key.ListID)
 	var fields []model.ListField
 	var records []model.ListRecord
+	var partialFields []model.ListField
+	var partialRecords []model.ListRecord
 	var fetchErr error
 	if def == nil || viewerScopeSource(def) != source {
 		fetchErr = ErrListNotFound
@@ -278,7 +366,26 @@ func (s *WorkbenchService) fetchAndStoreViewerScope(key viewerScopeKey, source s
 		if authErr != nil {
 			fetchErr = authErr
 		} else {
-			fields, records, fetchErr = feishu.NewBitableService(actorClient, s.cfg).FetchGenericTable(def.AppToken, def.TableID, def.ViewID)
+			fields, records, fetchErr = feishu.NewBitableService(actorClient, s.cfg).FetchGenericTableStream(def.AppToken, def.TableID, def.ViewID, 200, func(f []model.ListField, recs []model.ListRecord, hasMore bool) {
+				partialFields = f
+				partialRecords = recs
+				if hasMore {
+					now := time.Now()
+					part := &model.ListCache{Fields: f, Records: recs, Partial: true, LastSyncedAt: now}
+					s.viewerMu.Lock()
+					if s.viewerScopeEpoch[key] == epoch {
+						if s.viewerScopes == nil {
+							s.viewerScopes = map[viewerScopeKey]viewerScopeEntry{}
+						}
+						s.viewerScopes[key] = viewerScopeEntry{
+							Source: source, Auth: authKey, Until: now.Add(viewerScopeTTL), NextAttempt: now.Add(viewerScopeTTL), Cache: cloneViewerScopeData(part),
+						}
+						delete(s.viewerScopeDenied, key)
+					}
+					s.viewerMu.Unlock()
+					call.markFirstPage()
+				}
+			})
 		}
 		if fetchErr == nil && fields == nil {
 			fetchErr = ErrViewerDataUnavailable
@@ -290,11 +397,14 @@ func (s *WorkbenchService) fetchAndStoreViewerScope(key viewerScopeKey, source s
 			fetchErr = ErrViewerAuthRequired
 		}
 	}
-	denied := viewerScopeExplicitDenial(fetchErr)
+	authMissing := errors.Is(fetchErr, ErrViewerAuthRequired) || errors.Is(fetchErr, feishu.ErrUserAuthRequired) || errors.Is(fetchErr, feishu.ErrUserAuthExpired)
+	denied := !authMissing && viewerScopeExplicitDenial(fetchErr)
 	now := time.Now()
-	fresh := &model.ListCache{Fields: fields, Records: records, LastSyncedAt: now}
+	fresh := &model.ListCache{Fields: fields, Records: records, Partial: false, LastSyncedAt: now}
 	alert := false
 	var staleAge time.Duration
+	var persistEntry *storage.PersistedViewerCache
+	wipeDisk := false
 	s.viewerMu.Lock()
 	delete(s.viewerLoads, key)
 	stale, had := s.viewerScopes[key]
@@ -305,16 +415,38 @@ func (s *WorkbenchService) fetchAndStoreViewerScope(key viewerScopeKey, source s
 			if s.viewerScopes == nil {
 				s.viewerScopes = map[viewerScopeKey]viewerScopeEntry{}
 			}
-			s.viewerScopes[key] = viewerScopeEntry{Source: source, Auth: authKey, Until: now.Add(viewerScopeTTL), NextAttempt: now.Add(viewerScopeTTL), Cache: cloneViewerScopeData(fresh)}
+			stored := cloneViewerScopeData(fresh)
+			s.viewerScopes[key] = viewerScopeEntry{Source: source, Auth: authKey, Until: now.Add(viewerScopeTTL), NextAttempt: now.Add(viewerScopeTTL), Cache: stored}
+			if s.viewerListVisible == nil {
+				s.viewerListVisible = map[viewerScopeKey]viewerListVisEntry{}
+			}
+			s.viewerListVisible[key] = viewerListVisEntry{Source: source, Auth: authKey, VerifiedAt: now, Until: now.Add(viewerScopeTTL), NextAttempt: now.Add(viewerScopeTTL)}
 			delete(s.viewerScopeDenied, key)
 			delete(s.viewerAlertSent, key)
-		case denied:
-			// 403 / protected missing resource / invalid OAuth are explicit rejection.
+			persistEntry = &storage.PersistedViewerCache{
+				OpenID: key.OpenID, ListID: key.ListID, Source: source, Auth: authKey, Until: now.Add(viewerScopeTTL), Cache: cloneViewerScopeData(fresh),
+			}
+		case authMissing:
 			delete(s.viewerScopes, key)
+			delete(s.viewerListVisible, key)
+			wipeDisk = true
+		case denied:
+			// 403 / protected missing resource are explicit rejection.
+			delete(s.viewerScopes, key)
+			delete(s.viewerListVisible, key)
+			wipeDisk = true
 			if s.viewerScopeDenied == nil {
 				s.viewerScopeDenied = map[viewerScopeKey]time.Time{}
 			}
 			s.viewerScopeDenied[key] = now.Add(viewerScopeRetryDelay)
+		case len(partialFields) > 0 && len(partialRecords) > 0:
+			part := &model.ListCache{Fields: partialFields, Records: partialRecords, Partial: true, LastSyncedAt: now}
+			if s.viewerScopes == nil {
+				s.viewerScopes = map[viewerScopeKey]viewerScopeEntry{}
+			}
+			s.viewerScopes[key] = viewerScopeEntry{
+				Source: source, Auth: authKey, Until: now.Add(viewerScopeRetryDelay), NextAttempt: now.Add(viewerScopeRetryDelay), LastError: "partial", Cache: cloneViewerScopeData(part),
+			}
 		case had && stale.Source == source && stale.Auth == authKey && stale.Cache != nil:
 			stale.LastError = "temporary"
 			stale.NextAttempt = now.Add(viewerScopeRetryDelay)
@@ -332,19 +464,25 @@ func (s *WorkbenchService) fetchAndStoreViewerScope(key viewerScopeKey, source s
 		}
 	}
 	if fetchErr != nil {
-		if denied {
-			call.Err = ErrViewerDataUnavailable
-		} else if errors.Is(fetchErr, ErrViewerAuthRequired) || errors.Is(fetchErr, feishu.ErrUserAuthRequired) || errors.Is(fetchErr, feishu.ErrUserAuthExpired) {
+		if authMissing {
 			call.Err = ErrViewerAuthRequired
-		} else {
+		} else if denied {
 			call.Err = ErrViewerDataUnavailable
+		} else {
+			call.Err = ErrViewerSyncBusy
 		}
 	}
 	if !validEpoch {
 		call.Err = ErrViewerDataUnavailable
 	}
+	call.markFirstPage()
 	close(call.Done)
 	s.viewerMu.Unlock()
+	if wipeDisk {
+		_ = s.store.DeleteViewerCache(key.OpenID, key.ListID)
+	} else if persistEntry != nil {
+		_ = s.store.SaveViewerCache(key.OpenID, key.ListID, *persistEntry)
+	}
 	if alert {
 		// Never send a message while holding viewerMu or actorMu.
 		go s.sendViewerScopeAlert(key.OpenID, key.ListID, staleAge)

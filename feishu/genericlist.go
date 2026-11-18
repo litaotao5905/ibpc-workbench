@@ -4,6 +4,7 @@ import (
 	"encoding/json"
 	"fmt"
 	"net/url"
+	"slices"
 	"strconv"
 	"strings"
 	"time"
@@ -124,6 +125,51 @@ func (b *BitableService) CheckGenericTableAccess(appToken, tableID, viewID strin
 		return fmt.Errorf("多维表格记录接口返回错误 [code=%d]: %s", env.Code, env.Msg)
 	}
 	return nil
+}
+
+// FetchGenericTableStream 逐页流式拉取字段定义与记录：每完成一页即回调 onPage(fields, 已累积记录快照, 是否还有下一页)，
+// 便于首屏快速展示首页（>=50 条）并在后台继续补全后续分页。
+func (b *BitableService) FetchGenericTableStream(appToken, tableID, viewID string, pageSize int, onPage func(fields []model.ListField, records []model.ListRecord, hasMore bool)) ([]model.ListField, []model.ListRecord, error) {
+	appToken = strings.TrimSpace(appToken)
+	tableID = strings.TrimSpace(tableID)
+	if appToken == "" || tableID == "" {
+		return nil, nil, fmt.Errorf("未配置多维表格数据源")
+	}
+	fields, err := b.FetchGenericFields(appToken, tableID)
+	if err != nil {
+		return nil, nil, err
+	}
+	if pageSize <= 0 || pageSize > 500 {
+		pageSize = 200
+	}
+	q := url.Values{}
+	q.Set("page_size", strconv.Itoa(pageSize))
+	q.Set("automatic_fields", "true")
+	if strings.TrimSpace(viewID) != "" {
+		q.Set("view_id", strings.TrimSpace(viewID))
+	}
+	path := fmt.Sprintf("/open-apis/bitable/v1/apps/%s/tables/%s/records", url.PathEscape(appToken), url.PathEscape(tableID))
+	types := genericFieldTypes(fields)
+	records := []model.ListRecord{}
+	err = b.fetchPagesLoop(path, q, "多维表格记录", func(items json.RawMessage, hasMore bool) error {
+		if len(items) > 0 {
+			var page []bitableRecordItem
+			if err := json.Unmarshal(items, &page); err != nil {
+				return err
+			}
+			for _, it := range page {
+				records = append(records, genericListRecord(it, types))
+			}
+		}
+		if onPage != nil {
+			onPage(fields, slices.Clone(records), hasMore)
+		}
+		return nil
+	})
+	if err != nil {
+		return nil, nil, err
+	}
+	return fields, records, nil
 }
 
 // FetchGenericTable 拉取任意数据表的字段定义与全部记录（值已格式化为展示文本）。使用当前身份。

@@ -1,11 +1,13 @@
 package feishu
 
 import (
+	"context"
 	"encoding/json"
 	"errors"
 	"fmt"
 	"maps"
 	"math"
+	"net"
 	"net/url"
 	"regexp"
 	"sort"
@@ -20,7 +22,7 @@ import (
 
 const (
 	// maxBitablePages 多维表格列表接口翻页上限（防止 page_token 异常导致死循环）
-	maxBitablePages = 50
+	maxBitablePages = 100
 	// fieldSelectSingle / fieldSelectMulti 多维表格单选 / 多选字段类型
 	fieldNumber       = 2
 	fieldSelectSingle = 3
@@ -123,7 +125,34 @@ func requestErr(what string, err error) error {
 }
 
 // fetchAllPages 按 has_more/page_token 循环翻页 GET basePath，每页 items 交给 onItems 解析
+func isBitableTransientPageError(err error, code int, msg string) bool {
+	if code == 1254607 || strings.Contains(msg, "Data not ready") {
+		return true
+	}
+	if err == nil {
+		return false
+	}
+	if errors.Is(err, context.DeadlineExceeded) {
+		return true
+	}
+	var ne net.Error
+	if errors.As(err, &ne) && ne.Timeout() {
+		return true
+	}
+	low := strings.ToLower(err.Error())
+	return strings.Contains(low, "context deadline exceeded") || strings.Contains(low, "1254607") || strings.Contains(low, "data not ready")
+}
+
 func (b *BitableService) fetchAllPages(basePath string, q url.Values, what string, onItems func(items json.RawMessage) error) error {
+	return b.fetchPagesLoop(basePath, q, what, func(items json.RawMessage, _ bool) error {
+		if len(items) == 0 {
+			return nil
+		}
+		return onItems(items)
+	})
+}
+
+func (b *BitableService) fetchPagesLoop(basePath string, q url.Values, what string, onPage func(items json.RawMessage, hasMore bool) error) error {
 	if q == nil {
 		q = url.Values{}
 	}
@@ -134,23 +163,45 @@ func (b *BitableService) fetchAllPages(basePath string, q url.Values, what strin
 		} else {
 			q.Del("page_token")
 		}
-		respBytes, err := b.client.DoRequest("GET", basePath+"?"+q.Encode(), nil)
-		if err != nil {
-			return requestErr(what, err)
-		}
 		var env bitablePageEnvelope
-		if err := json.Unmarshal(respBytes, &env); err != nil {
-			return fmt.Errorf("解析%s响应失败: %w", what, err)
-		}
-		if env.Code != 0 {
-			return fmt.Errorf("%s接口返回错误 [code=%d]: %s", what, env.Code, env.Msg)
-		}
-		if len(env.Data.Items) > 0 && string(env.Data.Items) != "null" {
-			if err := onItems(env.Data.Items); err != nil {
-				return fmt.Errorf("解析%s数据失败: %w", what, err)
+		var lastErr error
+		for attempt := 0; attempt < 3; attempt++ {
+			if attempt > 0 {
+				time.Sleep(time.Duration(attempt) * 500 * time.Millisecond)
 			}
+			respBytes, err := b.client.DoRequest("GET", basePath+"?"+q.Encode(), nil)
+			if err != nil {
+				lastErr = requestErr(what, err)
+				if isBitableTransientPageError(err, 0, "") && attempt < 2 {
+					continue
+				}
+				return lastErr
+			}
+			if err := json.Unmarshal(respBytes, &env); err != nil {
+				return fmt.Errorf("解析%s响应失败: %w", what, err)
+			}
+			if env.Code != 0 {
+				lastErr = fmt.Errorf("%s接口返回错误 [code=%d]: %s", what, env.Code, env.Msg)
+				if isBitableTransientPageError(nil, env.Code, env.Msg) && attempt < 2 {
+					continue
+				}
+				return lastErr
+			}
+			lastErr = nil
+			break
 		}
-		if !env.Data.HasMore || env.Data.PageToken == "" {
+		if lastErr != nil {
+			return lastErr
+		}
+		hasMore := env.Data.HasMore && env.Data.PageToken != ""
+		raw := env.Data.Items
+		if string(raw) == "null" {
+			raw = nil
+		}
+		if err := onPage(raw, hasMore); err != nil {
+			return fmt.Errorf("解析%s数据失败: %w", what, err)
+		}
+		if !hasMore {
 			return nil
 		}
 		pageToken = env.Data.PageToken
