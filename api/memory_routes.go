@@ -1,11 +1,13 @@
 package api
 
 import (
+	"context"
 	"encoding/json"
 	"errors"
 	"io"
 	"net/http"
 	"strings"
+	"time"
 
 	"ibpc-workbench/service"
 )
@@ -26,6 +28,11 @@ func memoryDecode(r *http.Request, dst any) error {
 }
 
 func (h *Handler) handleMemory(w http.ResponseWriter, r *http.Request) {
+	// Bound source verification so the handler can reply within the server's
+	// write timeout if Feishu or the knowledge gateway is slow.
+	ctx, cancel := context.WithTimeout(r.Context(), 24*time.Second)
+	defer cancel()
+	r = r.WithContext(ctx)
 	w.Header().Set("Cache-Control", "private, no-store")
 	w.Header().Add("Vary", "Cookie")
 	w.Header().Add("Vary", "X-Workbench-Project")
@@ -54,6 +61,10 @@ func (h *Handler) handleMemory(w http.ResponseWriter, r *http.Request) {
 		err = service.ErrMemoryMissing
 	}
 	if err != nil {
+		if errors.Is(ctx.Err(), context.DeadlineExceeded) {
+			h.error(w, http.StatusGatewayTimeout, "来源权限核验超时")
+			return
+		}
 		h.memoryError(w, err)
 		return
 	}
@@ -108,6 +119,12 @@ func memoryProjectRequest(r *http.Request, mem *service.MemoryService, who servi
 	}
 	id := path[0]
 	if len(path) == 2 {
+		if path[1] == "sources" {
+			if r.Method != http.MethodGet {
+				return nil, errMemoryMethod
+			}
+			return mem.ProjectItemSources(ctx, who, id)
+		}
 		if path[1] != "confirm" {
 			return nil, service.ErrMemoryMissing
 		}

@@ -51,18 +51,41 @@ func (s *MemoryService) Reuse(ctx context.Context, who Actor, feature MemoryFeat
 		return MemoryReuseResult{}, err
 	}
 	var matched []ProjectMemory
-	for _, item := range s.projectItems(data) {
-		if ctx.Err() != nil {
-			return MemoryReuseResult{}, ctx.Err()
+	queryLower := strings.ToLower(query)
+	items := s.projectItems(data)
+	for len(items) > 0 && len(matched) < limit {
+		var candidates []ProjectMemory
+		var refs []MemorySourceRef
+		for len(items) > 0 && len(candidates) < limit-len(matched) {
+			if ctx.Err() != nil {
+				return MemoryReuseResult{}, ctx.Err()
+			}
+			item := items[0]
+			items = items[1:]
+			if item.Status != MemoryTrusted || !strings.Contains(strings.ToLower(item.Text), queryLower) ||
+				!validMemoryDependencies(item.Dependencies) || !s.contentSafe(ctx, who, item.Text) {
+				continue
+			}
+			candidates = append(candidates, item)
+			for _, dep := range item.Dependencies {
+				refs = append(refs, dep.MemorySourceRef)
+			}
 		}
-		if item.Status != MemoryTrusted || !strings.Contains(strings.ToLower(item.Text), strings.ToLower(query)) {
-			continue
-		}
-		if s.contentSafe(ctx, who, item.Text) && s.verifyDependencies(ctx, who, feature, item.Dependencies) {
-			matched = append(matched, item)
-		}
-		if len(matched) == limit {
+		if len(candidates) == 0 {
 			break
+		}
+		// Candidates sharing a source use one scoped lookup in this batch.
+		// A final lookup still rechecks access before any evidence is returned.
+		preview, err := s.exactSources(ctx, who, feature, refs)
+		if err != nil {
+			return MemoryReuseResult{}, err
+		}
+		for _, item := range candidates {
+			if memoryDependenciesMatch(item.Dependencies, preview) {
+				matched = append(matched, item)
+			} else {
+				out.Partial = true
+			}
 		}
 	}
 	hitRefs, hitVersions, partial := s.selectHits(hits, limit)
