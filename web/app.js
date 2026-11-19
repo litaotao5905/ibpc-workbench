@@ -883,7 +883,8 @@ const TASK_CACHE_KEY = 'ibpc.devlist.v1';
 // 上次停留的界面（视图、筛选、选中的开发项和会话）。localStorage 按 open_id 分开；
 // sessionStorage 只给同标签页的刷新用，好在拿到登录身份之前先把视图摆对。
 const UI_STATE_KEY = 'ibpc.uistate.v1';
-const UI_VIEWS = new Set(['tasks', 'conversations', 'insights', 'settings', 'project-settings', 'system-settings', 'config-center', 'no-project']);
+const UI_VIEWS = new Set(['tasks', 'conversations', 'insights', 'settings', 'project-settings', 'system-settings', 'config-center', 'project-memory', 'no-project']);
+let memoryWorkspace;
 // 可配置清单视图名为 list:<清单 ID>
 function isUIView(v) { return UI_VIEWS.has(v) || (typeof v === 'string' && /^list:[\w-]{1,80}$/.test(v)); }
 const UI_CONV_FILTERS = new Set(['all', 'current', 'general']);
@@ -1062,6 +1063,23 @@ function restoreUIPlace() {
   return snap;
 }
 
+function openMemoryWorkspace() {
+  if (!memoryWorkspace) {
+    memoryWorkspace = projectMemory.mount(document.getElementById('viewProjectMemory'), {
+      request: apiFetch,
+      getScope: () => ({
+        userId: state.sessionUser?.open_id,
+        projectId: state.currentProject?.id,
+        projectName: state.currentProject?.name,
+        canManage: state.currentProject?.can_manage === true,
+      }),
+      escapeHTML,
+      confirm: message => window.confirm(message),
+    });
+  }
+  memoryWorkspace.enter();
+}
+
 // 应用入口
 async function init() {
   setupMarkedRenderer();
@@ -1090,6 +1108,7 @@ async function init() {
   hydrateTasksFromCache();
   hydrateListsFromCache();
   const restored = restoreUIPlace();
+  if (state.currentView === 'project-memory') openMemoryWorkspace();
   setChatInputEnabled(false, '请先在左侧选择或新建会话');
   const tasksPromise = loadTasks();
   // 会话列表不依赖开发清单：与开发清单并行请求，省掉一个串行往返（渲染与选中仍等开发清单加载完）
@@ -1386,6 +1405,7 @@ function switchView(viewName, opts = {}) {
   if (viewName === 'project-settings' && !document.body.classList.contains('is-project-mgr')) viewName = hasProjects ? 'tasks' : 'no-project';
   if (viewName === 'system-settings' && state.sessionUser?.role !== 'admin') viewName = hasProjects ? 'tasks' : 'no-project';
   if (glEditState.listId && viewName !== 'list:' + glEditState.listId) glCloseEdit({scopeChanged: true});
+  if (viewName !== 'project-memory') memoryWorkspace?.leave();
   state.currentView = viewName;
   document.querySelectorAll('.sidebar-menu .nav-item').forEach(item => {
     item.classList.toggle('active', item.dataset.view === viewName);
@@ -1397,6 +1417,7 @@ function switchView(viewName, opts = {}) {
 
   el.viewTasks.classList.toggle('active', viewName === 'tasks');
   el.viewConversations.classList.toggle('active', viewName === 'conversations');
+  document.getElementById('viewProjectMemory')?.classList.toggle('active', viewName === 'project-memory');
   document.getElementById('viewConfigCenter')?.classList.toggle('active', viewName === 'config-center');
   document.getElementById('viewInsights')?.classList.toggle('active', viewName === 'insights');
   el.viewSettings.classList.toggle('active', viewName === 'settings' || viewName.endsWith('-settings'));
@@ -1405,6 +1426,8 @@ function switchView(viewName, opts = {}) {
   if (!opts.chromeOnly) {
     if (viewName === 'tasks') {
       renderTasksTable();
+    } else if (viewName === 'project-memory') {
+      openMemoryWorkspace();
     } else if (viewName === 'config-center') {
       ccOpen();
     } else if (viewName === 'insights') {
@@ -7590,6 +7613,7 @@ async function loadSession() {
   try {
     const { ok, status, json } = await apiFetch('/api/auth/me');
     if (status === 401 && json.need_login === true) {
+      memoryWorkspace?.leave();
       if (glEditState.draft) glCloseEdit({scopeChanged: true});
       return false;
     }
@@ -7598,6 +7622,7 @@ async function loadSession() {
       return false;
     }
     state.sessionUser = json.data;
+    memoryWorkspace?.scopeChanged();
     if (glEditState.draft && !glTicketInScope(glEditState.draft)) glCloseEdit({scopeChanged: true});
     applySessionChrome();
     return true;
@@ -7626,6 +7651,7 @@ function applySessionChrome() {
 }
 
 async function logoutWorkbench(e) {
+  memoryWorkspace?.leave();
   if (e) e.stopPropagation();
   if (glEditState.draft) glCloseEdit({scopeChanged: true});
   try {
@@ -10244,6 +10270,7 @@ async function loadProjects() {
   }
   const savedId = localStorage.getItem(PROJ_STORAGE_KEY) || '';
   state.currentProject = state.projects.find(p => p.id === savedId) || state.projects[0] || null;
+  memoryWorkspace?.scopeChanged();
   if (glEditState.draft && !glTicketInScope(glEditState.draft)) glCloseEdit({scopeChanged: true});
   applySessionChrome();
   renderProjectSelector();
@@ -10723,6 +10750,7 @@ function bindProjectHandlers() {
   document.getElementById("sbProjectSelect")?.addEventListener("change", (e) => {
     const pid = e.target.value;
     if (glEditState.draft) glCloseEdit({scopeChanged: true});
+    memoryWorkspace?.leave();
     localStorage.setItem(PROJ_STORAGE_KEY, pid);
     clearUIState();
     window.location.reload();
