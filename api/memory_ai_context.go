@@ -25,6 +25,11 @@ func (h *Handler) aiMemoryContext(ctx context.Context, user *model.WorkbenchUser
             projectID = "default"
         }
     }
+    // A project-scoped handler must never read a different project's memory,
+    // even if a caller supplies a different project_id in a request body.
+    if h.project != nil && h.project.ID != projectID {
+        return ""
+    }
     project := h.svc.GetProject(projectID)
     if !service.CanAccessProject(project, user) {
         return ""
