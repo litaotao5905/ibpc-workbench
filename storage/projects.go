@@ -145,6 +145,8 @@ func (ps *ProjectStore) SaveProjectWithBackground(p *model.Project, edit Project
 	if prior != nil {
 		p.CreatedAt = prior.CreatedAt
 		p.GlobalLinks = slices.Clone(prior.GlobalLinks)
+		p.DriveCacheFolderToken = prior.DriveCacheFolderToken
+		p.DriveCacheFolderURL = prior.DriveCacheFolderURL
 		for _, file := range prior.BackgroundFiles {
 			if !slices.Contains(edit.Remove, file.ID) {
 				p.BackgroundFiles = append(p.BackgroundFiles, file)
@@ -211,4 +213,19 @@ func (ps *ProjectStore) RemoveGlobalLink(projectID, linkID string) error {
 		}
 	}
 	return nil
+}
+
+// SetProjectDriveCacheFolder saves the project's shared Feishu Drive cache folder token & URL.
+func (ps *ProjectStore) SetProjectDriveCacheFolder(projectID, token, folderURL string) error {
+	ps.mu.Lock()
+	defer ps.mu.Unlock()
+	p, ok := ps.projects[projectID]
+	if !ok {
+		return fmt.Errorf("项目不存在")
+	}
+	next := cloneProject(p)
+	next.DriveCacheFolderToken = token
+	next.DriveCacheFolderURL = folderURL
+	next.UpdatedAt = time.Now()
+	return ps.commitLocked(projectID, next)
 }

@@ -8,15 +8,22 @@ const filePreviewImageTypes = new Set(['png', 'jpg', 'jpeg', 'gif', 'webp', 'bmp
 const previewLibraries = new Map();
 
 function filePreviewKind(file) {
-  if (file.kind === 'link' && file.type !== 'file') return '';
   if (file.kind === 'image') return 'image';
   const ext = file.name?.split('.').pop()?.toLowerCase();
   if (filePreviewImageTypes.has(ext)) return 'image';
-  if (ext === 'pdf') return 'pdf';
-  if (ext === 'docx') return 'docx';
-  if (['xlsx', 'xls', 'xlsm', 'csv'].includes(ext)) return 'sheet';
-  if (filePreviewTextTypes.has(ext)) return 'text';
   return '';
+}
+
+function feishuOpenURL(rawUrl) {
+  if (!rawUrl) return rawUrl;
+  try {
+    const u = new URL(rawUrl, location.origin);
+    if (u.origin === location.origin && (u.pathname.startsWith('/api/conversations/') || u.pathname.startsWith('/api/project-background/'))) {
+      u.searchParams.set('open', 'feishu');
+      return u.pathname + u.search;
+    }
+  } catch (e) { /* ignore */ }
+  return rawUrl;
 }
 
 function filePreviewURL(file, preview) {

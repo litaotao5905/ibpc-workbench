@@ -90,25 +90,27 @@ func (s *WorkbenchService) getMessageResourceLocked(openID, convID, msgID, key, 
 	return s.getMessageResource(openID, convID, msgID, key, typ, false)
 }
 
-func (s *WorkbenchService) getMessageResource(openID, convID, msgID, key, typ string, lockOnMiss bool) (*MessageResource, error) {
+func (s *WorkbenchService) validateMessageResource(convID, msgID, key, typ string) error {
 	if typ != feishu.ResTypeImage && typ != feishu.ResTypeFile {
-		return nil, ErrResourceBadRequest
+		return ErrResourceBadRequest
 	}
 	if !feishu.ValidResourceID(msgID) || !feishu.ValidResourceID(key) {
-		return nil, ErrResourceBadRequest
+		return ErrResourceBadRequest
 	}
 	if s.store.GetConversationByID(convID) == nil {
-		return nil, ErrResourceNotFound
+		return ErrResourceNotFound
 	}
-	owned := false
 	for _, m := range s.store.GetMessagesByConversationID(convID) {
 		if m != nil && m.FeishuMsgID == msgID && feishu.ContentHasResource(m.Content, typ, msgID, key) {
-			owned = true
-			break
+			return nil
 		}
 	}
-	if !owned {
-		return nil, ErrResourceNotFound
+	return ErrResourceNotFound
+}
+
+func (s *WorkbenchService) getMessageResource(openID, convID, msgID, key, typ string, lockOnMiss bool) (*MessageResource, error) {
+	if err := s.validateMessageResource(convID, msgID, key, typ); err != nil {
+		return nil, err
 	}
 
 	dataDir := s.cfg.Snapshot().Server.DataDir

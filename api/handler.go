@@ -1033,6 +1033,29 @@ func (h *Handler) handleMessageResource(w http.ResponseWriter, r *http.Request, 
 		typ = feishu.ResTypeImage
 	}
 	actor := service.ActorFromUser(userFrom(r))
+	name := sanitizeDownloadName(r.URL.Query().Get("name"), key)
+	if r.Method == http.MethodGet && typ == feishu.ResTypeFile && r.URL.Query().Get("open") == "feishu" {
+		_ = http.NewResponseController(w).SetWriteDeadline(time.Now().Add(90 * time.Second))
+		driveURL, err := h.svc.ResolveMessageFileFeishuURL(actor.OpenID, convID, msgID, key, name)
+		if err == nil && driveURL != "" {
+			w.Header().Set("Cache-Control", "private, no-store")
+			http.Redirect(w, r, driveURL, http.StatusFound)
+			return
+		}
+		if errors.Is(err, service.ErrResourceBadRequest) {
+			h.error(w, http.StatusBadRequest, "资源请求参数非法")
+			return
+		}
+		if errors.Is(err, service.ErrResourceNotFound) {
+			h.error(w, http.StatusNotFound, "资源不存在")
+			return
+		}
+		if isUserAuthError(err) {
+			h.serviceError(w, http.StatusUnauthorized, "", err)
+			return
+		}
+		log.Printf("⚠️ 飞书云盘转存失败，回退直接下载 (%s): %v", name, err)
+	}
 	res, err := h.svc.GetMessageResource(actor.OpenID, convID, msgID, key, typ)
 	if err != nil {
 		switch {
@@ -1048,7 +1071,7 @@ func (h *Handler) handleMessageResource(w http.ResponseWriter, r *http.Request, 
 		return
 	}
 
-	serveFileResource(w, r, res, sanitizeDownloadName(r.URL.Query().Get("name"), key))
+	serveFileResource(w, r, res, name)
 }
 
 // contentDisposition 图片内联（新标签页可直接预览），其余作为附件下载；文件名同时给 ASCII 兜底与 RFC 5987 UTF-8 编码

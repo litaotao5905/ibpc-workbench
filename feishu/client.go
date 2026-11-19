@@ -849,6 +849,29 @@ func (c *Client) DoUserMultipart(path string, fields map[string]string, fileFiel
 	return respData, err
 }
 
+// DoTenantMultipart 以应用机器人身份 (tenant_access_token) 发送 multipart/form-data 请求；令牌失效时清空缓存并重试一次。
+func (c *Client) DoTenantMultipart(path string, fields map[string]string, fileField, filename string, data []byte) ([]byte, error) {
+	token, err := c.GetTenantAccessToken()
+	if err != nil {
+		return nil, err
+	}
+	respData, err := c.multipartWithToken(path, fields, fileField, filename, data, token)
+	if !(isTokenInvalidErr(err) || (err == nil && bodyTokenInvalid(respData))) {
+		return respData, err
+	}
+	c.tokenMu.Lock()
+	if c.tenantToken == token {
+		c.tenantToken = ""
+		c.tokenExpiry = time.Time{}
+	}
+	c.tokenMu.Unlock()
+	replacement, refreshErr := c.GetTenantAccessToken()
+	if refreshErr != nil {
+		return nil, refreshErr
+	}
+	return c.multipartWithToken(path, fields, fileField, filename, data, replacement)
+}
+
 func (c *Client) multipartWithToken(path string, fields map[string]string, fileField, filename string, data []byte, token string) ([]byte, error) {
 	var buf bytes.Buffer
 	mw := multipart.NewWriter(&buf)

@@ -566,9 +566,11 @@ type Project struct {
 	InsightMemberIDs []string             `json:"insight_member_ids,omitempty"`
 	AdminIDs        []string                `json:"admin_ids,omitempty"`
 	MembersManaged  bool                    `json:"members_managed,omitempty"`
-	RepoURL         string                  `json:"repo_url,omitempty"`
-	ServerHost      string                  `json:"server_host,omitempty"`
-	BitableSettings *ProjectBitableSettings `json:"bitable_settings,omitempty"`
+	RepoURL               string                  `json:"repo_url,omitempty"`
+	ServerHost            string                  `json:"server_host,omitempty"`
+	DriveCacheFolderToken string                  `json:"drive_cache_folder_token,omitempty"`
+	DriveCacheFolderURL   string                  `json:"drive_cache_folder_url,omitempty"`
+	BitableSettings       *ProjectBitableSettings `json:"bitable_settings,omitempty"`
 	CreatedAt       time.Time               `json:"created_at"`
 	UpdatedAt       time.Time               `json:"updated_at"`
 }

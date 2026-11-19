@@ -509,7 +509,15 @@ function setupMarkedRenderer() {
           const label = known ? escapeHTML(known) : '飞书文档';
           return `<a class="flink${known ? '' : ' flink-pending'}" data-flink="${escapeHTML(href)}" href="${escapeHTML(href)}"${titleAttr || ` title="${escapeHTML(href)}"`} target="_blank" rel="noopener noreferrer">📄 ${label}</a>`;
         }
-        return `<a href="${escapeHTML(href)}"${titleAttr} target="_blank" rel="noopener noreferrer">${inner}</a>`;
+        let resolvedHref = href;
+        if (resolvedHref.startsWith('/api/conversations/') && resolvedHref.includes('/resources/') && resolvedHref.includes('type=file')) {
+          const rawLabel = stripTags(inner);
+          const ext = rawLabel.split('.').pop()?.toLowerCase();
+          if (typeof filePreviewImageTypes === 'undefined' || !filePreviewImageTypes.has(ext)) {
+            resolvedHref = typeof feishuOpenURL === 'function' ? feishuOpenURL(resolvedHref) : resolvedHref;
+          }
+        }
+        return `<a href="${escapeHTML(resolvedHref)}"${titleAttr} target="_blank" rel="noopener noreferrer">${inner}</a>`;
       },
       image(tokenOrHref, title, text) {
         const isTok = tokenOrHref && typeof tokenOrHref === 'object';
@@ -4942,11 +4950,15 @@ function renderConvFiles() {
     const [ico, label] = cfIcon(f);
     const name = cfName(f);
     const safe = isSafeUrl(f.url);
-    const href = safe ? escapeHTML(f.url) : '#';
     const kind = filePreviewKind({...f, name});
+    const rawHref = safe ? f.url : '#';
+    const openUrl = (safe && f.kind === 'file' && !kind && typeof feishuOpenURL === 'function')
+      ? feishuOpenURL(rawHref)
+      : rawHref;
+    const href = escapeHTML(openUrl);
     const attrs = safe && kind
       ? `data-cf-preview="${index}"`
-      : f.kind === 'link' ? 'target="_blank" rel="noopener noreferrer"' : 'download';
+      : 'target="_blank" rel="noopener noreferrer"';
     const who = f.sender_name || (f.sender_type === 'bot' ? '呆呆鸟' : (f.sender_type === 'user' ? getMyName() || '我' : ''));
     const times = f.occurrences > 1 ? ` · 出现 ${f.occurrences} 次` : '';
     return `
@@ -10356,6 +10368,13 @@ function pmRenderBasic() {
   PM.backgroundRemovals.clear();
   document.getElementById('projBackgroundUpload').value = '';
   pmRenderBackgroundFiles();
+  const cacheRow = document.getElementById('projDriveCacheRow');
+  const cacheLink = document.getElementById('projDriveCacheLink');
+  const cacheURL = (!PM.creating && p?.drive_cache_folder_url && isSafeUrl(p.drive_cache_folder_url)) ? p.drive_cache_folder_url : '';
+  if (cacheRow && cacheLink) {
+    cacheRow.hidden = !cacheURL;
+    cacheLink.href = cacheURL || '#';
+  }
   document.getElementById('projFCancel').hidden = !PM.creating;
   const picker = document.getElementById('projGroupPicker');
   const groupInput = document.getElementById('projGroupSearch');
@@ -10515,7 +10534,11 @@ function pmBackgroundAction(event) {
     if (!item) return;
     const url = `/api/project-background/${encodeURIComponent(item.id)}?project_id=${encodeURIComponent(project.id)}`;
     const file = {name: item.name, url};
-    void openFilePreview(file, filePreviewKind(file));
+    if (filePreviewKind(file) === 'image') {
+      void openFilePreview(file, 'image');
+    } else {
+      window.open(typeof feishuOpenURL === 'function' ? feishuOpenURL(url) : url, '_blank', 'noopener,noreferrer');
+    }
   }
 
 }

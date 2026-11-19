@@ -3,8 +3,10 @@ package api
 import (
 	"encoding/json"
 	"errors"
+	"log"
 	"net/http"
 	"strings"
+	"time"
 
 	"ibpc-workbench/model"
 	"ibpc-workbench/service"
@@ -15,7 +17,23 @@ func (h *Handler) handleProjectBackgroundFile(w http.ResponseWriter, r *http.Req
 		h.error(w, http.StatusMethodNotAllowed, "Method not allowed")
 		return
 	}
-	meta, resource, err := h.svc.ProjectBackgroundFile(strings.TrimPrefix(r.URL.Path, "/api/project-background/"))
+	id := strings.TrimPrefix(r.URL.Path, "/api/project-background/")
+	if r.Method == http.MethodGet && r.URL.Query().Get("open") == "feishu" {
+		_ = http.NewResponseController(w).SetWriteDeadline(time.Now().Add(90 * time.Second))
+		driveURL, err := h.svc.ResolveProjectBackgroundFeishuURL(service.ActorFromUser(userFrom(r)).OpenID, id)
+		if err == nil && driveURL != "" {
+			w.Header().Set("Cache-Control", "private, no-store")
+			http.Redirect(w, r, driveURL, http.StatusFound)
+			return
+		}
+		meta, _, bgErr := h.svc.ProjectBackgroundFile(id)
+		if bgErr != nil {
+			h.error(w, http.StatusNotFound, "项目背景文件不存在")
+			return
+		}
+		log.Printf("⚠️ 项目背景转存飞书失败，回退直接下载 (%s): %v", meta.Name, err)
+	}
+	meta, resource, err := h.svc.ProjectBackgroundFile(id)
 	if err != nil {
 		h.error(w, http.StatusNotFound, "项目背景文件不存在")
 		return

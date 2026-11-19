@@ -148,11 +148,15 @@ type WorkbenchService struct {
 	viewerScopeDenied map[viewerScopeKey]time.Time
 	viewerAlertSent   map[viewerScopeKey]time.Time
 	viewerAlertFn     func(openID, message string) error // replaceable in tests
-	listFetchFn       func(def model.ListDef, openID string) ([]model.ListField, []model.ListRecord, error)
-	listWriteFn       func(appToken, tableID, recordID string, fields map[string]interface{}) error
-	wikiResolveFn     func(node, openID string) (string, error)
-	piAgent           *piagent.Runner
-	ticketSearch      ticketSearchState
+	listFetchFn         func(def model.ListDef, openID string) ([]model.ListField, []model.ListRecord, error)
+	listWriteFn         func(appToken, tableID, recordID string, fields map[string]interface{}) error
+	wikiResolveFn       func(node, openID string) (string, error)
+	piAgent             *piagent.Runner
+	ticketSearch        ticketSearchState
+	driveCacheMu        sync.Mutex
+	driveCacheGranted   map[string]bool
+	driveUploadFlightMu sync.Mutex
+	driveUploadFlights  map[string]*driveUploadCall
 }
 
 func NewWorkbenchService(cfg *config.AppConfig, store *storage.Store) *WorkbenchService {
@@ -1490,7 +1494,11 @@ func (s *WorkbenchService) SendMixed(actor Actor, convID, text string, files []U
 			items = append(items, feishu.PostItem{ImageKey: key})
 			continue
 		}
-		u, err := s.uploadToDriveCache(actor.OpenID, f)
+		u, err := s.UploadToProjectDriveCache(actor.OpenID, f)
+		if err != nil && (errors.Is(err, feishu.ErrDrivePermission) || feishu.IsMissingScopeError(err)) {
+			log.Printf("⚠️ 应用云盘缓存目录缺少权限，回退到发送人个人云盘上传: %v", err)
+			u, err = s.uploadToDriveCache(actor.OpenID, f)
+		}
 		if err != nil {
 			return nil, nil, err
 		}

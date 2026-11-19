@@ -46,8 +46,10 @@ type StoreData struct {
 	ConvTitles map[string]string `json:"conv_titles,omitempty"`
 	// ConvPins 每个人自己的置顶：open_id → conversation_id → 置顶时间（Unix 毫秒）
 	ConvPins map[string]map[string]int64 `json:"conv_pins,omitempty"`
-	// DriveCacheFolders 每个人的云盘附件缓存文件夹 token：open_id → folder token
+	// DriveCacheFolders 每个人的云盘附件缓存文件夹 token：open_id → folder token（兼容保留及应用根目录 token）
 	DriveCacheFolders map[string]string `json:"drive_cache_folders,omitempty"`
+	// FileDriveCache 会话/项目非图片文件懒转存飞书云盘后的链接缓存：key → url
+	FileDriveCache map[string]string `json:"file_drive_cache,omitempty"`
 	// WorkspaceLinks 工作区关联：open_id → 范围(conv:<会话ID> / task:<开发项ID>) → 关联列表
 	WorkspaceLinks map[string]map[string][]model.WorkspaceLink `json:"workspace_links,omitempty"`
 	// ListDefs 可配置清单定义（key=ID）；ListCaches 各清单本地缓存（key=清单 ID）
@@ -1396,6 +1398,30 @@ func (s *Store) SetDriveCacheFolder(openID, token string) error {
 	s.data.DriveCacheFolders[openID] = token
 	if err := s.save(); err != nil {
 		s.data.DriveCacheFolders = previous
+		return err
+	}
+	return nil
+}
+
+// GetFileDriveURL 读取非图片附件转存飞书云盘后的持久化访问链接
+func (s *Store) GetFileDriveURL(cacheKey string) string {
+	s.mu.RLock()
+	defer s.mu.RUnlock()
+	return s.data.FileDriveCache[cacheKey]
+}
+
+// SetFileDriveURL 保存非图片附件转存飞书云盘后的访问链接
+func (s *Store) SetFileDriveURL(cacheKey, driveURL string) error {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	previous := s.data.FileDriveCache
+	s.data.FileDriveCache = maps.Clone(previous)
+	if s.data.FileDriveCache == nil {
+		s.data.FileDriveCache = make(map[string]string)
+	}
+	s.data.FileDriveCache[cacheKey] = driveURL
+	if err := s.save(); err != nil {
+		s.data.FileDriveCache = previous
 		return err
 	}
 	return nil

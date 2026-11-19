@@ -7,6 +7,12 @@ import (
 	"strings"
 	"sync/atomic"
 	"testing"
+	"time"
+
+	"ibpc-workbench/config"
+	"ibpc-workbench/model"
+	"ibpc-workbench/service"
+	"ibpc-workbench/storage"
 )
 
 func TestContentDisposition(t *testing.T) {
@@ -135,5 +141,111 @@ func TestConversationFilesRequireLogin(t *testing.T) {
 		if w := do(mux, http.MethodGet, p, "", nil); w.Code != http.StatusUnauthorized {
 			t.Errorf("%s 未登录应 401，实际 %d", p, w.Code)
 		}
+	}
+}
+
+func TestConversationFileOpenFeishuRedirectAndFallback(t *testing.T) {
+	pptx := []byte("PK-PPTX-BYTES")
+	var imCalls, uploadCalls int32
+	var denyDrive atomic.Bool
+
+	feishuMux := http.NewServeMux()
+	feishuMux.HandleFunc("/open-apis/auth/v3/tenant_access_token/internal", func(w http.ResponseWriter, r *http.Request) {
+		_, _ = w.Write([]byte(`{"code":0,"tenant_access_token":"t-app","expire":7200}`))
+	})
+	feishuMux.HandleFunc("/open-apis/im/v1/messages/om_pdf/resources/file_pdf", func(w http.ResponseWriter, r *http.Request) {
+		atomic.AddInt32(&imCalls, 1)
+		_, _ = w.Write(pptx)
+	})
+	feishuMux.HandleFunc("/open-apis/im/v1/messages/om_file/resources/file_ok", func(w http.ResponseWriter, r *http.Request) {
+		_, _ = w.Write([]byte("DOCX-FALLBACK"))
+	})
+	feishuMux.HandleFunc("/open-apis/drive/explorer/v2/root_folder/meta", func(w http.ResponseWriter, r *http.Request) {
+		if denyDrive.Load() {
+			w.WriteHeader(http.StatusForbidden)
+			_, _ = w.Write([]byte(`{"code":99991679,"msg":"Unauthorized"}`))
+			return
+		}
+		_, _ = w.Write([]byte(`{"code":0,"data":{"token":"app_root"}}`))
+	})
+	feishuMux.HandleFunc("/open-apis/drive/v1/files", func(w http.ResponseWriter, r *http.Request) {
+		_, _ = w.Write([]byte(`{"code":0,"data":{"files":[],"has_more":false}}`))
+	})
+	feishuMux.HandleFunc("/open-apis/drive/v1/files/create_folder", func(w http.ResponseWriter, r *http.Request) {
+		_, _ = w.Write([]byte(`{"code":0,"data":{"token":"fld_shared","url":"https://x.feishu.cn/drive/folder/fld_shared"}}`))
+	})
+	feishuMux.HandleFunc("/open-apis/drive/v1/files/upload_all", func(w http.ResponseWriter, r *http.Request) {
+		if denyDrive.Load() {
+			w.WriteHeader(http.StatusForbidden)
+			_, _ = w.Write([]byte(`{"code":99991679,"msg":"Unauthorized"}`))
+			return
+		}
+		atomic.AddInt32(&uploadCalls, 1)
+		_, _ = w.Write([]byte(`{"code":0,"data":{"file_token":"file_tok_1"}}`))
+	})
+	feishuMux.HandleFunc("/open-apis/drive/v1/permissions/fld_shared/members", func(w http.ResponseWriter, r *http.Request) {
+		_, _ = w.Write([]byte(`{"code":0,"data":{}}`))
+	})
+	feishuMux.HandleFunc("/open-apis/drive/v1/metas/batch_query", func(w http.ResponseWriter, r *http.Request) {
+		_, _ = w.Write([]byte(`{"code":0,"data":{"metas":[{"url":"https://x.feishu.cn/file/file_tok_1"}]}}`))
+	})
+	feishuSrv := httptest.NewServer(feishuMux)
+	defer feishuSrv.Close()
+
+	dir := t.TempDir()
+	cfg := &config.AppConfig{
+		Server: config.ServerConfig{Addr: "127.0.0.1:0", DataDir: dir},
+		Feishu: config.FeishuConfig{BaseURL: feishuSrv.URL, AppID: "cli_test", AppSecret: "sec_test", GroupChatID: "oc_group_1", MyUserName: "李涛涛"},
+	}
+	st, err := storage.NewStore(dir)
+	if err != nil {
+		t.Fatal(err)
+	}
+	now := time.Now()
+	_ = st.SaveUserAuth(&model.FeishuUserAuth{
+		OpenID: model.SeedAdminOpenID, AccessToken: "u-test", ExpiresAt: now.Add(time.Hour),
+		RefreshToken: "u-rt", RefreshExpireAt: now.Add(24 * time.Hour), AuthType: "oauth", AuthorizedAt: now,
+	})
+	_ = st.AddConversation(&model.Conversation{ID: "conv_c", RootMessageID: "om_root_c", Status: "active", CreatedAt: now, LastMessageAt: now})
+	_, _ = st.MergeConversationMessages("conv_c", []*model.Message{
+		{ID: "om_pdf", FeishuMsgID: "om_pdf", SenderType: "user", SenderName: "李四", MsgType: "file", CreatedAt: now,
+			Content: "[📎 deck.pptx](feishu-res://file/om_pdf/file_pdf?name=deck.pptx)"},
+	})
+	_ = st.AddConversation(&model.Conversation{ID: "conv_a", RootMessageID: "om_root_a", Status: "active", CreatedAt: now, LastMessageAt: now})
+	_, _ = st.MergeConversationMessages("conv_a", []*model.Message{
+		{ID: "om_file", FeishuMsgID: "om_file", SenderType: "user", SenderName: "张三", MsgType: "file", CreatedAt: now,
+			Content: "[📎 plan.docx](feishu-res://file/om_file/file_ok?name=plan.docx)"},
+	})
+	svc := service.NewWorkbenchService(cfg, st)
+	h := NewHandler(cfg, svc)
+	h.checkChatMember = func(string, string) error { return nil }
+	grantTestAdmin(h, &model.FeishuUserAuth{
+		AccessToken: "u-test", ExpiresAt: now.Add(time.Hour),
+		RefreshToken: "u-rt", RefreshExpireAt: now.Add(24 * time.Hour), AuthType: "oauth", AuthorizedAt: now,
+	})
+	mux := http.NewServeMux()
+	h.RegisterRoutes(mux)
+
+	openURL := "/api/conversations/conv_c/messages/om_pdf/resources/file_pdf?type=file&name=deck.pptx&open=feishu"
+
+	// 第一次点击：懒转存并 302 跳转飞书
+	w1 := httptest.NewRecorder()
+	mux.ServeHTTP(w1, httptest.NewRequest(http.MethodGet, openURL, nil))
+	if w1.Code != http.StatusFound || w1.Header().Get("Location") != "https://x.feishu.cn/file/file_tok_1" {
+		t.Fatalf("first ?open=feishu got %d location=%q body=%s", w1.Code, w1.Header().Get("Location"), w1.Body.String())
+	}
+	// 第二次点击：直接命中映射缓存 302，不再上传
+	w2 := httptest.NewRecorder()
+	mux.ServeHTTP(w2, httptest.NewRequest(http.MethodGet, openURL, nil))
+	if w2.Code != http.StatusFound || atomic.LoadInt32(&uploadCalls) != 1 || atomic.LoadInt32(&imCalls) != 1 {
+		t.Fatalf("second click unexpected: code=%d uploads=%d im=%d", w2.Code, uploadCalls, imCalls)
+	}
+
+	// 未命中且应用无云盘权限时：优雅回退 200 OK 直接下载原文件，绝不 500
+	denyDrive.Store(true)
+	wFallback := httptest.NewRecorder()
+	mux.ServeHTTP(wFallback, httptest.NewRequest(http.MethodGet, "/api/conversations/conv_a/messages/om_file/resources/file_ok?type=file&name=plan.docx&open=feishu", nil))
+	if wFallback.Code != http.StatusOK || wFallback.Body.String() != "DOCX-FALLBACK" {
+		t.Fatalf("expected 200 fallback download, got %d %s", wFallback.Code, wFallback.Body.String())
 	}
 }
