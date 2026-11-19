@@ -71,7 +71,7 @@ func TestMemorySourceAdaptersVerifyCurrentIdentity(t *testing.T) {
 			response = fmt.Sprintf(`{"code":0,"data":{"document":{"document_id":%q,"revision_id":%d}}}`, doc.SourceID, docRevision)
 		case strings.HasSuffix(r.URL.Path, "/get_node"):
 			if wikiAllowed {
-				response = fmt.Sprintf(`{"code":0,"data":{"node":{"space_id":"space1","node_token":%q,"obj_token":%q,"obj_type":"docx"}}}`, wiki.SourceID, doc.SourceID)
+				response = fmt.Sprintf(`{"code":0,"data":{"node":{"space_id":"space1","node_token":%q,"obj_token":%q,"obj_type":"docx","node_type":"origin"}}}`, wiki.SourceID, doc.SourceID)
 			} else {
 				response = `{"code":131006,"data":{}}`
 			}

@@ -7,6 +7,7 @@ import (
 	"net/http/httptest"
 	"strings"
 	"testing"
+	"time"
 
 	"ibpc-workbench/knowledge"
 	"ibpc-workbench/knowledge/knowledgetest"
@@ -114,4 +115,42 @@ func TestMemoryRoutesUseAuthenticatedActorAndProject(t *testing.T) {
 	}
 	request(member, "default", http.MethodGet, "/api/memory/audit", "", http.StatusForbidden)
 	request(admin, "default", http.MethodPut, "/api/memory/reuse/insights", `{}`, http.StatusMethodNotAllowed)
+}
+
+func TestMemoryRequestReturnsJSONOnSearchDeadline(t *testing.T) {
+	h, mux, cleanup := setupTestServer(t)
+	defer cleanup()
+	started := make(chan struct{})
+	release := make(chan struct{})
+	defer close(release)
+	h.svc.ConfigureMemory(knowledgetest.SearchFunc(func(_ context.Context, _, _ string, _ knowledge.Scope, _ knowledge.Query) (knowledge.Result, error) {
+		close(started)
+		<-release
+		return knowledge.Result{}, knowledge.ErrAccessDenied
+	}), func(context.Context, string, string, string) (bool, error) { return true, nil })
+
+	ctx, cancel := context.WithTimeout(context.Background(), 250*time.Millisecond)
+	defer cancel()
+	req := httptest.NewRequest(http.MethodPost, "/api/memory/reuse/config-center", strings.NewReader(`{"source_types":["list"]}`)).WithContext(ctx)
+	req.Header.Set("Content-Type", "application/json")
+	w := httptest.NewRecorder()
+	done := make(chan struct{})
+	go func() {
+		defer close(done)
+		mux.ServeHTTP(w, req)
+	}()
+	select {
+	case <-started:
+	case <-done:
+		t.Fatalf("request exited before the search began: %d %s", w.Code, w.Body)
+	}
+	select {
+	case <-done:
+	case <-time.After(time.Second):
+		t.Fatal("request deadline did not return while remote search was blocked")
+	}
+	if w.Code != http.StatusServiceUnavailable || !json.Valid(w.Body.Bytes()) ||
+		w.Header().Get("Cache-Control") != "private, no-store" {
+		t.Fatalf("expected a private JSON timeout response: %d %v %s", w.Code, w.Header(), w.Body)
+	}
 }

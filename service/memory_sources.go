@@ -14,6 +14,11 @@ import (
 	"ibpc-workbench/model"
 )
 
+const (
+	memoryCatalogConversationLimit = 4
+	memoryCatalogSourceLimit       = 12
+)
+
 // MemorySourceCatalog exposes registered source references to A's authority.
 // The results only describe project bindings. ReadMemorySource must still
 // verify the viewer's source access before a snapshot or citation is returned.
@@ -23,25 +28,77 @@ func (s *WorkbenchService) MemorySourceCatalog(ctx context.Context, who Actor, f
 	if ctx.Err() != nil || project == nil || mem.screen == nil || mem.authorize(who, feature, false) != nil {
 		return nil, ErrMemoryUnverified
 	}
+	request := memoryCatalogScope(ctx, mem.projectID, who.OpenID)
+	scope := request.scope
 	refs := make([]MemorySourceRef, 0)
-	for _, file := range project.BackgroundFiles {
-		if validMemoryBackground(file) {
-			refs = append(refs, MemorySourceRef{Kind: MemoryBackground, SourceID: file.ID})
+	add := func(ref MemorySourceRef) {
+		if scope.allows(ref) {
+			refs = append(refs, ref)
 		}
 	}
-	for _, link := range project.GlobalLinks {
-		if kind := memoryWorkspaceKind(link); kind != "" {
-			refs = append(refs, MemorySourceRef{Kind: kind, SourceID: link.Token})
-		}
-	}
-	// Use only the locally registered identity of the root. Cached message
-	// contents and participant lists are never evidence for the gateway.
-	if chat, _ := s.ProjectChat(project); chat != "" {
-		for _, conv := range s.store.GetAllConversations() {
-			ref := MemorySourceRef{Kind: MemoryConversation, SourceID: conv.ID, RecordID: conv.RootMessageID}
-			if conv.ChatID == chat && validMemoryRef(ref) && feishu.ValidLinkToken(conv.RootMessageID) {
-				refs = append(refs, ref)
+	if scope.allowsKind(MemoryBackground) {
+		for _, file := range project.BackgroundFiles {
+			if validMemoryBackground(file) {
+				add(MemorySourceRef{Kind: MemoryBackground, SourceID: file.ID})
 			}
+		}
+	}
+	hasWiki := false
+	for _, link := range project.GlobalLinks {
+		hasWiki = hasWiki || wikiMemoryRoot(link)
+		if kind := memoryWorkspaceKind(link); kind != "" {
+			add(MemorySourceRef{Kind: kind, SourceID: link.Token})
+		}
+	}
+	if scope.allowsKind(MemoryConversation) {
+		chat, _ := s.ProjectChat(project)
+		addConversation := func(conv *model.Conversation) bool {
+			if conv == nil || chat == "" || conv.ChatID != chat {
+				return false
+			}
+			ref := MemorySourceRef{Kind: MemoryConversation, SourceID: conv.ID, RecordID: conv.RootMessageID}
+			if validMemoryRef(ref) && feishu.ValidLinkToken(conv.RootMessageID) {
+				add(ref)
+				return true
+			}
+			return false
+		}
+		if len(scope.SourceIDs) != 0 {
+			for _, id := range scope.SourceIDs {
+				addConversation(s.GetConversation(id))
+			}
+		} else if chat != "" {
+			count := 0
+			for _, conv := range s.store.GetAllConversations() {
+				if count == memoryCatalogConversationLimit {
+					request.partial.Store(true)
+					break
+				}
+				if addConversation(conv) {
+					count++
+				}
+			}
+		}
+	}
+	if hasWiki && scope.allowsKind(MemoryWiki) {
+		if len(scope.SourceIDs) != 0 {
+			// The live adapter proves whether each candidate belongs to a
+			// registered space or subtree. No directory walk is needed.
+			for _, id := range scope.SourceIDs {
+				alreadyRegistered := slices.ContainsFunc(refs, func(ref MemorySourceRef) bool { return ref.SourceID == id })
+				if feishu.ValidLinkToken(id) && !alreadyRegistered && s.GetListDef(id) == nil {
+					add(MemorySourceRef{Kind: MemoryWiki, SourceID: id})
+				}
+			}
+		} else {
+			request.wikiOnce.Do(func() {
+				var partial bool
+				request.wikiRefs, partial = s.memoryWikiDiscovery(ctx, who, project)
+				if partial {
+					request.partial.Store(true)
+				}
+			})
+			refs = append(refs, request.wikiRefs...)
 		}
 	}
 	slices.SortFunc(refs, func(a, b MemorySourceRef) int {
@@ -53,10 +110,16 @@ func (s *WorkbenchService) MemorySourceCatalog(ctx context.Context, who Actor, f
 		}
 		return strings.Compare(a.RecordID, b.RecordID)
 	})
-	if ctx.Err() != nil || mem.authorize(who, feature, false) != nil {
+	current := s.GetProject(mem.projectID)
+	if ctx.Err() != nil || current == nil || !current.UpdatedAt.Equal(project.UpdatedAt) || mem.authorize(who, feature, false) != nil {
 		return nil, ErrMemoryUnverified
 	}
-	return slices.Compact(refs), nil
+	refs = slices.Compact(refs)
+	if len(scope.SourceIDs) == 0 && len(refs) > memoryCatalogSourceLimit {
+		request.partial.Store(true)
+		refs = refs[:memoryCatalogSourceLimit]
+	}
+	return refs, nil
 }
 
 // ReadMemorySource is a live adapter for A's source authority. A must invoke it
@@ -80,7 +143,7 @@ func (s *WorkbenchService) ReadMemorySource(ctx context.Context, who Actor, feat
 		text, citation, revision, err = s.memoryRemote(ctx, who, project, ref)
 	}
 	if err != nil || !mem.contentSafe(ctx, who, text) ||
-		!memorySourceRegistered(s.GetProject(mem.projectID), ref) || mem.authorize(who, feature, false) != nil {
+		!memorySourceStillRegistered(project, s.GetProject(mem.projectID), ref) || mem.authorize(who, feature, false) != nil {
 		return knowledge.Chunk{}, ErrMemoryUnverified
 	}
 	record := ref.RecordID
@@ -110,14 +173,21 @@ func memorySourceRegistered(p *model.Project, ref MemorySourceRef) bool {
 		}
 	case MemoryConversation:
 		return true // Actual conversation and chat are resolved in this project's service.
-	case MemoryDocx, MemoryWiki:
+	case MemoryDocx:
 		for _, link := range p.GlobalLinks {
 			if link.Token == ref.SourceID && memoryWorkspaceKind(link) == ref.Kind {
 				return true
 			}
 		}
+	case MemoryWiki:
+		return slices.ContainsFunc(p.GlobalLinks, wikiMemoryRoot)
 	}
 	return false
+}
+
+func memorySourceStillRegistered(initial, current *model.Project, ref MemorySourceRef) bool {
+	return memorySourceRegistered(current, ref) &&
+		(ref.Kind != MemoryWiki || slices.Equal(initial.GlobalLinks, current.GlobalLinks))
 }
 
 func memoryWorkspaceKind(link model.WorkspaceLink) MemorySourceKind {
@@ -186,20 +256,26 @@ func (s *WorkbenchService) memoryRemote(ctx context.Context, who Actor, project 
 		text, version, err = memoryDocText(get, ref.SourceID)
 		citation = "https://www.feishu.cn/docx/" + ref.SourceID
 	case MemoryWiki:
-		node, e := im.GetWikiNode(ref.SourceID)
-		if e != nil || node.ObjType != "docx" || !feishu.ValidLinkToken(node.ObjToken) {
+		node, e := memoryWikiGet(get, ref.SourceID)
+		if e != nil || node.Kind != "docx" || !feishu.ValidLinkToken(node.Object) || !memoryWikiBinding(get, project.GlobalLinks, node) {
 			return "", "", "", ErrMemoryUnverified
 		}
-		text, version, err = memoryDocText(get, node.ObjToken)
+		text, version, err = memoryDocText(get, node.Object)
 		if err != nil {
 			return "", "", "", ErrMemoryUnverified
 		}
-		current, e := im.GetWikiNode(ref.SourceID)
-		if e != nil || current != node {
+		fresh, e := memoryWikiGet(get, ref.SourceID)
+		currentProject := s.GetProject(project.ID)
+		if e != nil || fresh != node || currentProject == nil || !memoryWikiBinding(get, currentProject.GlobalLinks, fresh) {
 			return "", "", "", ErrMemoryUnverified
 		}
 		citation = "https://www.feishu.cn/wiki/" + ref.SourceID
-		version = node.SpaceID + "\x00" + node.ObjToken + "\x00" + version
+		// Keep existing direct-node versions stable. Include the parent for
+		// discovered descendants so a move is seen as a version change.
+		version = node.Space + "\x00" + node.Object + "\x00" + version
+		if node.Parent != "" {
+			version += "\x00" + node.Parent
+		}
 	case MemoryConversation:
 		chat, _ := s.ProjectChat(project)
 		conv := s.GetConversation(ref.SourceID)
