@@ -2,6 +2,7 @@ package service
 
 import (
     "context"
+    "strings"
     "time"
 
     "ibpc-workbench/knowledge"
@@ -129,4 +130,23 @@ func (a memoryKnowledgeAuthority) Citations(ctx context.Context, source knowledg
         return nil, knowledge.ErrAccessDenied
     }
     return map[string]string{hit.RecordID: hit.URL}, nil
+}
+
+ 
+// ConservativeMemoryContentScreen is an additional deny-by-pattern gate on top
+// of memorySensitive. This is a minimum safeguard, not a DLP certification.
+// Production enablement still requires a reviewed enterprise content policy.
+func ConservativeMemoryContentScreen(ctx context.Context, projectID, openID, text string) (bool, error) {
+    if ctx.Err() != nil || projectID == "" || openID == "" || len(text) == 0 || len(text) > 32000 {
+        return false, nil
+    }
+    if memorySensitive.MatchString(text) {
+        return false, nil
+    }
+    for _, marker := range []string{"【机密】", "【保密】", "仅限个人", "严格保密", "禁止传播", "BEGIN OPENSSH PRIVATE KEY", "BEGIN RSA PRIVATE KEY"} {
+        if strings.Contains(text, marker) {
+            return false, nil
+        }
+    }
+    return true, nil
 }
