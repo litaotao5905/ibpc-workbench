@@ -6,10 +6,13 @@ import (
 	"errors"
 	"fmt"
 	"net/url"
+	"strconv"
 	"time"
 
 	"ibpc-workbench/model"
 )
+
+const knowledgeRecordPageSize = 200
 
 // FetchKnowledgeList reads the same Bitable fields and records as ListDataForViewer,
 // using only live personal-token requests. Revision is metadata, never an ACL proof.
@@ -19,7 +22,7 @@ func (b *BitableService) FetchKnowledgeList(ctx context.Context, appToken, table
 	var rev int64
 	// Table metadata may have a different permission from the fields and records.
 	// The latter must both be verified regardless of the revision's availability.
-	_, revisionErr := knowledgePages[model.BitableTableInfo](ctx, b.client, app, url.Values{"page_size": {"100"}}, false, func(items []model.BitableTableInfo) {
+	_, revisionErr := knowledgePages[model.BitableTableInfo](ctx, b.client, app, url.Values{"page_size": {"100"}}, 0, false, func(items []model.BitableTableInfo) {
 		for _, item := range items {
 			if item.TableID == tableID {
 				rev = item.Revision
@@ -30,19 +33,19 @@ func (b *BitableService) FetchKnowledgeList(ctx context.Context, appToken, table
 		rev = 0
 	}
 	var defs []bitableFieldItem
-	if _, err := knowledgePages[bitableFieldItem](ctx, b.client, table+"/fields", url.Values{"page_size": {"100"}}, false, func(items []bitableFieldItem) {
+	if _, err := knowledgePages[bitableFieldItem](ctx, b.client, table+"/fields", url.Values{"page_size": {"100"}}, 0, false, func(items []bitableFieldItem) {
 		defs = append(defs, items...)
 	}); err != nil {
 		return nil, err
 	}
 	fields := genericListFields(defs)
 	types := genericFieldTypes(fields)
-	query := url.Values{"page_size": {"200"}, "automatic_fields": {"true"}}
+	query := url.Values{"page_size": {strconv.Itoa(knowledgeRecordPageSize)}, "automatic_fields": {"true"}}
 	if viewID != "" {
 		query.Set("view_id", viewID)
 	}
 	records := []model.ListRecord{}
-	partial, err := knowledgePages[bitableRecordItem](ctx, b.client, table+"/records", query, firstPageOnly, func(items []bitableRecordItem) {
+	partial, err := knowledgePages[bitableRecordItem](ctx, b.client, table+"/records", query, knowledgeRecordPageSize, firstPageOnly, func(items []bitableRecordItem) {
 		for _, item := range items {
 			records = append(records, genericListRecord(item, types))
 		}
@@ -53,7 +56,7 @@ func (b *BitableService) FetchKnowledgeList(ctx context.Context, appToken, table
 	return &model.ListCache{Revision: rev, Fields: fields, Records: records, Partial: partial, LastSyncedAt: time.Now().UTC()}, nil
 }
 
-func knowledgePages[T any](ctx context.Context, client *Client, path string, query url.Values, firstPageOnly bool, consume func([]T)) (bool, error) {
+func knowledgePages[T any](ctx context.Context, client *Client, path string, query url.Values, recordPageSize int, firstPageOnly bool, consume func([]T)) (bool, error) {
 	tokens := make(map[string]bool)
 	for page := 0; page < maxBitablePages; page++ {
 		if err := ctx.Err(); err != nil {
@@ -66,7 +69,7 @@ func knowledgePages[T any](ctx context.Context, client *Client, path string, que
 		var response struct {
 			Code *int `json:"code"`
 			Data *struct {
-				HasMore   bool            `json:"has_more"`
+				HasMore   *bool           `json:"has_more"`
 				PageToken string          `json:"page_token"`
 				Items     json.RawMessage `json:"items"`
 			} `json:"data"`
@@ -78,16 +81,24 @@ func knowledgePages[T any](ctx context.Context, client *Client, path string, que
 			return false, errors.New("Feishu did not verify the requested page")
 		}
 		data := response.Data
-		if data.HasMore && (data.PageToken == "" || tokens[data.PageToken]) {
+		// Record coverage must be explicit even for a one-page response.
+		if recordPageSize > 0 && data.HasMore == nil {
+			return false, errors.New("Feishu did not report knowledge record coverage")
+		}
+		hasMore := data.HasMore != nil && *data.HasMore
+		if hasMore && (data.PageToken == "" || tokens[data.PageToken]) {
 			return false, errors.New("Feishu returned invalid knowledge pagination")
 		}
 		var items []T
 		if len(data.Items) == 0 || json.Unmarshal(data.Items, &items) != nil {
 			return false, errors.New("Feishu returned an invalid knowledge item list")
 		}
+		if recordPageSize > 0 && len(items) > recordPageSize {
+			return false, errors.New("Feishu exceeded the requested knowledge record page size")
+		}
 		consume(items)
-		if !data.HasMore || firstPageOnly {
-			return data.HasMore, ctx.Err()
+		if !hasMore || firstPageOnly {
+			return hasMore, ctx.Err()
 		}
 		tokens[data.PageToken] = true
 		query.Set("page_token", data.PageToken)

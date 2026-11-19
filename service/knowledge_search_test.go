@@ -8,6 +8,7 @@ import (
 	"io"
 	"net/http"
 	"reflect"
+	"strconv"
 	"strings"
 	"testing"
 	"time"
@@ -26,14 +27,19 @@ const (
 )
 
 type knowledgeFeishu struct {
-	rows      map[string][]model.ListRecord
-	fields    map[string][]string
-	revision  int
-	failCode  int
-	listReads int
-	afterCite func()
-	noLinks   bool
-	badPage   bool
+	rows          map[string][]model.ListRecord
+	fields        map[string][]string
+	revision      int
+	failCode      int
+	listReads     int
+	metadataReads int
+	citationReads int
+	afterCite     func()
+	noLinks       bool
+	badPage       bool
+	omitHasMore   bool
+	oversizedPage bool
+	retryAfter    func(recordRead int) string
 }
 
 func (f *knowledgeFeishu) response(t *testing.T, req *http.Request) (*http.Response, error) {
@@ -47,8 +53,10 @@ func (f *knowledgeFeishu) response(t *testing.T, req *http.Request) (*http.Respo
 	var data any
 	switch {
 	case strings.HasSuffix(req.URL.Path, "/tables"):
+		f.metadataReads++
 		data = map[string]any{"items": []any{map[string]any{"table_id": "tblKnowledge", "revision": f.revision}}}
 	case strings.HasSuffix(req.URL.Path, "/fields"):
+		f.metadataReads++
 		items := make([]any, 0, len(fields))
 		for _, field := range fields {
 			items = append(items, map[string]any{"field_name": field, "type": 1})
@@ -56,6 +64,15 @@ func (f *knowledgeFeishu) response(t *testing.T, req *http.Request) (*http.Respo
 		data = map[string]any{"items": items}
 	case strings.HasSuffix(req.URL.Path, "/records"):
 		f.listReads++
+		if f.retryAfter != nil {
+			if wait := f.retryAfter(f.listReads); wait != "" {
+				resp, err := knowledgeAPIResponse(http.StatusTooManyRequests, map[string]any{"code": 99991400})
+				if err == nil {
+					resp.Header.Set("Retry-After", wait)
+				}
+				return resp, err
+			}
+		}
 		if f.failCode != 0 {
 			return knowledgeAPIResponse(f.failCode, map[string]any{"code": 1254302, "msg": "unverified"})
 		}
@@ -63,20 +80,28 @@ func (f *knowledgeFeishu) response(t *testing.T, req *http.Request) (*http.Respo
 			t.Errorf("invalid record query: %v", req.URL.Query())
 		}
 		rows := f.rows[user]
-		hasMore := len(rows) > 200 && req.URL.Query().Get("page_token") == ""
-		pageToken := ""
-		if req.URL.Query().Get("page_token") == "next" {
-			rows = rows[200:]
+		start := 0
+		if cursor := req.URL.Query().Get("page_token"); cursor != "" {
+			offset, err := strconv.Atoi(cursor)
+			if err != nil || offset <= 0 || offset >= len(rows) {
+				return nil, fmt.Errorf("invalid record cursor %q", cursor)
+			}
+			start = offset
 		}
-		if hasMore {
-			rows = rows[:200]
-			pageToken = "next"
+		end := min(start+200, len(rows))
+		if f.oversizedPage {
+			end = len(rows)
 		}
-		if f.badPage {
-			hasMore, pageToken = true, ""
+		page := map[string]any{"items": rows[start:end]}
+		if !f.omitHasMore {
+			page["has_more"] = end < len(rows)
 		}
-		data = map[string]any{"items": rows, "has_more": hasMore, "page_token": pageToken}
+		if end < len(rows) && !f.badPage {
+			page["page_token"] = strconv.Itoa(end)
+		}
+		data = page
 	case strings.HasSuffix(req.URL.Path, "/records/batch_get"):
+		f.citationReads++
 		var body struct {
 			IDs    []string `json:"record_ids"`
 			Shared bool     `json:"with_shared_url"`
@@ -288,10 +313,7 @@ func TestKnowledgeSearchProjectAndFeatureBoundary(t *testing.T) {
 func TestKnowledgeSearchPartialAndIncrementalCoverage(t *testing.T) {
 	svc, source, fake := setupKnowledgeSearch(t)
 	search := svc.NewKnowledgeSearcher(allowKnowledgeFeature)
-	rows := make([]model.ListRecord, 201)
-	for i := range rows {
-		rows[i] = model.ListRecord{RecordID: fmt.Sprintf("rec%03d", i), Fields: map[string]string{"标题": fmt.Sprintf("Item %03d", i)}, LastModifiedTime: 1760000000000}
-	}
+	rows := knowledgeTestRows(201)
 	fake.rows[viewerKnowledgeA] = rows
 	scope := knowledgeScope(source)
 	run := func(text string) knowledge.Result {
@@ -341,4 +363,115 @@ func TestKnowledgeSearchPartialAndIncrementalCoverage(t *testing.T) {
 	fake.badPage = true
 	result, err = search.AuthorizedSearch(context.Background(), "default", viewerKnowledgeA, scope, knowledge.Query{})
 	requireKnowledgeDenied(t, result, err)
+}
+
+func knowledgeTestRows(count int) []model.ListRecord {
+	rows := make([]model.ListRecord, count)
+	for i := range rows {
+		rows[i] = model.ListRecord{
+			RecordID:         fmt.Sprintf("rec%05d", i),
+			Fields:           map[string]string{"标题": fmt.Sprintf("Item %03d", i)},
+			LastModifiedTime: 1760000000000,
+		}
+	}
+	return rows
+}
+
+func TestKnowledgeSearchFirstPageCoverageBoundary(t *testing.T) {
+	svc, source, fake := setupKnowledgeSearch(t)
+	search := svc.NewKnowledgeSearcher(allowKnowledgeFeature)
+	scope := knowledgeScope(source)
+	scope.FirstPageOnly = true
+	run := func() (knowledge.Result, error) {
+		return search.AuthorizedSearch(context.Background(), "default", viewerKnowledgeA, scope, knowledge.Query{Text: "Item 199"})
+	}
+	fake.rows[viewerKnowledgeA] = knowledgeTestRows(200)
+	result, err := run()
+	if err != nil || result.Coverage != knowledge.CoverageComplete || len(result.Sources) != 1 ||
+		result.Sources[0].Coverage != knowledge.CoverageComplete || len(result.Hits) != 1 || fake.listReads != 2 {
+		t.Fatalf("exactly 200 available records should have complete coverage: %+v, reads=%d, err=%v", result, fake.listReads, err)
+	}
+	fake.omitHasMore = true
+	result, err = run()
+	requireKnowledgeDenied(t, result, err)
+	fake.omitHasMore = false
+	fake.oversizedPage = true
+	fake.rows[viewerKnowledgeA] = knowledgeTestRows(201)
+	result, err = run()
+	requireKnowledgeDenied(t, result, err)
+}
+
+func TestKnowledgeSearchLargeListRequestBudget(t *testing.T) {
+	svc, source, fake := setupKnowledgeSearch(t)
+	search := svc.NewKnowledgeSearcher(allowKnowledgeFeature)
+	fake.rows[viewerKnowledgeA] = knowledgeTestRows(2001)
+	for _, tc := range []struct {
+		name          string
+		firstPageOnly bool
+		coverage      knowledge.Coverage
+		recordReads   int
+	}{
+		{"complete", false, knowledge.CoverageComplete, 22},
+		{"first page", true, knowledge.CoveragePartial, 2},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			scope := knowledgeScope(source)
+			scope.FirstPageOnly = tc.firstPageOnly
+			records, metadata, citations := fake.listReads, fake.metadataReads, fake.citationReads
+			start := time.Now()
+			result, err := search.AuthorizedSearch(context.Background(), "default", viewerKnowledgeA, scope, knowledge.Query{Fields: map[string]string{"标题": "Item 000"}})
+			elapsed := time.Since(start)
+			records, metadata, citations = fake.listReads-records, fake.metadataReads-metadata, fake.citationReads-citations
+			t.Logf("2001 records, in-process HTTP fixture: %s, %d record pages, %d metadata requests, %d citation requests", elapsed, records, metadata, citations)
+			if err != nil || result.Coverage != tc.coverage || len(result.Hits) != 1 || len(result.Sources) != 1 || result.Sources[0].Coverage != tc.coverage {
+				t.Fatalf("unexpected coverage or evidence: %+v, %v", result, err)
+			}
+			if records != tc.recordReads || metadata != 4 || citations != 1 {
+				t.Fatalf("unexpected request budget: record=%d metadata=%d citation=%d", records, metadata, citations)
+			}
+		})
+	}
+}
+
+func TestKnowledgeSearchRateLimitDuringRecheck(t *testing.T) {
+	for _, tc := range []struct {
+		name        string
+		retryAfter  string
+		recordReads int
+		allowed     bool
+	}{
+		{"recovers within retry budget", "0", 5, true},
+		{"retry-after exceeds budget", "60", 3, false},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			svc, source, fake := setupKnowledgeSearch(t)
+			search := svc.NewKnowledgeSearcher(allowKnowledgeFeature)
+			fake.rows[viewerKnowledgeA] = knowledgeTestRows(201)
+			run := func() (knowledge.Result, error) {
+				return search.AuthorizedSearch(context.Background(), "default", viewerKnowledgeA, knowledgeScope(source), knowledge.Query{Text: "Item 200"})
+			}
+			warm, err := run()
+			if err != nil || len(warm.Hits) != 1 {
+				t.Fatalf("could not prime authorized index: %+v, %v", warm, err)
+			}
+			before := fake.listReads
+			fake.retryAfter = func(recordRead int) string {
+				// Two pages succeed in the first pass. Throttle the second pass.
+				if recordRead == before+3 {
+					return tc.retryAfter
+				}
+				return ""
+			}
+			result, err := run()
+			if !tc.allowed {
+				requireKnowledgeDenied(t, result, err)
+			} else if err != nil || result.Coverage != knowledge.CoverageComplete || len(result.Hits) != 1 ||
+				result.Hits[0].RecordID != warm.Hits[0].RecordID {
+				t.Fatalf("retry did not deliver freshly verified evidence: %+v, %v", result, err)
+			}
+			if got := fake.listReads - before; got != tc.recordReads {
+				t.Fatalf("got %d record requests, want %d", got, tc.recordReads)
+			}
+		})
+	}
 }
