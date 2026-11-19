@@ -140,3 +140,21 @@ func TestMemoryRoutesUseAuthenticatedActorAndProject(t *testing.T) {
 	allowCitation = false
 	request(member, "default", http.MethodGet, sourcePath, "", http.StatusNotFound)
 }
+
+func TestMemoryReuseRoutesRejectMissingFeishuOAuth(t *testing.T) {
+	h, mux, cleanup := setupTestServer(t)
+	defer cleanup()
+	h.svc.ConfigureProjectMemory(func(project *service.WorkbenchService) knowledge.Searcher {
+		return project.NewMemoryKnowledgeSearcher()
+	}, service.ConservativeMemoryContentScreen)
+	for _, path := range []string{"/api/memory/reuse/insights", "/api/memory/reuse/config-center"} {
+		r := httptest.NewRequest(http.MethodPost, path, strings.NewReader(`{"query":"标准文档模板"}`))
+		r.Header.Set("Content-Type", "application/json")
+		w := httptest.NewRecorder()
+		mux.ServeHTTP(w, r)
+		if w.Code != http.StatusForbidden || !strings.Contains(w.Body.String(), service.ErrMemoryOAuth.Error()) ||
+			strings.Contains(w.Body.String(), "trusted") || strings.Contains(w.Body.String(), "partial") {
+			t.Fatalf("%s did not reject absent personal OAuth: %d %s", path, w.Code, w.Body.String())
+		}
+	}
+}

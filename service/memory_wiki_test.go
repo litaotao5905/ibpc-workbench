@@ -2,10 +2,13 @@ package service
 
 import (
 	"context"
+	"encoding/json"
 	"errors"
 	"fmt"
 	"net/http"
+	"net/url"
 	"slices"
+	"strconv"
 	"strings"
 	"testing"
 	"time"
@@ -221,8 +224,62 @@ func TestMemoryWikiDiscoveryStopsOnMalformedPagination(t *testing.T) {
 		}
 		return []byte(`{"code":0,"data":{"has_more":true,"page_token":"repeat","items":[]}}`), nil
 	}
-	budget := memoryWikiPageBudget
+	budget := wikiDiscoveryBudget{pages: memoryWikiPageBudget, nodes: memoryWikiNodeBudget}
 	if memoryWikiDescendants(get, memoryWikiRoot{space: "space1"}, &budget, func(memoryWikiNode) {}) || calls != 2 {
 		t.Fatalf("malformed page token was accepted or retried indefinitely: calls=%d", calls)
+	}
+}
+
+func TestMemoryWikiDiscoveryPageAndNodeBudgets(t *testing.T) {
+	for _, tc := range []struct{ pages, nodes, calls, seen int }{
+		{pages: memoryWikiPageBudget, nodes: 500, calls: memoryWikiPageBudget, seen: memoryWikiPageBudget * memoryWikiPageSize},
+		{pages: 50, nodes: memoryWikiNodeBudget, calls: memoryWikiNodeBudget / memoryWikiPageSize, seen: memoryWikiNodeBudget},
+	} {
+		budget := wikiDiscoveryBudget{pages: tc.pages, nodes: tc.nodes}
+		calls, seen := 0, 0
+		get := func(path string) ([]byte, error) {
+			calls++
+			uri, err := url.Parse(path)
+			if err != nil || uri.Query().Get("page_size") != strconv.Itoa(memoryWikiPageSize) ||
+				calls > 1 && uri.Query().Get("page_token") != strconv.Itoa(calls-1) {
+				t.Fatalf("invalid pagination request %s", path)
+			}
+			items := make([]memoryWikiNode, memoryWikiPageSize)
+			for i := range items {
+				items[i] = memoryWikiNode{SpaceID: "space1", Token: fmt.Sprintf("wik_node_%d_%d", calls, i), HasChild: true}
+			}
+			raw, err := json.Marshal(map[string]any{"code": 0, "data": map[string]any{
+				"items": items, "has_more": true, "page_token": strconv.Itoa(calls),
+			}})
+			return raw, err
+		}
+		if memoryWikiDescendants(get, memoryWikiRoot{space: "space1"}, &budget, func(memoryWikiNode) { seen++ }) ||
+			calls != tc.calls || seen != tc.seen {
+			t.Fatalf("budget %+v not enforced: pages=%d nodes=%d", tc, calls, seen)
+		}
+	}
+}
+
+func TestMemoryWikiDiscoveryTimeBudgetStopsFeishuBackoff(t *testing.T) {
+	s, _, member, _ := setupLiveMemoryReuse(t)
+	pages := 0
+	http.DefaultTransport = memoryTransport(func(req *http.Request) (*http.Response, error) {
+		if req.URL.Path == "/open-apis/wiki/v2/spaces/"+reuseWikiSpace {
+			return knowledgeAPIResponse(http.StatusOK, map[string]any{
+				"code": 0, "data": map[string]any{"space": map[string]string{"space_id": reuseWikiSpace}},
+			})
+		}
+		pages++
+		resp, err := knowledgeAPIResponse(http.StatusTooManyRequests, map[string]any{"code": 99991400})
+		resp.Header.Set("Retry-After", "4")
+		return resp, err
+	})
+	started := time.Now()
+	refs, partial, err := s.MemorySourceCatalogScoped(context.Background(), member, MemoryConfigFeature, knowledge.Scope{
+		SourceTypes: []knowledge.SourceType{knowledge.SourceType(MemoryWiki)},
+	})
+	elapsed := time.Since(started)
+	if err != nil || !partial || len(refs) != 0 || pages != 1 || elapsed >= 2*time.Second {
+		t.Fatalf("time budget: refs=%+v partial=%v pages=%d time=%v err=%v", refs, partial, pages, elapsed, err)
 	}
 }

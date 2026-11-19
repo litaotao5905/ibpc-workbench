@@ -4,13 +4,19 @@ import (
 	"context"
 	"net/url"
 	"slices"
+	"strconv"
+	"time"
 
 	"ibpc-workbench/feishu"
 	"ibpc-workbench/model"
 )
 
 const (
-	memoryWikiPageBudget = 64
+	memoryWikiPageBudget = 5
+	memoryWikiNodeBudget = 80
+	memoryWikiRootBudget = 6
+	memoryWikiPageSize   = 20
+	memoryWikiTimeBudget = 750 * time.Millisecond
 	memoryWikiMaxDepth   = 32
 )
 
@@ -52,11 +58,17 @@ func (s *WorkbenchService) memoryWikiCatalog(ctx context.Context, who Actor, pro
 	if len(roots) == 0 {
 		return nil, false
 	}
-	client, auth := s.memoryPersonalClient(ctx, who)
+	readContext := ctx
+	if len(ids) == 0 {
+		var cancel context.CancelFunc
+		readContext, cancel = context.WithTimeout(ctx, memoryWikiTimeBudget)
+		defer cancel()
+	}
+	client, auth := s.memoryPersonalClient(readContext, who)
 	if client == nil {
 		return nil, true
 	}
-	get := memoryPersonalGET(ctx, client)
+	get := memoryPersonalGET(readContext, client)
 	var refs []MemorySourceRef
 	partial := false
 	add := func(node memoryWikiNode) {
@@ -80,8 +92,13 @@ func (s *WorkbenchService) memoryWikiCatalog(ctx context.Context, who Actor, pro
 			add(node)
 		}
 	} else {
-		pages := memoryWikiPageBudget
-		for _, root := range roots {
+		budget := wikiDiscoveryBudget{pages: memoryWikiPageBudget, nodes: memoryWikiNodeBudget}
+		partial = len(roots) > memoryWikiRootBudget
+		for _, root := range roots[:min(len(roots), memoryWikiRootBudget)] {
+			if readContext.Err() != nil || budget.pages == 0 || budget.nodes == 0 {
+				partial = true
+				break
+			}
 			if root.node == "" {
 				if !memoryWikiSpaceAccessible(get, root.space) {
 					partial = true
@@ -93,13 +110,14 @@ func (s *WorkbenchService) memoryWikiCatalog(ctx context.Context, who Actor, pro
 					partial = true
 					continue
 				}
+				budget.nodes--
 				add(node)
 				if !node.HasChild {
 					continue
 				}
 				root.space = node.SpaceID
 			}
-			if !memoryWikiDescendants(get, root, &pages, add) {
+			if !memoryWikiDescendants(get, root, &budget, add) {
 				partial = true
 			}
 		}
@@ -107,10 +125,15 @@ func (s *WorkbenchService) memoryWikiCatalog(ctx context.Context, who Actor, pro
 	if ctx.Err() != nil || !s.memoryPersonalClientCurrent(who, auth) || !slices.Equal(roots, memoryWikiRoots(s.GetProject(project.ID))) {
 		return nil, true
 	}
-	return refs, partial
+	return refs, partial || readContext.Err() != nil
 }
 
-func memoryWikiDescendants(get memoryUserGet, root memoryWikiRoot, pages *int, add func(memoryWikiNode)) bool {
+type wikiDiscoveryBudget struct {
+	pages int
+	nodes int
+}
+
+func memoryWikiDescendants(get memoryUserGet, root memoryWikiRoot, budget *wikiDiscoveryBudget, add func(memoryWikiNode)) bool {
 	type branch struct {
 		node  string
 		depth int
@@ -126,25 +149,28 @@ func memoryWikiDescendants(get memoryUserGet, root memoryWikiRoot, pages *int, a
 			complete = false
 			continue
 		}
-		q := url.Values{"page_size": {"50"}}
+		q := url.Values{}
 		if parent.node != "" {
 			q.Set("parent_node_token", parent.node)
 		}
 		seenPages := make(map[string]bool)
 		for {
-			if *pages <= 0 {
+			if budget.pages == 0 || budget.nodes == 0 {
 				return false
 			}
-			*pages = *pages - 1
+			pageSize := min(memoryWikiPageSize, budget.nodes)
+			q.Set("page_size", strconv.Itoa(pageSize))
+			budget.pages--
 			var data struct {
 				Items     []memoryWikiNode `json:"items"`
 				HasMore   *bool            `json:"has_more"`
 				PageToken string           `json:"page_token"`
 			}
-			if err := memoryReadFeishu(get, rootPath+"?"+q.Encode(), &data); err != nil || data.HasMore == nil || len(data.Items) > 50 {
+			if err := memoryReadFeishu(get, rootPath+"?"+q.Encode(), &data); err != nil || data.HasMore == nil || len(data.Items) > pageSize {
 				complete = false
 				break
 			}
+			budget.nodes -= len(data.Items)
 			for _, node := range data.Items {
 				if node.SpaceID != root.space || (parent.node != "" && node.Parent != parent.node) ||
 					!feishu.ValidLinkToken(node.Token) || seen[node.Token] {

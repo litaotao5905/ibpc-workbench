@@ -4,6 +4,7 @@ import (
 	"context"
 	"io"
 	"net/http"
+	"time"
 
 	"ibpc-workbench/model"
 )
@@ -54,4 +55,21 @@ type memoryResponseBody struct {
 func (b memoryResponseBody) Close() error {
 	defer b.release()
 	return b.ReadCloser.Close()
+}
+
+// Only the request-scoped client has a caller deadline for retry backoff.
+func (c *Client) waitRetry(delay time.Duration) error {
+	transport, bounded := c.httpClient.Transport.(memoryRequestTransport)
+	if !bounded {
+		time.Sleep(delay)
+		return nil
+	}
+	timer := time.NewTimer(delay)
+	defer timer.Stop()
+	select {
+	case <-transport.ctx.Done():
+		return transport.ctx.Err()
+	case <-timer.C:
+		return nil
+	}
 }

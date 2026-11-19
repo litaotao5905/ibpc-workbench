@@ -81,9 +81,10 @@ type Query struct {
 }
 
 type Result struct {
-	Hits     []Chunk     `json:"hits"`
-	Sources  []SyncState `json:"sources"`
-	Coverage Coverage    `json:"coverage"`
+	Hits       []Chunk     `json:"hits"`
+	Sources    []SyncState `json:"sources"`
+	Coverage   Coverage    `json:"coverage"`
+	Unverified bool        `json:"sources_unverified,omitempty"` // At least one source failed live verification.
 }
 
 // Searcher accepts project and user IDs resolved by the authenticated server.

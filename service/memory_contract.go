@@ -8,6 +8,7 @@ import (
 	"time"
 	"unicode/utf8"
 
+	"ibpc-workbench/knowledge"
 	"ibpc-workbench/model"
 )
 
@@ -52,6 +53,7 @@ type MemoryEvidence struct {
 type MemoryContentScreen func(ctx context.Context, projectID, openID, text string) (bool, error)
 
 var (
+	ErrMemoryOAuth       = errors.New("飞书个人授权无效，请重新授权")
 	ErrMemoryDenied      = errors.New("没有记忆功能访问权限")
 	ErrMemoryMissing     = errors.New("记忆不存在或不可访问")
 	ErrMemoryConflict    = errors.New("记忆版本已变更或状态不允许此操作")
@@ -205,9 +207,11 @@ type TrustedMemory struct {
 }
 
 type MemoryReuseResult struct {
-	Knowledge []MemoryEvidence `json:"knowledge"`
-	Trusted   []TrustedMemory  `json:"trusted"`
-	Partial   bool             `json:"partial"`
+	Knowledge         []MemoryEvidence   `json:"knowledge"`
+	Trusted           []TrustedMemory    `json:"trusted"`
+	Partial           bool               `json:"partial"`
+	KnowledgeCoverage knowledge.Coverage `json:"knowledge_coverage"`
+	SourcesUnverified bool               `json:"sources_unverified"`
 }
 
 type MemoryTokenUsage struct {

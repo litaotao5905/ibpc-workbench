@@ -52,6 +52,9 @@ func TestKnowledgeAcceptanceDefaultProjectWith260Conversations(t *testing.T) {
 	transport := http.DefaultTransport
 	unrelatedReads := 0
 	http.DefaultTransport = knowledgeTransport(func(req *http.Request) (*http.Response, error) {
+		if req.URL.Path == "/open-apis/authen/v1/user_info" {
+			return knowledgeAPIResponse(http.StatusOK, map[string]any{"code": 0, "data": map[string]string{"open_id": actor.OpenID}})
+		}
 		if !strings.HasPrefix(req.URL.Path, "/open-apis/bitable/") {
 			unrelatedReads++
 			return knowledgeAPIResponse(http.StatusForbidden, map[string]any{"code": 1254302})
@@ -133,7 +136,7 @@ func TestKnowledgeScopedDiscoveryOmitsUnverifiedSourceButExactSearchDenies(t *te
 	}
 	scope.SourceIDs = nil
 	result, err = search.AuthorizedSearch(ctx, "default", viewerKnowledgeA, scope, query)
-	if err != nil || len(result.Hits) != 1 || len(result.Sources) != 1 ||
+	if err != nil || len(result.Hits) != 1 || len(result.Sources) != 1 || !result.Unverified ||
 		result.Sources[0].SourceID != source || result.Coverage != knowledge.CoveragePartial || deniedRequests == 0 {
 		t.Fatalf("broad search must omit unverified source and metadata: %+v, %v", result, err)
 	}

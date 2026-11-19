@@ -95,7 +95,7 @@ func (a knowledgeAuthority) Snapshot(ctx context.Context, source knowledge.Sourc
 		return knowledge.Snapshot{}, err
 	}
 	authProof := viewerScopeAuthFingerprint(auth)
-	cache, err := a.bitable(auth).FetchKnowledgeList(ctx, def.AppToken, def.TableID, def.ViewID, firstPageOnly)
+	cache, err := a.bitable(ctx, auth).FetchKnowledgeList(ctx, def.AppToken, def.TableID, def.ViewID, firstPageOnly)
 	if err != nil || cache == nil || cache.Fields == nil {
 		return knowledge.Snapshot{}, knowledge.ErrAccessDenied
 	}
@@ -111,7 +111,7 @@ func (a knowledgeAuthority) Citations(ctx context.Context, source knowledge.Sour
 	if err != nil {
 		return nil, err
 	}
-	return a.bitable(auth).FetchKnowledgeCitations(ctx, def.AppToken, def.TableID, recordIDs)
+	return a.bitable(ctx, auth).FetchKnowledgeCitations(ctx, def.AppToken, def.TableID, recordIDs)
 }
 
 func (a knowledgeAuthority) sourceAuth(ctx context.Context, source knowledge.SourceRef) (*model.ListDef, *model.FeishuUserAuth, error) {
@@ -128,11 +128,11 @@ func (a knowledgeAuthority) sourceAuth(ctx context.Context, source knowledge.Sou
 	return def, auth, nil
 }
 
-func (a knowledgeAuthority) bitable(auth *model.FeishuUserAuth) *feishu.BitableService {
+func (a knowledgeAuthority) bitable(ctx context.Context, auth *model.FeishuUserAuth) *feishu.BitableService {
 	// Clone with exactly the stored user's credentials, even if an HTTP guard
 	// currently holds actorMu with another Feishu identity.
 	s := a.service
-	return feishu.NewBitableService(s.client.CloneForActor(auth), s.cfg)
+	return feishu.NewBitableService(s.client.CloneForMemoryActor(ctx, auth), s.cfg)
 }
 
 func buildKnowledgeSnapshot(source knowledge.Source, def *model.ListDef, cache *model.ListCache, authProof [32]byte) (knowledge.Snapshot, error) {

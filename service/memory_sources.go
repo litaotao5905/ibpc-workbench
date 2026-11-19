@@ -3,6 +3,7 @@ package service
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"net/url"
 	"path/filepath"
 	"slices"
@@ -115,6 +116,9 @@ func (s *WorkbenchService) ReadMemorySource(ctx context.Context, who Actor, feat
 	} else {
 		text, citation, revision, err = s.memoryRemote(ctx, who, project, ref)
 	}
+	if errors.Is(err, ErrMemoryOAuth) {
+		return knowledge.Chunk{}, errors.Join(ErrMemoryUnverified, ErrMemoryOAuth)
+	}
 	if err != nil || !mem.contentSafe(ctx, who, text) {
 		return knowledge.Chunk{}, ErrMemoryUnverified
 	}
@@ -208,9 +212,15 @@ func (s *WorkbenchService) memoryBackground(id string) (string, string, error) {
 func (s *WorkbenchService) memoryRemote(ctx context.Context, who Actor, project *model.Project, ref MemorySourceRef) (string, string, string, error) {
 	client, auth := s.memoryPersonalClient(ctx, who)
 	if client == nil {
-		return "", "", "", ErrMemoryUnverified
+		return "", "", "", ErrMemoryOAuth
 	}
-	get := memoryPersonalGET(ctx, client)
+	var oauthFailed bool
+	request := memoryPersonalGET(ctx, client)
+	get := func(path string) ([]byte, error) {
+		raw, err := request(path)
+		oauthFailed = oauthFailed || memoryOAuthFailed(ctx, err)
+		return raw, err
+	}
 	var text, citation, version string
 	var err error
 	switch ref.Kind {
@@ -226,7 +236,13 @@ func (s *WorkbenchService) memoryRemote(ctx context.Context, who Actor, project 
 		if conv == nil || chat == "" || conv.ChatID != chat || !feishu.ValidLinkToken(conv.RootMessageID) || !feishu.ValidLinkToken(ref.RecordID) {
 			return "", "", "", ErrMemoryUnverified
 		}
-		text, version, err = memoryConversationText(get, feishu.NewIMService(client, s.cfg).IsInChat, chat, conv.RootMessageID, ref.RecordID)
+		im := feishu.NewIMService(client, s.cfg)
+		isMember := func(chatID string) (bool, error) {
+			ok, err := im.IsInChat(chatID)
+			oauthFailed = oauthFailed || memoryOAuthFailed(ctx, err)
+			return ok, err
+		}
+		text, version, err = memoryConversationText(get, isMember, chat, conv.RootMessageID, ref.RecordID)
 		current := s.GetConversation(ref.SourceID)
 		currentChat, _ := s.ProjectChat(s.GetProject(project.ID))
 		if current == nil || current.RootMessageID != conv.RootMessageID || current.ChatID != chat || currentChat != chat {
@@ -236,7 +252,10 @@ func (s *WorkbenchService) memoryRemote(ctx context.Context, who Actor, project 
 	default:
 		return "", "", "", ErrMemoryUnverified
 	}
-	if err != nil || ctx.Err() != nil || !s.memoryPersonalClientCurrent(who, auth) {
+	if oauthFailed || !s.memoryPersonalClientCurrent(who, auth) {
+		return "", "", "", ErrMemoryOAuth
+	}
+	if err != nil || ctx.Err() != nil {
 		return "", "", "", ErrMemoryUnverified
 	}
 	return text, citation, memoryDigest([]byte(version + "\x00" + text)), nil
@@ -270,7 +289,7 @@ func memoryPersonalGET(ctx context.Context, client *feishu.Client) memoryUserGet
 func memoryReadFeishu(get memoryUserGet, path string, data any) error {
 	raw, err := get(path)
 	if err != nil {
-		return ErrMemoryUnverified
+		return err
 	}
 	var envelope struct {
 		Code *int            `json:"code"`

@@ -627,7 +627,9 @@ func (c *Client) DoRequestWithToken(method, path string, body any, token string)
 		if delay > 5*time.Second {
 			return data, err
 		}
-		time.Sleep(delay)
+		if err := c.waitRetry(delay); err != nil {
+			return nil, err
+		}
 	}
 }
 

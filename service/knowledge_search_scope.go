@@ -26,7 +26,12 @@ func (a memoryKnowledgeAuthority) CandidateSources(ctx context.Context, projectI
 		}
 	}
 	if len(scope.SourceTypes) == 0 || slices.ContainsFunc(scope.SourceTypes, func(kind knowledge.SourceType) bool { return kind != knowledge.SourceList }) {
-		refs, partial, err := a.service.MemorySourceCatalogScoped(ctx, a.actor(openID), MemoryManageFeature, scope)
+		catalogScope := scope
+		if len(scope.SourceTypes) == 0 && len(scope.SourceIDs) == 0 {
+			catalogScope.SourceTypes = []knowledge.SourceType{knowledge.SourceType(MemoryWiki), knowledge.SourceType(MemoryDocx), knowledge.SourceType(MemoryBackground)}
+			catalog.Limited = a.service.ProjectChatID() != ""
+		}
+		refs, partial, err := a.service.MemorySourceCatalogScoped(ctx, a.actor(openID), MemoryManageFeature, catalogScope)
 		if err != nil {
 			return knowledge.CandidateCatalog{}, knowledge.ErrAccessDenied
 		}
@@ -41,12 +46,6 @@ func (a memoryKnowledgeAuthority) CandidateSources(ctx context.Context, projectI
 				ProjectID: projectID, OpenID: openID, SourceID: ref.SourceID, Type: knowledge.SourceType(ref.Kind),
 			}
 			if !scope.Includes(source) {
-				continue
-			}
-			// Chat history requires an explicit source type or ID. A general
-			// search must not open every conversation in the project.
-			if ref.Kind == MemoryConversation && len(scope.SourceTypes) == 0 && len(scope.SourceIDs) == 0 {
-				catalog.Limited = true
 				continue
 			}
 			catalog.Sources = append(catalog.Sources, knowledge.SourceRef{Source: source, Binding: knowledgeDigest(ref)})

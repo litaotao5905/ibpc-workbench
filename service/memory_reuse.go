@@ -2,19 +2,27 @@ package service
 
 import (
 	"context"
+	"errors"
 	"strings"
+	"time"
 
 	"ibpc-workbench/knowledge"
 )
 
-const memoryMaxReuseLimit = 20
+const (
+	memoryMaxReuseLimit    = 20
+	memoryReuseSourceLimit = 24
+	memoryReuseBudget      = 5 * time.Second
+	memoryDiscoveryBudget  = 900 * time.Millisecond
+	memoryReuseAuthRecheck = 650 * time.Millisecond
+)
 
 func memoryReuseFeature(feature MemoryFeature) bool {
 	return feature == MemoryInsightFeature || feature == MemoryConfigFeature
 }
 
-// Reuse returns authorized evidence and trusted project memories for an
-// explicitly chosen platform feature. Candidate and personal text are excluded.
+// Reuse checks confirmed memory dependencies before attempting knowledge
+// discovery. Each dependency is tied to the current viewer's source projection.
 func (s *MemoryService) Reuse(ctx context.Context, who Actor, feature MemoryFeature, query string, limit int) (MemoryReuseResult, error) {
 	if !memoryReuseFeature(feature) || len(query) > 512 || limit < 0 || limit > memoryMaxReuseLimit {
 		return MemoryReuseResult{}, ErrMemoryInvalid
@@ -30,96 +38,93 @@ func (s *MemoryService) Reuse(ctx context.Context, who Actor, feature MemoryFeat
 		limit = 10
 	}
 	query = strings.TrimSpace(query)
-	out := MemoryReuseResult{Knowledge: []MemoryEvidence{}, Trusted: []TrustedMemory{}}
-	var hits []MemoryEvidence
-	result, err := gateway.AuthorizedSearch(ctx, s.projectID, who.OpenID, knowledge.Scope{Feature: string(feature)}, knowledge.Query{Text: query, Limit: limit})
-	if err != nil {
-		out.Partial = true
-	} else {
-		hits = make([]MemoryEvidence, 0, len(result.Hits))
-		for _, hit := range result.Hits {
-			if evidence, ok := s.mapEvidence(who, hit); ok {
-				hits = append(hits, evidence)
-			} else {
-				out.Partial = true
-			}
+	work, cancel := context.WithTimeout(ctx, memoryReuseBudget)
+	defer cancel()
+
+	live, liveGateway := gateway.(memoryKnowledgeGateway)
+	var grant string
+	if liveGateway {
+		grant, err = live.authorizeReuse(work, s.projectID, who, feature)
+		if err != nil {
+			return MemoryReuseResult{}, err
 		}
-		out.Partial = out.Partial || result.Coverage != knowledge.CoverageComplete
 	}
+
 	data, err := s.read()
 	if err != nil {
 		return MemoryReuseResult{}, err
 	}
-	var matched []ProjectMemory
-	queryLower := strings.ToLower(query)
-	items := s.projectItems(data)
-	for len(items) > 0 && len(matched) < limit {
-		var candidates []ProjectMemory
-		var refs []MemorySourceRef
-		for len(items) > 0 && len(candidates) < limit-len(matched) {
-			if ctx.Err() != nil {
-				return MemoryReuseResult{}, ctx.Err()
-			}
-			item := items[0]
-			items = items[1:]
-			if item.Status != MemoryTrusted || !strings.Contains(strings.ToLower(item.Text), queryLower) ||
-				!validMemoryDependencies(item.Dependencies) || !s.contentSafe(ctx, who, item.Text) {
-				continue
-			}
-			candidates = append(candidates, item)
+	out := MemoryReuseResult{
+		Knowledge: []MemoryEvidence{}, Trusted: []TrustedMemory{}, KnowledgeCoverage: knowledge.CoveragePartial,
+	}
+	candidates := s.trustedReuseCandidates(work, who, data, query)
+	matched, proved, unverified, err := s.verifyTrustedReuse(work, who, feature, gateway, candidates, limit)
+	if err != nil {
+		return MemoryReuseResult{}, err
+	}
+	out.SourcesUnverified = unverified
+
+	// A successful live lookup already rechecks source access and version.
+	// On a miss, run a separate, short discovery of the non-Wiki sources.
+	// Other gateway implementations use the final shared proof for both
+	// discovery hits and their already-previewed dependencies.
+	if !liveGateway || len(matched) == 0 {
+		hits, coverage, unverified := s.discoverReuse(work, who, feature, gateway, query, limit, liveGateway)
+		out.KnowledgeCoverage = coverage
+		hitRefs, hitVersions, partial := s.selectHits(hits, limit)
+		out.SourcesUnverified = out.SourcesUnverified || partial || unverified
+		refs := append([]MemorySourceRef(nil), hitRefs...)
+		for _, item := range matched {
 			for _, dep := range item.Dependencies {
 				refs = append(refs, dep.MemorySourceRef)
 			}
 		}
-		if len(candidates) == 0 {
-			break
+		budget := memoryReuseSourceLimit
+		proved, err = s.proveSources(work, who, feature, gateway, refs, liveGateway, &budget)
+		if err != nil && !errors.Is(err, context.DeadlineExceeded) {
+			return MemoryReuseResult{}, err
 		}
-		// Candidates sharing a source use one scoped lookup in this batch.
-		// A final lookup still rechecks access before any evidence is returned.
-		preview, err := s.exactSources(ctx, who, feature, refs)
+		for _, ref := range hitRefs {
+			evidence, ok := proved[ref]
+			if !ok || evidence.Version != hitVersions[ref] {
+				out.SourcesUnverified = true
+				continue
+			}
+			out.Knowledge = append(out.Knowledge, evidence)
+		}
+	}
+
+	if liveGateway && (out.SourcesUnverified || len(matched) == 0 && out.KnowledgeCoverage != knowledge.CoverageComplete) {
+		// The search gateway may collapse inaccessible results into partial
+		// coverage. Check the current token to distinguish an OAuth failure.
+		authCtx, cancel := context.WithTimeout(ctx, memoryReuseAuthRecheck)
+		current, err := live.authorizeReuse(authCtx, s.projectID, who, feature)
+		cancel()
 		if err != nil {
 			return MemoryReuseResult{}, err
 		}
-		for _, item := range candidates {
-			if memoryDependenciesMatch(item.Dependencies, preview) {
-				matched = append(matched, item)
-			} else {
-				out.Partial = true
+		if current != grant {
+			return MemoryReuseResult{}, ErrMemoryDenied
+		}
+	}
+
+	err = s.update(ctx, who, feature, false, func(data *memoryDiskState) error {
+		if liveGateway {
+			current, err := live.authority.Authorize(ctx, s.projectID, who.OpenID, string(feature))
+			if err != nil || current != grant {
+				return ErrMemoryDenied
 			}
 		}
-	}
-	hitRefs, hitVersions, partial := s.selectHits(hits, limit)
-	out.Partial = out.Partial || partial
-	refs := append([]MemorySourceRef(nil), hitRefs...)
-	for _, item := range matched {
-		for _, dep := range item.Dependencies {
-			refs = append(refs, dep.MemorySourceRef)
-		}
-	}
-	// Raw hits and derived text from the same source must use the same final
-	// proof. A denial here also invalidates items verified earlier in this call.
-	proved, err := s.exactSources(ctx, who, feature, refs)
-	if err != nil {
-		return MemoryReuseResult{}, err
-	}
-	for _, ref := range hitRefs {
-		evidence, ok := proved[ref]
-		if !ok || evidence.Version != hitVersions[ref] {
-			out.Partial = true
-			continue
-		}
-		out.Knowledge = append(out.Knowledge, evidence)
-	}
-	err = s.update(ctx, who, feature, false, func(data *memoryDiskState) error {
 		for _, item := range currentProjectItems(*data, matched) {
 			if !memoryDependenciesMatch(item.Dependencies, proved) {
-				out.Partial = true
+				out.SourcesUnverified = true
 				continue
 			}
 			out.Trusted = append(out.Trusted, TrustedMemory{
 				ID: item.ID, Version: item.Version, Kind: item.Kind, Text: item.Text, Dependencies: item.Dependencies,
 			})
 		}
+		out.Partial = out.KnowledgeCoverage != knowledge.CoverageComplete || out.SourcesUnverified
 		s.audit(data, who, feature, MemoryAuditEvent{Action: "reuse", ResultCount: len(out.Knowledge) + len(out.Trusted), Partial: out.Partial})
 		return nil
 	})
@@ -127,6 +132,92 @@ func (s *MemoryService) Reuse(ctx context.Context, who Actor, feature MemoryFeat
 		return MemoryReuseResult{}, err
 	}
 	return out, nil
+}
+
+func (s *MemoryService) trustedReuseCandidates(ctx context.Context, who Actor, data memoryDiskState, query string) []ProjectMemory {
+	var candidates []ProjectMemory
+	query = strings.ToLower(query)
+	for _, item := range s.projectItems(data) {
+		if ctx.Err() != nil || len(candidates) == memoryMaxReuseLimit {
+			break
+		}
+		if item.Status == MemoryTrusted && strings.Contains(strings.ToLower(item.Text), query) &&
+			validMemoryDependencies(item.Dependencies) && s.contentSafe(ctx, who, item.Text) {
+			candidates = append(candidates, item)
+		}
+	}
+	return candidates
+}
+
+// Check another batch only when an unavailable dependency leaves room in the
+// result. Each attempt is scoped to the current reuse request.
+func (s *MemoryService) verifyTrustedReuse(ctx context.Context, who Actor, feature MemoryFeature, gateway knowledge.Searcher, candidates []ProjectMemory, limit int) ([]ProjectMemory, map[MemorySourceRef]MemoryEvidence, bool, error) {
+	_, live := gateway.(memoryKnowledgeGateway)
+	budget := memoryReuseSourceLimit
+	matched := make([]ProjectMemory, 0, limit)
+	proved := make(map[MemorySourceRef]MemoryEvidence)
+	attempted := make(map[MemorySourceRef]bool)
+	unverified := false
+	for len(candidates) > 0 && len(matched) < limit {
+		count := min(len(candidates), limit-len(matched))
+		batch := candidates[:count]
+		candidates = candidates[count:]
+		var refs []MemorySourceRef
+		for _, item := range batch {
+			for _, dep := range item.Dependencies {
+				if ref := dep.MemorySourceRef; !attempted[ref] {
+					refs = append(refs, ref)
+					attempted[ref] = true
+				}
+			}
+		}
+		fresh, err := s.proveSources(ctx, who, feature, gateway, refs, live, &budget)
+		if err != nil && !errors.Is(err, context.DeadlineExceeded) {
+			return nil, nil, false, err
+		}
+		for ref, evidence := range fresh {
+			proved[ref] = evidence
+		}
+		for _, item := range batch {
+			if memoryDependenciesMatch(item.Dependencies, proved) {
+				matched = append(matched, item)
+			} else {
+				unverified = true
+			}
+		}
+	}
+	return matched, proved, unverified, nil
+}
+
+func (s *MemoryService) discoverReuse(ctx context.Context, who Actor, feature MemoryFeature, gateway knowledge.Searcher, query string, limit int, liveGateway bool) ([]MemoryEvidence, knowledge.Coverage, bool) {
+	ctx, cancel := context.WithTimeout(ctx, memoryDiscoveryBudget)
+	defer cancel()
+	scope := knowledge.Scope{Feature: string(feature)}
+	if liveGateway {
+		scope.SourceTypes = []knowledge.SourceType{knowledge.SourceList, knowledge.SourceType(MemoryDocx), knowledge.SourceType(MemoryBackground)}
+		scope.FirstPageOnly = true
+	}
+	result, err := gateway.AuthorizedSearch(ctx, s.projectID, who.OpenID, scope, knowledge.Query{Text: query, Limit: limit})
+	if ctx.Err() != nil {
+		return nil, knowledge.CoveragePartial, false
+	}
+	if err != nil {
+		return nil, knowledge.CoveragePartial, errors.Is(err, knowledge.ErrAccessDenied)
+	}
+	coverage := knowledge.CoveragePartial
+	if result.Coverage == knowledge.CoverageComplete && (!liveGateway || !gateway.(memoryKnowledgeGateway).additionalDiscoverySources()) {
+		coverage = knowledge.CoverageComplete
+	}
+	hits := make([]MemoryEvidence, 0, len(result.Hits))
+	for _, hit := range result.Hits {
+		if evidence, ok := s.mapEvidence(who, hit); ok {
+			hits = append(hits, evidence)
+		} else {
+			coverage = knowledge.CoveragePartial
+			result.Unverified = true
+		}
+	}
+	return hits, coverage, result.Unverified
 }
 
 func (s *MemoryService) selectHits(hits []MemoryEvidence, limit int) ([]MemorySourceRef, map[MemorySourceRef]string, bool) {
