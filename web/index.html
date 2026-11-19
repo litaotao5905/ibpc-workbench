@@ -6,8 +6,9 @@
   <meta name="format-detection" content="telephone=no">
   <meta name="theme-color" content="#F3F4F6">
   <title>iBPC 开发工作台 - 百胜集团人才发展与蓝筹数字化系统</title>
-  <link rel="stylesheet" href="/style.css?v=20261119ticket2">
+  <link rel="stylesheet" href="/style.css?v=20261119memory2">
   <link rel="stylesheet" href="/mobile.css?v=20261115q78b">
+  <link rel="stylesheet" href="/project-memory.css?v=1">
   <link rel="stylesheet" href="/insights.css?v=20261115compact2">
   <link rel="icon" type="image/png" sizes="32x32" href="/favicon-yumchina.png?v=20261102yum">
   <link rel="icon" type="image/png" sizes="64x64" href="/icons/icon-64.png?v=20261102yum">
@@ -80,6 +81,14 @@
             </svg>
           </span>
           <span class="nav-label">系统配置</span>
+        </button>
+        <button class="nav-item" type="button" data-view="project-memory" data-tooltip="项目知识与记忆" aria-label="项目知识与记忆">
+          <span class="nav-icon" aria-hidden="true">
+            <svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round">
+              <path d="M12 5c-2-2-6-2-9-1v15c3-1 7-1 9 1 2-2 6-2 9-1V4c-3-1-7-1-9 1v15M6 8h3m6 0h3M6 12h3m6 0h3"/>
+            </svg>
+          </span>
+          <span class="nav-label">知识记忆</span>
         </button>
         <button class="nav-item insight-only" data-view="insights" data-tooltip="AI 项目洞察" aria-label="AI 项目洞察">
           <span class="nav-icon" aria-hidden="true">✦</span><span class="nav-label">AI 项目洞察</span>
@@ -607,6 +616,42 @@
 
       <!-- 视图 3: 个人配置 -->
       <!-- 视图：配置中心（问题49）——左侧配置清单与状态，右侧与 AI 对话；修改先生成提议，确认后生效 -->
+      <section id="viewProjectMemory" class="view-page" aria-labelledby="memoryPageTitle">
+        <header class="page-header">
+          <div class="header-title-group">
+            <h2 id="memoryPageTitle">项目知识与记忆</h2>
+            <p class="header-desc" data-memory-project></p>
+          </div>
+        </header>
+        <div class="memory-workspace">
+          <div class="memory-toolbar">
+            <div class="memory-tabs" role="group" aria-label="记忆范围">
+              <button class="btn btn-secondary" type="button" data-memory-mode="project" aria-pressed="true">项目记忆</button>
+              <button class="btn btn-secondary" type="button" data-memory-mode="personal" aria-pressed="false">个人记忆</button>
+            </div>
+            <div class="memory-actions">
+              <label class="memory-filter">状态<select data-memory-filter>
+                <option value="all">全部</option>
+                <option value="candidate">待审核</option>
+                <option value="trusted">已确认</option>
+              </select></label>
+              <button class="btn btn-secondary" type="button" data-memory-action="refresh" disabled>刷新</button>
+              <button class="btn btn-primary" type="button" data-memory-action="new" disabled>提交候选记忆</button>
+            </div>
+          </div>
+          <p class="memory-status" data-memory-status role="status" aria-live="polite"></p>
+          <div class="memory-list" data-memory-list></div>
+        </div>
+        <dialog class="memory-dialog" aria-labelledby="memoryDialogTitle">
+          <header>
+            <h3 id="memoryDialogTitle" data-memory-title>记忆详情</h3>
+            <button class="modal-close" type="button" data-memory-action="close" aria-label="关闭">&times;</button>
+          </header>
+          <p class="memory-dialog-status" data-memory-dialog-status role="status" aria-live="polite"></p>
+          <div class="memory-dialog-panel" data-memory-panel></div>
+        </dialog>
+      </section>
+
       <section id="viewConfigCenter" class="view-page">
         <div class="cc-layout">
           <aside class="cc-side" aria-label="配置清单">
@@ -1296,7 +1341,8 @@
     </button>
   </div>
   <script src="/ticket-assistant.js?v=20261119ticket2"></script>
-  <script src="/app.js?v=20261119ticket2"></script>
+  <script src="/project-memory.js?v=1"></script>
+  <script src="/app.js?v=20261119memory2"></script>
   <script src="/insights.js?v=20261115compact2"></script>
   <script src="/mobile.js?v=20261115q78b"></script>
   <dialog id="convSnapshotDialog" class="snap-dialog" aria-labelledby="convSnapshotTitle">
