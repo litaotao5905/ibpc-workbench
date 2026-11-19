@@ -6,6 +6,9 @@ import (
 	"strings"
 	"sync"
 	"time"
+	"unicode"
+
+	"ibpc-workbench/model"
 )
 
 // TicketSearchRequest carries the server-resolved scope mapped to A's
@@ -128,7 +131,7 @@ func (s *WorkbenchService) ticketSimilar(ctx context.Context, scope ticketScope,
 				hit.SourceID != scope.list.ID || !ticketEvidenceURL(hit.URL) {
 				continue
 			}
-			title := clipRunes(strings.TrimSpace(row[scope.list.TitleField]), 120)
+			title := scope.ticketEvidenceTitle(row)
 			reason := ticketSimilarityReason(title, message)
 			if title == "" {
 				title = "清单历史条目"
@@ -147,6 +150,46 @@ func (s *WorkbenchService) ticketSimilar(ctx context.Context, scope ticketScope,
 		return evidence, &TicketWarning{Code: "similar_search_partial", Message: "历史索引仅覆盖部分记录。"}
 	}
 	return evidence, nil
+}
+
+func (scope ticketScope) ticketEvidenceTitle(row map[string]string) string {
+	value := func(field model.ListField) string {
+		if cellKind(listFieldAsBitable(field)) != "text" {
+			return ""
+		}
+		text := strings.Map(func(r rune) rune {
+			if unicode.IsControl(r) || unicode.Is(unicode.Cf, r) {
+				return ' '
+			}
+			return r
+		}, row[field.Name])
+		return clipRunes(strings.Join(strings.Fields(text), " "), 120)
+	}
+	var primary, summary, firstText string
+	for _, field := range scope.visible.Fields {
+		title := value(field)
+		if title == "" {
+			continue
+		}
+		if field.Name == scope.list.TitleField {
+			return title
+		}
+		if field.Primary && primary == "" {
+			primary = title
+		}
+		if field.Name == scope.list.SummaryField {
+			summary = title
+		}
+		if firstText == "" && ListFieldEditable(field) {
+			firstText = title
+		}
+	}
+	for _, title := range []string{primary, summary, firstText} {
+		if title != "" {
+			return title
+		}
+	}
+	return ""
 }
 
 func ticketSimilarityReason(title, message string) string {

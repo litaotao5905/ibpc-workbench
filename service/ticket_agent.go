@@ -236,24 +236,7 @@ func (scope ticketScope) response(draft ticketDraft) TicketAgentResponse {
 		FieldChanges: map[string]string{}, Fields: maps.Clone(draft.Fields),
 		Questions: []TicketQuestion{}, Warnings: []TicketWarning{}, Evidence: []TicketEvidence{},
 	}
-	asked := make(map[string]bool)
-	for _, q := range draft.Questions {
-		if q.Field != "" {
-			value := draft.Fields[q.Field]
-			if value.Confirmed && strings.TrimSpace(value.Value) != "" {
-				if _, err := scope.normalize(scope.fields[q.Field], value.Value); err == nil {
-					continue
-				}
-			}
-		}
-		res.Questions = append(res.Questions, q)
-		asked[q.Field] = true
-	}
-	for _, name := range scope.required {
-		if strings.TrimSpace(draft.Fields[name].Value) == "" && !asked[name] {
-			res.Questions = append(res.Questions, TicketQuestion{Field: name, Message: "请补充" + name + "。"})
-		}
-	}
+	res.Questions = scope.responseQuestions(draft)
 	hasValue := false
 	for _, f := range scope.orderedFields {
 		v := draft.Fields[f.Name].Value
