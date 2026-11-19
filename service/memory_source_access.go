@@ -135,9 +135,7 @@ func (s *MemoryService) exactSources(ctx context.Context, who Actor, feature Mem
 		if ctx.Err() != nil {
 			return nil, ErrMemoryUnverified
 		}
-		result, err := gateway.AuthorizedSearch(ctx, s.projectID, who.OpenID,
-			knowledge.Scope{Feature: string(feature), SourceIDs: []string{source.SourceID}, SourceTypes: []knowledge.SourceType{knowledge.SourceType(source.Kind)}},
-			knowledge.Query{Limit: 100})
+		result, err := s.searchMemory(ctx, gateway, who, feature, MemoryReuseScope{SourceIDs: []string{source.SourceID}, SourceTypes: []MemorySourceKind{source.Kind}}, knowledge.Query{Limit: 100}, false)
 		if err != nil {
 			continue
 		}

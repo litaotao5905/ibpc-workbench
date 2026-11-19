@@ -6,6 +6,7 @@ import (
 	"io"
 	"net/http"
 	"strings"
+	"time"
 
 	"ibpc-workbench/service"
 )
@@ -26,6 +27,14 @@ func memoryDecode(r *http.Request, dst any) error {
 }
 
 func (h *Handler) handleMemory(w http.ResponseWriter, r *http.Request) {
+	// Leave time to send a JSON error before the server's 30s write deadline.
+	w.Header().Set("Content-Type", "application/json; charset=utf-8")
+	w.Header().Set("Cache-Control", "private, no-store")
+	http.TimeoutHandler(http.HandlerFunc(h.handleMemoryRequest), 25*time.Second,
+		`{"code":1,"msg":"记忆请求超时，请缩小范围后重试"}`).ServeHTTP(w, r)
+}
+
+func (h *Handler) handleMemoryRequest(w http.ResponseWriter, r *http.Request) {
 	w.Header().Set("Cache-Control", "private, no-store")
 	w.Header().Add("Vary", "Cookie")
 	w.Header().Add("Vary", "X-Workbench-Project")
@@ -189,9 +198,10 @@ func memoryReuseRequest(r *http.Request, mem *service.MemoryService, who service
 	var in struct {
 		Query string `json:"query"`
 		Limit int    `json:"limit"`
+		service.MemoryReuseScope
 	}
 	if err := memoryDecode(r, &in); err != nil {
 		return nil, err
 	}
-	return mem.Reuse(r.Context(), who, feature, in.Query, in.Limit)
+	return mem.ReuseScoped(r.Context(), who, feature, in.Query, in.Limit, in.MemoryReuseScope)
 }

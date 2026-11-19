@@ -16,7 +16,11 @@ func memoryReuseFeature(feature MemoryFeature) bool {
 // Reuse returns authorized evidence and trusted project memories for an
 // explicitly chosen platform feature. Candidate and personal text are excluded.
 func (s *MemoryService) Reuse(ctx context.Context, who Actor, feature MemoryFeature, query string, limit int) (MemoryReuseResult, error) {
-	if !memoryReuseFeature(feature) || len(query) > 512 || limit < 0 || limit > memoryMaxReuseLimit {
+	return s.ReuseScoped(ctx, who, feature, query, limit, MemoryReuseScope{})
+}
+
+func (s *MemoryService) ReuseScoped(ctx context.Context, who Actor, feature MemoryFeature, query string, limit int, scope MemoryReuseScope) (MemoryReuseResult, error) {
+	if !memoryReuseFeature(feature) || len(query) > 512 || limit < 0 || limit > memoryMaxReuseLimit || !scope.valid() {
 		return MemoryReuseResult{}, ErrMemoryInvalid
 	}
 	if err := s.authorize(who, feature, false); err != nil {
@@ -32,13 +36,13 @@ func (s *MemoryService) Reuse(ctx context.Context, who Actor, feature MemoryFeat
 	query = strings.TrimSpace(query)
 	out := MemoryReuseResult{Knowledge: []MemoryEvidence{}, Trusted: []TrustedMemory{}}
 	var hits []MemoryEvidence
-	result, err := gateway.AuthorizedSearch(ctx, s.projectID, who.OpenID, knowledge.Scope{Feature: string(feature)}, knowledge.Query{Text: query, Limit: limit})
+	result, err := s.searchMemory(ctx, gateway, who, feature, scope, knowledge.Query{Text: query, Limit: limit}, len(scope.SourceIDs) == 0)
 	if err != nil {
 		out.Partial = true
 	} else {
 		hits = make([]MemoryEvidence, 0, len(result.Hits))
 		for _, hit := range result.Hits {
-			if evidence, ok := s.mapEvidence(who, hit); ok {
+			if evidence, ok := s.mapEvidence(who, hit); ok && scope.allows(evidence.MemorySourceRef) {
 				hits = append(hits, evidence)
 			} else {
 				out.Partial = true
@@ -58,7 +62,7 @@ func (s *MemoryService) Reuse(ctx context.Context, who Actor, feature MemoryFeat
 		if item.Status != MemoryTrusted || !strings.Contains(strings.ToLower(item.Text), strings.ToLower(query)) {
 			continue
 		}
-		if s.contentSafe(ctx, who, item.Text) && s.verifyDependencies(ctx, who, feature, item.Dependencies) {
+		if reuseDependenciesInScope(item.Dependencies, scope) && s.contentSafe(ctx, who, item.Text) && s.verifyDependencies(ctx, who, feature, item.Dependencies) {
 			matched = append(matched, item)
 		}
 		if len(matched) == limit {
@@ -130,4 +134,13 @@ func (s *MemoryService) selectHits(hits []MemoryEvidence, limit int) ([]MemorySo
 		}
 	}
 	return refs, versions, partial
+}
+
+func reuseDependenciesInScope(deps []MemoryDependency, scope MemoryReuseScope) bool {
+	for _, dep := range deps {
+		if !scope.allows(dep.MemorySourceRef) {
+			return false
+		}
+	}
+	return len(deps) != 0
 }
