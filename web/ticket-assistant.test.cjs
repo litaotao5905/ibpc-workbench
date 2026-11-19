@@ -380,15 +380,24 @@ test('mismatched draft ID and stale GET version cannot replace a visible draft',
   }
 });
 
-test('first-turn connection loss warns and cannot check a draft without its ID', async () => {
+test('first-turn connection loss recovers by client_turn_id without duplicate Pi execution', async () => {
   const h = harness();
-  h.replies.push(() => { throw Error('连接中断'); }, first);
+  h.replies.push(() => { throw Error('连接中断'); }, () => response(2, {
+    client_turn_id: h.body(0).client_turn_id, turn_status: 'applied',
+    reply: '首轮在服务器上已经完成', evidence: [],
+  }));
   await h.send({message: '首轮'});
   assert.match(h.node('glAssistChat').textContent, /可能重复处理/);
-  h.click('仍要重试本轮');
+  h.click('检查服务端草稿');
   await tick();
   assert.equal(h.requests.length, 2);
-  assert.ok(h.requests.every(request => request.method === 'POST'));
+  assert.equal(h.requests[0].method, 'POST');
+  assert.equal(h.requests[1].method, 'GET');
+  assert.match(h.requests[1].path, /client_turn_id=/);
+  assert.ok(h.requests[1].path.includes(h.body(0).client_turn_id));
+  assert.equal(h.glEditState.draft.id, id);
+  assert.deepEqual([...h.storage.values()], [id]);
+  assert.equal(h.fields.get('产品').value, 'HR2.0');
   assert.equal(h.node('glAssistChat').children.filter(row => row.className.endsWith(' user')).length, 1);
 });
 
