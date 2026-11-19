@@ -256,3 +256,23 @@ func TestMemoryReuseBackfillsUnverifiedCandidates(t *testing.T) {
 		t.Fatalf("revoked newest memory blocked another trusted candidate: %+v %v", got, err)
 	}
 }
+
+ 
+// Regression for the real second-round acceptance question. The ranked memory
+// candidate must reach the live source proof; the query must not cause a full
+// Wiki-space or conversation crawl.
+func TestMemoryReuseChineseQuestionUsesTrustedWikiProof(t *testing.T) {
+	s, admin, member, fake := setupLiveMemoryReuse(t)
+	item := confirmLiveWikiMemory(t, s, admin)
+	fake.nodeReads, fake.rawReads, fake.listings, fake.conversations = 0, 0, 0, 0
+	query := "只读查询：项目经理查阅指南里提到的标准文档模板包含哪些内容？"
+	for _, feature := range []MemoryFeature{MemoryInsightFeature, MemoryConfigFeature} {
+		got, err := s.Memory().Reuse(context.Background(), member, feature, query, 4)
+		if err != nil || len(got.Trusted) != 1 || got.Trusted[0].ID != item.ID {
+			t.Fatalf("%s full Chinese question missed the trusted Wiki memory: %+v %v", feature, got, err)
+		}
+	}
+	if fake.listings != 0 || fake.conversations != 0 {
+		t.Fatalf("exact trusted reuse unexpectedly crawled Wiki or conversations: Wiki=%d conv=%d", fake.listings, fake.conversations)
+	}
+}
