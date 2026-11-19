@@ -90,3 +90,31 @@ func TestKnowledgeIndexRebuildAndInvalidation(t *testing.T) {
 		t.Fatal("invalidation left derived data in memory")
 	}
 }
+
+func TestKnowledgeIndexScopedReconciliation(t *testing.T) {
+	index := NewKnowledgeIndex()
+	listSource := knowledge.Source{ProjectID: "p", OpenID: "u", SourceID: "same", Type: knowledge.SourceList}
+	wikiSource := listSource
+	wikiSource.Type = "wiki"
+	for _, source := range []knowledge.Source{listSource, wikiSource} {
+		_, err := index.ApplyAndSearch(knowledge.Snapshot{
+			State: knowledge.SyncState{Source: source}, Grant: "grant", Binding: "binding",
+		}, knowledge.Query{})
+		if err != nil {
+			t.Fatal(err)
+		}
+	}
+	scope := knowledge.Scope{SourceIDs: []string{listSource.SourceID}, SourceTypes: []knowledge.SourceType{knowledge.SourceList}}
+	index.ReconcileScope("p", "u", "grant", scope, knowledge.CandidateCatalog{Limited: true})
+	if index.partitions[listSource] == nil || index.partitions[wikiSource] == nil {
+		t.Fatal("bounded catalog treated omitted partitions as deleted")
+	}
+	index.ReconcileScope("p", "u", "grant", scope, knowledge.CandidateCatalog{})
+	if index.partitions[listSource] != nil || index.partitions[wikiSource] == nil {
+		t.Fatal("complete scoped catalog did not evict only the deleted list")
+	}
+	index.ReconcileScope("p", "u", "changed", scope, knowledge.CandidateCatalog{})
+	if index.partitions[wikiSource] != nil {
+		t.Fatal("grant change left an unrelated old partition")
+	}
+}

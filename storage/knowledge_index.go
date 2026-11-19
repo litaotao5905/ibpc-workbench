@@ -35,7 +35,10 @@ type knowledgeDocument struct {
 	text  []string
 }
 
-var _ knowledge.Index = (*KnowledgeIndex)(nil)
+var (
+	_ knowledge.Index       = (*KnowledgeIndex)(nil)
+	_ knowledge.ScopedIndex = (*KnowledgeIndex)(nil)
+)
 
 func NewKnowledgeIndex() *KnowledgeIndex {
 	return &KnowledgeIndex{partitions: make(map[knowledge.Source]*list.Element)}
@@ -43,20 +46,35 @@ func NewKnowledgeIndex() *KnowledgeIndex {
 
 func (i *KnowledgeIndex) ApplyAndSearch(snapshot knowledge.Snapshot, query knowledge.Query) ([]knowledge.Chunk, error) {
 	i.mu.Lock()
-	defer i.mu.Unlock()
 	partition := i.update(snapshot)
-	terms := strings.Fields(strings.ToLower(query.Text))
-	hits := []knowledge.Chunk{}
-	for _, id := range partition.orderedIDs {
-		if len(hits) == query.Limit {
-			break
+	// Updates replace the map and ID slice rather than mutate their contents.
+	records, ids, revision := partition.records, partition.orderedIDs, partition.state.Version.Revision
+	i.mu.Unlock()
+	if query.Limit <= 0 {
+		return nil, nil
+	}
+	textQuery := parseKnowledgeQuery(query.Text)
+	type match struct {
+		id    string
+		score int
+	}
+	matches := make([]match, 0, min(query.Limit, len(ids)))
+	for _, id := range ids {
+		score, ok := records[id].match(textQuery, query.Fields)
+		if ok {
+			matches = append(matches, match{id, score})
+			if !textQuery.hasChinese() && len(matches) == query.Limit {
+				break
+			}
 		}
-		document := partition.records[id]
-		if !document.matches(terms, query.Fields) {
-			continue
-		}
-		chunk := document.chunk
-		chunk.Version.Revision = partition.state.Version.Revision
+	}
+	if textQuery.hasChinese() {
+		slices.SortStableFunc(matches, func(a, b match) int { return b.score - a.score })
+	}
+	hits := make([]knowledge.Chunk, 0, min(query.Limit, len(matches)))
+	for _, matched := range matches[:min(query.Limit, len(matches))] {
+		chunk := records[matched.id].chunk
+		chunk.Version.Revision = revision
 		chunk.Fields = maps.Clone(chunk.Fields)
 		hits = append(hits, chunk)
 	}
@@ -104,14 +122,32 @@ func (i *KnowledgeIndex) update(snapshot knowledge.Snapshot) *knowledgePartition
 
 // Reconcile evicts data for removed or rebound sources and outdated workbench grants.
 func (i *KnowledgeIndex) Reconcile(projectID, openID, grant string, current []knowledge.SourceRef) {
-	bindings := make(map[knowledge.Source]string, len(current))
-	for _, ref := range current {
+	i.ReconcileScope(projectID, openID, grant, knowledge.Scope{}, knowledge.CandidateCatalog{Sources: current})
+}
+
+func (i *KnowledgeIndex) ReconcileScope(projectID, openID, grant string, scope knowledge.Scope, catalog knowledge.CandidateCatalog) {
+	bindings := make(map[knowledge.Source]string, len(catalog.Sources))
+	for _, ref := range catalog.Sources {
 		bindings[ref.Source] = ref.Binding
 	}
 	i.prune(projectID, openID, func(p *knowledgePartition) bool {
-		binding, found := bindings[p.state.Source]
-		return found && p.grant == grant && p.binding == binding
+		if p.grant != grant {
+			return false
+		}
+		if binding, found := bindings[p.state.Source]; found {
+			return p.binding == binding
+		}
+		return catalog.Limited || !scope.Includes(p.state.Source)
 	})
+}
+
+func (i *KnowledgeIndex) InvalidateSource(source knowledge.Source) {
+	i.mu.Lock()
+	defer i.mu.Unlock()
+	if element := i.partitions[source]; element != nil {
+		delete(i.partitions, source)
+		i.recent.Remove(element)
+	}
 }
 
 func (i *KnowledgeIndex) Invalidate(projectID, openID string) {
@@ -127,18 +163,4 @@ func (i *KnowledgeIndex) prune(projectID, openID string, keep func(*knowledgePar
 			i.recent.Remove(element)
 		}
 	}
-}
-
-func (d knowledgeDocument) matches(terms []string, fields map[string]string) bool {
-	for name, value := range fields {
-		if actual, ok := d.chunk.Fields[name]; !ok || actual != value {
-			return false
-		}
-	}
-	for _, term := range terms {
-		if !slices.ContainsFunc(d.text, func(value string) bool { return strings.Contains(value, term) }) {
-			return false
-		}
-	}
-	return true
 }

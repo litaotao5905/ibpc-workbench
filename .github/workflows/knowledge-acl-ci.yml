@@ -9,7 +9,7 @@ permissions:
 
 jobs:
   knowledge-acl:
-    if: github.head_ref == 'feat/knowledge-core-acl'
+    if: github.head_ref == 'feat/knowledge-core-acl' || github.head_ref == 'feat/knowledge-search-round2'
     runs-on: ubuntu-latest
     timeout-minutes: 15
     steps:
@@ -19,7 +19,7 @@ jobs:
           go-version-file: go.mod
           cache: true
       - name: Knowledge ACL regression with race detector
-        run: go test -race -count=1 -run 'Knowledge|ExampleSearcher' ./...
+        run: go test -race -count=1 -run 'Knowledge|ExampleSearcher|Ticket|Memory' ./...
       - name: Full Go suite
         run: go test -count=1 ./...
       - name: Go vet
