@@ -8931,11 +8931,31 @@ function glAttachmentBody(values, extraEntries = []) {
   return body;
 }
 
-function aiFormChat(id, role, text) {
+function aiFormChat(id, role, text, tags = []) {
   const box = document.getElementById(id);
   const row = document.createElement('div');
   row.className = 'ai-form-message ' + role;
-  row.textContent = text;
+  if (box?.closest('.ai-assist-box')) {
+    const who = document.createElement('span');
+    who.className = 'ai-msg-role';
+    who.textContent = role === 'user' ? '我' : (role === 'error' ? '识别失败' : 'AI');
+    const body = document.createElement('div');
+    body.textContent = text;
+    row.append(who, body);
+    if (tags.length) {
+      const wrap = document.createElement('div');
+      wrap.className = 'ai-msg-tags';
+      for (const tag of tags) {
+        const chip = document.createElement('span');
+        chip.className = 'ai-msg-tag';
+        chip.textContent = tag;
+        wrap.append(chip);
+      }
+      row.append(wrap);
+    }
+  } else {
+    row.textContent = text;
+  }
   box.append(row);
   row.scrollIntoView({block: 'nearest'});
 }
@@ -8966,12 +8986,18 @@ async function glAssistEdit() {
       throw new Error(json.msg || 'AI 识别失败');
     }
     let filled = 0;
+    const filledNames = [];
     const fields = json.data?.fields || {};
     inputs.forEach((input, index) => {
       const name = input.dataset.gleditName;
       if (input.value !== before[index] || !Object.hasOwn(fields, name)) return;
       glSyncFieldInputValue(input, fields[name]);
       filled++;
+      filledNames.push(name);
+      const target = input.closest('.form-group') || input;
+      target.classList.remove('gl-ai-filled');
+      void target.offsetWidth;
+      target.classList.add('gl-ai-filled');
     });
     if (pendingSnap.length > 0) {
       const hadRightFiles = glEditState.files.length > 0;
@@ -8988,10 +9014,13 @@ async function glAssistEdit() {
     setStatusMessage(status, doneText, false);
     glEditState.history.push({role: 'user', content: text || '识别已添加的附件'}, {role: 'assistant', content: JSON.stringify({fields, reply: chatText})});
     glEditState.history = glEditState.history.slice(-18);
-    aiFormChat('glAssistChat', 'assistant', chatText);
+    aiFormChat('glAssistChat', 'assistant', chatText, filledNames.map(n => '已填 ' + n));
     document.getElementById('glAssistText').value = '';
   } catch (error) {
-    if (generation === glEditState.generation) setStatusMessage(status, error.message, true);
+    if (generation === glEditState.generation) {
+      setStatusMessage(status, '', false);
+      aiFormChat('glAssistChat', 'error', error.message);
+    }
   } finally {
     if (generation === glEditState.generation) btn.disabled = false;
   }
@@ -9180,8 +9209,14 @@ function bindGenericLists() {
     } catch (err) { showToast(err.message, 'error'); }
   });
   document.getElementById('glAssistRun')?.addEventListener('click', glAssistEdit);
+  document.getElementById('glAssistText')?.addEventListener('keydown', event => {
+    if (event.key === 'Enter' && (event.metaKey || event.ctrlKey) && !event.isComposing) {
+      event.preventDefault();
+      glAssistEdit();
+    }
+  });
   const inputFiles = document.getElementById('glAssistFiles');
-  const drop = document.getElementById('glAssistDrop');
+  const drop = document.getElementById('glAssistBox');
   document.getElementById('glAssistBrowse')?.addEventListener('click', () => inputFiles.click());
   inputFiles?.addEventListener('change', () => {
     glAddAttachments(inputFiles.files);
@@ -9194,6 +9229,7 @@ function bindGenericLists() {
     }
   });
   drop?.addEventListener('dragover', event => {
+    if (glEditState.recordId) return;
     event.preventDefault();
     drop.classList.add('is-dragover');
   });

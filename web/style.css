@@ -3164,6 +3164,31 @@ body:not(.is-project-mgr) .project-mgr-only { display: none !important; }
 .ai-form-message.user { background: #e8efff; margin-left: 24px; }
 .ai-form-message.assistant { margin-right: 24px; }
 #glAssistStatus { min-height: 1.5em; }
+/* AI 智能填单：对话 + 输入合成一个大交互框，消息统一左对齐 */
+#glEditDrawer .ai-form-conversation { gap: 8px; }
+.ai-assist-box { flex: 1; min-height: 0; display: flex; flex-direction: column; border: 1px solid #dbe2ec; border-radius: 12px; background: #fff; overflow: hidden; transition: border-color .15s, box-shadow .15s; }
+.ai-assist-box:focus-within, .ai-assist-box.is-dragover { border-color: var(--primary, #2563eb); box-shadow: 0 0 0 3px rgba(37, 99, 235, .12); }
+.ai-assist-box.is-dragover { background: #f5f8ff; }
+.ai-assist-box .ai-form-chat { padding: 14px 14px 4px; min-height: 120px; }
+.ai-assist-box .ai-form-chat:empty::before { content: attr(data-empty-hint); display: block; color: var(--text-3, #8b95a5); font-size: 13px; line-height: 1.7; }
+.ai-assist-box .ai-form-message { margin: 0 0 10px; padding: 0 0 0 10px; border-radius: 0; background: transparent; border-left: 3px solid #cbd5e1; line-height: 1.65; }
+.ai-assist-box .ai-form-message.user { margin-left: 0; border-left-color: var(--primary, #2563eb); }
+.ai-assist-box .ai-form-message.assistant { margin-right: 0; border-left-color: #10b981; }
+.ai-assist-box .ai-form-message.error { margin-right: 0; border-left-color: var(--danger, #dc2626); color: var(--danger-text, #b91c1c); }
+.ai-form-message .ai-msg-role { display: block; margin-bottom: 2px; font-size: 12px; font-weight: 600; color: var(--text-2, #5b6472); }
+.ai-form-message .ai-msg-tags { display: flex; flex-wrap: wrap; gap: 4px; margin-top: 6px; }
+.ai-form-message .ai-msg-tag { padding: 1px 8px; border-radius: 10px; background: #ecfdf5; color: #047857; font-size: 12px; white-space: nowrap; }
+.ai-assist-composer { border-top: 1px solid #eef1f5; padding: 8px 10px 10px; display: flex; flex-direction: column; gap: 6px; }
+.ai-assist-composer .gl-pending-previews:not([hidden]) { margin: 0; }
+.ai-form-layout .ai-assist-composer textarea { border: 0; outline: 0; box-shadow: none; resize: none; padding: 4px 2px; min-height: 64px; max-height: 200px; background: transparent; font: inherit; line-height: 1.6; }
+.ai-assist-toolbar { display: flex; align-items: center; gap: 8px; }
+.ai-assist-attach { display: flex; align-items: center; gap: 8px; flex: 0 0 auto; }
+.ai-assist-attach[hidden] { display: none; }
+.ai-assist-hint { font-size: 12px; color: var(--text-3, #8b95a5); }
+.ai-assist-toolbar #glAssistStatus { flex: 1; min-width: 0; min-height: 0; margin: 0; font-size: 12px; text-align: right; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.ai-assist-toolbar #glAssistRun { flex: 0 0 auto; }
+.ai-form-fields .gl-ai-filled { animation: glAiFilled 1.6s ease-out; }
+@keyframes glAiFilled { 0% { box-shadow: 0 0 0 3px rgba(16, 185, 129, .35); } 100% { box-shadow: 0 0 0 3px rgba(16, 185, 129, 0); } }
 .gl-attachment-preview img { cursor: zoom-in; }
 .conversation-summary-dialog { width: min(1100px, 94vw); max-width: 94vw; }
 .conversation-summary-dialog .ai-form-layout { height: min(65vh, 650px); }
