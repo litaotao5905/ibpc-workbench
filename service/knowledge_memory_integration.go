@@ -67,7 +67,9 @@ func (a memoryKnowledgeAuthority) sourceRef(ctx context.Context, source knowledg
         return MemorySourceRef{}, knowledge.ErrAccessDenied
     }
     who := a.actor(source.OpenID)
-    refs, err := a.service.MemorySourceCatalog(ctx, who, MemoryManageFeature)
+    refs, _, err := a.service.MemorySourceCatalogScoped(ctx, who, MemoryManageFeature, knowledge.Scope{
+        SourceIDs: []string{source.SourceID}, SourceTypes: []knowledge.SourceType{source.Type},
+    })
     if err != nil {
         return MemorySourceRef{}, knowledge.ErrAccessDenied
     }
