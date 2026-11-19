@@ -43,10 +43,11 @@ jobs:
         run: |
           node --check web/app.js
           node --check web/ticket-assistant.js
+          node --check web/project-memory.js
           node --check web/insights.js
           node --check web/mobile.js
-      - name: Ticket assistant browser-contract tests
-        run: node --test web/ticket-assistant.test.cjs
+      - name: Ticket and project memory browser-contract tests
+        run: node --test web/ticket-assistant.test.cjs scripts/project_memory_ui_check.test.cjs
       - name: Existing insights and chat layout smoke tests
         run: |
           node scripts/insights_layout_check.cjs
