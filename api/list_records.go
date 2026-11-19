@@ -118,7 +118,7 @@ func (h *Handler) handleListAIAssist(w http.ResponseWriter, r *http.Request, id 
 func isNewListRecordPath(path string) bool {
 	rest, ok := strings.CutPrefix(path, "/api/lists/")
 	id, action, found := strings.Cut(strings.Trim(rest, "/"), "/")
-	return ok && found && id != "" && (action == "records" || action == "ai-assist")
+	return ok && found && id != "" && (action == "records" || action == "ai-assist" || action == "ticket-agent")
 }
 
 func readListAttachments(w http.ResponseWriter, r *http.Request) ([]service.ListAttachment, error) {
