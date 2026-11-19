@@ -6,7 +6,7 @@
   <meta name="format-detection" content="telephone=no">
   <meta name="theme-color" content="#F3F4F6">
   <title>iBPC 开发工作台 - 百胜集团人才发展与蓝筹数字化系统</title>
-  <link rel="stylesheet" href="/style.css?v=20261119pi1">
+  <link rel="stylesheet" href="/style.css?v=20261119ticket2">
   <link rel="stylesheet" href="/mobile.css?v=20261115q78b">
   <link rel="stylesheet" href="/insights.css?v=20261115compact2">
   <link rel="icon" type="image/png" sizes="32x32" href="/favicon-yumchina.png?v=20261102yum">
@@ -1126,25 +1126,28 @@
         <section class="ai-form-conversation" aria-label="AI 填单对话">
           <h4>AI 智能填单</h4>
           <div id="glAssistBox" class="ai-assist-box">
-            <div id="glAssistChat" class="ai-form-chat" role="log" aria-live="polite" data-empty-hint="描述要提交的事项，或直接粘贴 / 拖入截图。AI 会参考本表历史记录和人员名单提取字段，识别后可以继续补充或纠正。"></div>
+            <div id="glAssistChat" class="ai-form-chat" role="log" aria-live="polite" data-empty-hint="描述要提交的事项，或粘贴、拖入截图。可以继续补充信息和纠正草稿。"></div>
             <div class="ai-assist-composer">
               <div id="glAssistPendingPreviews" class="gl-attachment-previews gl-pending-previews" hidden></div>
               <textarea id="glAssistText" rows="3" maxlength="8000" aria-label="描述事项或继续补充" placeholder="描述事项、补充或纠正，可粘贴截图（⌘/Ctrl + Enter 发送）"></textarea>
+              <p id="glAssistStatus" role="status"></p>
               <div class="ai-assist-toolbar">
                 <div id="glAssistDrop" class="ai-assist-attach">
                   <input type="file" id="glAssistFiles" multiple hidden>
                   <button type="button" class="btn btn-secondary btn-sm" id="glAssistBrowse">添加附件</button>
                   <span class="ai-assist-hint">最多 5 个，共 20 MB</span>
                 </div>
-                <p id="glAssistStatus" role="status"></p>
-                <button type="button" class="btn btn-primary btn-sm" id="glAssistRun">识别并填入</button>
+                <button type="button" class="btn btn-primary btn-sm" id="glAssistRun">发送</button>
               </div>
             </div>
           </div>
         </section>
-        <section class="ai-form-fields" aria-label="待填入字段">
-          <h4>待填入字段</h4>
-          <p class="text-weak">核对内容后保存到飞书，可直接修改字段。</p>
+        <section class="ai-form-fields" aria-label="提单草稿">
+          <h4>提单草稿</h4>
+          <p id="glTicketCoverage" class="text-weak"></p>
+          <p id="glTicketReview" role="status"></p>
+          <section id="glTicketValidation" aria-label="校验结果" hidden></section>
+          <section id="glTicketEvidence" aria-label="依据引用" hidden></section>
           <div id="glEditBody"></div>
           <div id="glAssistAttachments" hidden>
             <h4>附件</h4>
@@ -1155,10 +1158,19 @@
         </section>
       </div>
       <footer class="edit-drawer-foot">
-        <button type="button" class="btn btn-secondary" id="glEditCancel">取消</button>
-        <button type="button" class="btn btn-primary" id="glEditSave">保存</button>
+        <button type="button" class="btn btn-secondary" id="glEditDiscard" hidden>放弃草稿</button>
+        <button type="button" class="btn btn-secondary" id="glEditCancel">关闭</button>
+        <button type="button" class="btn btn-primary" id="glEditSave">确认并保存到飞书</button>
       </footer>
     </aside>
+
+    <dialog id="glTicketFilePreview" aria-labelledby="glTicketFileTitle">
+      <header class="file-preview-header">
+        <h3 id="glTicketFileTitle"></h3>
+        <form method="dialog"><button class="btn btn-secondary btn-sm" autofocus>关闭</button></form>
+      </header>
+      <pre id="glTicketFileText"></pre>
+    </dialog>
 
     <dialog id="filePreviewModal" aria-labelledby="filePreviewTitle">
       <div class="file-preview-header">
@@ -1283,7 +1295,8 @@
       <span id="convContextPinLabel">置顶会话</span>
     </button>
   </div>
-  <script src="/app.js?v=20261119pi1"></script>
+  <script src="/ticket-assistant.js?v=20261119ticket2"></script>
+  <script src="/app.js?v=20261119ticket2"></script>
   <script src="/insights.js?v=20261115compact2"></script>
   <script src="/mobile.js?v=20261115q78b"></script>
   <dialog id="convSnapshotDialog" class="snap-dialog" aria-labelledby="convSnapshotTitle">
