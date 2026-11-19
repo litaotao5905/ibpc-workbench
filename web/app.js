@@ -9235,24 +9235,33 @@ function glTicketRenderSnapshot(draft, request, response) {
 }
 
 async function glRestoreTicket(draft, turn = null) {
-  if (!glTicketInScope(draft) || !draft.id || draft.request || glEditState.saving) return;
+  const turnId = turn?.retryRequest?.clientTurnID || '';
+  if (!glTicketInScope(draft) || (!draft.id && !turnId) || draft.request || glEditState.saving) return;
   const request = glTicketRequest(draft);
   const active = () => glTicketInScope(draft) && draft.request === request;
   draft.request = request;
   glTicketControls(draft);
   glRenderTicketResult({}, []);
-  setStatusMessage('glAssistStatus', '正在读取服务端草稿…');
+  setStatusMessage('glAssistStatus', '正在核对服务端草稿与轮次状态…');
+  let query = '';
+  if (draft.id) query += 'draft_id=' + encodeURIComponent(draft.id);
+  if (turnId) query += (query ? '&' : '') + 'client_turn_id=' + encodeURIComponent(turnId);
   try {
-    const {status, json} = await apiFetch(glTicketEndpoint(draft) + '?draft_id=' + encodeURIComponent(draft.id), {
+    const {status, json} = await apiFetch(glTicketEndpoint(draft) + '?' + query, {
       projectId: draft.projectId, method: 'GET', cache: 'no-store',
     });
     if (!active()) return;
     if (status === 404) {
+      if (turn) {
+        turn.deliveryUnknown = false;
+        glTicketShowTurnError(draft, turn, '服务端未找到该轮次回执，可以使用原轮次编号重试。', false);
+        setStatusMessage('glAssistStatus', '');
+        return;
+      }
       ticketAssistant.remember(draft, '');
       draft.id = '';
       draft.serverRevision = 0;
       draft.restorePending = false;
-      if (turn) glTicketShowTurnError(draft, turn, '服务端草稿不可用。前一次执行结果仍无法确认。', false);
       setStatusMessage('glAssistStatus', '服务端草稿不可用。可以继续填写当前表单。', true);
       return;
     }
@@ -9262,7 +9271,22 @@ async function glRestoreTicket(draft, turn = null) {
     }
     const response = json.data;
     if (!response?.fields || typeof response.fields !== 'object' || Array.isArray(response.fields) ||
-        !glTicketAcceptVersion(draft, response, true)) throw new Error('无法确认服务端草稿的编号、版本或字段。');
+        (turnId && response.client_turn_id !== turnId) ||
+        !glTicketAcceptVersion(draft, response, true)) throw new Error('无法确认服务端草稿的轮次、编号、版本或字段。');
+    if (turn && response.turn_status === 'pending') {
+      turn.deliveryUnknown = true;
+      glTicketShowTurnError(draft, turn, '服务端仍在处理本轮，稍后可继续检查状态。', true);
+      setStatusMessage('glAssistStatus', '');
+      return;
+    }
+    if (turn && (response.turn_status === 'retryable' || response.turn_status === 'conflict')) {
+      turn.retryRequest = null;
+      turn.deliveryUnknown = false;
+      glTicketRenderSnapshot(draft, request, response);
+      glTicketShowTurnError(draft, turn, '本轮未应用。已恢复最新草稿，可使用新轮次编号重试。', false);
+      setStatusMessage('glAssistStatus', '');
+      return;
+    }
     const reopen = draft.restorePending;
     draft.restorePending = false;
     glTicketRenderSnapshot(draft, request, response);
@@ -9271,14 +9295,17 @@ async function glRestoreTicket(draft, turn = null) {
       glTicketShowQuestions(row, Array.isArray(response.questions) ? response.questions : [], draft, request);
       draft.lastReply = response.reply || '';
     }
-    if (turn) glTicketShowTurnError(draft, turn, '已取回服务端草稿。请核对是否已包含本轮结果，再决定是否重发。', false);
-    setStatusMessage('glAssistStatus', reopen ? '已恢复服务端草稿。上次未同步的内容和本地附件需重新添加。' : '');
+    if (turn) {
+      turn.deliveryUnknown = false;
+      turn.error?.remove();
+      draft.failedTurn = null;
+    }
+    setStatusMessage('glAssistStatus', reopen ? '已恢复服务端草稿。上次未同步的内容和本地附件需重新添加。' : '已从服务端核对并恢复本轮状态。');
   } catch (error) {
     if (!active()) return;
     setStatusMessage('glAssistStatus', error.message || '无法恢复服务端草稿。', true);
-    if (!turn) {
-      document.getElementById('glAssistStatus').append(glTicketButton('重试恢复', () => void glRestoreTicket(draft)));
-    }
+    if (turn) glTicketShowTurnError(draft, turn, '轮次状态查询失败，请稍后再次检查。', true);
+    else document.getElementById('glAssistStatus').append(glTicketButton('重试恢复', () => void glRestoreTicket(draft)));
   } finally {
     if (active()) {
       draft.request = null;
@@ -9286,7 +9313,6 @@ async function glRestoreTicket(draft, turn = null) {
     }
   }
 }
-
 function glRenderTicketResult(response, evidence) {
   const validation = document.getElementById('glTicketValidation');
   const messages = Array.isArray(response.warnings)
@@ -9359,7 +9385,8 @@ async function glTicketTransport(request, draft) {
   const url = '/api/lists/' + encodeURIComponent(draft.listId);
   const options = {projectId: draft.projectId, method: 'POST', timeout: 175000};
   if (!draft.legacy) {
-    const payload = ticketAssistant.payload(draft, request.message, request.values, request.manualFields);
+    const payload = request.serverPayload || ticketAssistant.payload(draft, request.message, request.values, request.manualFields, request.clientTurnID);
+    request.serverPayload = payload;
     const {status, json} = await apiFetch(glTicketEndpoint(draft), {
       ...options, body: ticketAssistant.body(payload, request.attachments),
     });
@@ -9440,7 +9467,10 @@ async function glAssistEdit({message = '', retry = false} = {}) {
   }
   turn.error?.remove();
   document.querySelectorAll('#glAssistChat [data-ticket-candidate]').forEach(button => { button.disabled = true; });
-  const request = {...glTicketRequest(draft), message: turn.message, attachments};
+  const request = retry && turn.retryRequest
+    ? turn.retryRequest
+    : {...glTicketRequest(draft), message: turn.message, attachments, clientTurnID: ticketAssistant.newId()};
+  turn.retryRequest = request;
   const attachmentRevision = draft.attachmentRevision;
   draft.request = request;
   glTicketControls(draft);
@@ -9457,11 +9487,20 @@ async function glAssistEdit({message = '', retry = false} = {}) {
     const {response, historyContent, conflict} = result;
     if (!glTicketInScope(draft) || draft.request !== request) return;
     turn.deliveryUnknown = !draft.legacy;
-    if (!response || (!draft.legacy && !glTicketAcceptVersion(draft, response))) {
+    if (!response || (!draft.legacy && (
+        (response.client_turn_id && response.client_turn_id !== request.clientTurnID) ||
+        !glTicketAcceptVersion(draft, response)
+      ))) {
       throw new Error('回复版本无法确认。');
     }
     turn.deliveryUnknown = false;
-    if (conflict) {
+    if (response.turn_status === 'pending') {
+      turn.deliveryUnknown = true;
+      glTicketShowTurnError(draft, turn, '服务端已经接收本轮但仍在处理，请检查服务端状态。', true);
+      return;
+    }
+    if (conflict || response.turn_status === 'conflict') {
+      turn.retryRequest = null;
       glTicketRenderSnapshot(draft, request, response);
       throw new Error('服务端草稿版本已更新，请核对草稿后重试本轮。');
     }
@@ -9471,9 +9510,10 @@ async function glAssistEdit({message = '', retry = false} = {}) {
     const unavailable = Array.isArray(response.warnings) && response.warnings.find(
       warning => warning?.code === 'agent_timeout' || warning?.code === 'agent_unavailable',
     );
-    if (unavailable) {
+    if (unavailable || response.turn_status === 'retryable') {
+      turn.retryRequest = null;
       glRenderTicketResult(response, []);
-      throw new Error(unavailable.message || 'AI 暂时不可用，请重试。');
+      throw new Error(unavailable?.message || 'AI 暂时不可用，使用新轮次编号重试。');
     }
     if (attachmentRevision !== draft.attachmentRevision) {
       setStatusMessage('glAssistStatus', '本轮发送后附件已变更，可按当前附件继续补充。');
