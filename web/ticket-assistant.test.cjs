@@ -165,13 +165,24 @@ test('three V2 turns, selectable candidate, version handoff and evidence', async
   await h.send({message: 'HR2.0 登录异常'});
   assert.equal(h.requests[0].projectId, 'p1');
   assert.match(h.requests[0].path, /\/ticket-agent$/);
-  assert.deepEqual(h.body(), {list_id: 'demo-list', message: 'HR2.0 登录异常', draft_revision: 0, current_fields: {}});
+  const firstTurn = h.body();
+  assert.match(firstTurn.client_turn_id, /^[0-9a-f-]{36}$/i);
+  assert.deepEqual({...firstTurn, client_turn_id: undefined}, {
+    list_id: 'demo-list', message: 'HR2.0 登录异常', draft_revision: 0,
+    current_fields: {}, client_turn_id: undefined,
+  });
   assert.match(h.fields.get('产品').meta.textContent, /待确认/);
   assert.match(h.node('glTicketEvidence').textContent, /历史登录问题待核实错误提示相同/);
   assert.match(h.node('glTicketValidation').textContent, /部分历史/);
   h.node('glAssistChat').descendants().find(el => el.textContent === '测试' && el.click).click();
   await tick();
-  assert.deepEqual(h.body(), {draft_id: id, list_id: 'demo-list', message: '环境：测试', draft_revision: 2, current_fields: {环境: '测试'}});
+  const secondTurn = h.body();
+  assert.match(secondTurn.client_turn_id, /^[0-9a-f-]{36}$/i);
+  assert.notEqual(secondTurn.client_turn_id, firstTurn.client_turn_id, 'each new turn has its own ID');
+  assert.deepEqual({...secondTurn, client_turn_id: undefined}, {
+    draft_id: id, list_id: 'demo-list', message: '环境：测试',
+    draft_revision: 2, current_fields: {环境: '测试'}, client_turn_id: undefined,
+  });
   assert.match(h.fields.get('环境').meta.textContent, /已确认/);
   await h.send({message: '不是 HR2.0，是 HR 门户'});
   assert.equal(h.body().draft_revision, 4);
@@ -299,12 +310,13 @@ test('reopening can retry a failed GET, with an expired draft returning to a bla
 test('unknown delivery checks GET before an explicit retry and keeps local edits', async () => {
   const h = harness();
   h.replies.push(first, () => { throw Error('网络连接失败'); }, () => response(4, {
+    client_turn_id: h.body(1).client_turn_id, turn_status: 'applied',
     field_changes: {}, reply: '失联期间服务端完成了回复', fields: {
       产品: {value: '旧值', confirmed: true},
       问题描述: {value: '服务端已处理', confirmed: false},
     },
     evidence: [],
-  }), () => response(6, {field_changes: {}, evidence: []}));
+  }));
   await h.send({message: '首轮'});
   h.manual(h.fields.get('产品'), '');
   await h.send({message: '卡住的一轮'});
@@ -316,10 +328,8 @@ test('unknown delivery checks GET before an explicit retry and keeps local edits
   assert.equal(h.fields.get('产品').value, '');
   assert.equal(h.fields.get('问题描述').value, '服务端已处理');
   assert.match(h.node('glAssistChat').textContent, /失联期间服务端完成了回复/);
-  h.click('仍要重试本轮');
-  await tick();
-  assert.equal(h.body().draft_revision, 4);
-  assert.deepEqual(h.body().current_fields, {产品: ''});
+  assert.match(h.requests[2].path, /client_turn_id=/);
+  assert.equal(h.requests.length, 3, 'confirmed applied turn must not replay POST');
   assert.equal(h.node('glAssistChat').children.filter(row => row.className.endsWith(' user')).length, 2);
 });
 
