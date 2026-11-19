@@ -9,7 +9,7 @@ permissions:
 
 jobs:
   knowledge-acl:
-    if: github.head_ref == 'feat/knowledge-core-acl' || github.head_ref == 'feat/knowledge-search-round2'
+    if: github.head_ref == 'feat/knowledge-core-acl' || github.head_ref == 'feat/knowledge-search-round2' || github.head_ref == 'feat/knowledge-relevance-round3'
     runs-on: ubuntu-latest
     timeout-minutes: 15
     steps:
@@ -24,3 +24,6 @@ jobs:
         run: go test -count=1 ./...
       - name: Go vet
         run: go vet ./...
+      - name: Trusted memory relevance benchmark
+        if: github.head_ref == 'feat/knowledge-relevance-round3'
+        run: go test -run '^$' -bench '^BenchmarkRankTrustedMemory5000$' -benchmem -benchtime=500ms ./knowledge

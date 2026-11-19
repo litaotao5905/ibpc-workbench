@@ -4,7 +4,6 @@ import (
 	"container/list"
 	"maps"
 	"slices"
-	"strings"
 	"sync"
 
 	"ibpc-workbench/knowledge"
@@ -53,7 +52,7 @@ func (i *KnowledgeIndex) ApplyAndSearch(snapshot knowledge.Snapshot, query knowl
 	if query.Limit <= 0 {
 		return nil, nil
 	}
-	textQuery := parseKnowledgeQuery(query.Text)
+	textQuery := knowledge.NewTextMatcher(query.Text)
 	type match struct {
 		id    string
 		score int
@@ -63,12 +62,12 @@ func (i *KnowledgeIndex) ApplyAndSearch(snapshot knowledge.Snapshot, query knowl
 		score, ok := records[id].match(textQuery, query.Fields)
 		if ok {
 			matches = append(matches, match{id, score})
-			if !textQuery.hasChinese() && len(matches) == query.Limit {
+			if !textQuery.HasChinese() && len(matches) == query.Limit {
 				break
 			}
 		}
 	}
-	if textQuery.hasChinese() {
+	if textQuery.HasChinese() {
 		slices.SortStableFunc(matches, func(a, b match) int { return b.score - a.score })
 	}
 	hits := make([]knowledge.Chunk, 0, min(query.Limit, len(matches)))
@@ -106,7 +105,7 @@ func (i *KnowledgeIndex) update(snapshot knowledge.Snapshot) *knowledgePartition
 				chunk.Fields = maps.Clone(chunk.Fields)
 				document = knowledgeDocument{chunk: chunk, text: make([]string, 0, len(chunk.Fields))}
 				for _, value := range chunk.Fields {
-					document.text = append(document.text, strings.ToLower(value))
+					document.text = append(document.text, knowledge.PrepareSearchText(value))
 				}
 			}
 			next[chunk.RecordID] = document
