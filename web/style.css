@@ -3189,6 +3189,9 @@ body:not(.is-project-mgr) .project-mgr-only { display: none !important; }
 .ticket-question button, .ticket-turn-error button { margin: 4px 6px 0 0; white-space: normal; text-align: left; }
 .ticket-turn-error { color: var(--danger-text, #b91c1c); }
 .ticket-turn-error button { display: block; }
+#glEditDiscard[hidden] { display: none; }
+#glEditDrawer .edit-drawer-foot { flex-wrap: wrap; }
+#glAssistStatus button { margin-inline-start: 6px; }
 #glTicketCoverage, #glTicketReview { margin: 0 0 8px; font-size: 13px; }
 #glTicketValidation, #glTicketEvidence {
   margin-bottom: 12px;

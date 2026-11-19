@@ -15,13 +15,17 @@ class Element {
     this.value = '';
     this.children = [];
     this.dataset = {};
-    this.classList = {toggle() {}};
+    this.classList = {toggle() {}, add() {}, remove() {}};
+    this.style = {};
     this.validity = {valid: true};
     this.options = [];
   }
   set textContent(value) { this.text = value; this.children = []; }
   get textContent() { return (this.text || '') + this.children.map(child => child.textContent ?? child).join(''); }
-  setAttribute() {}
+  setAttribute(name, value) { this[name] = value; }
+  focus() {}
+  showModal() { this.open = true; }
+  close() { this.open = false; }
   append(...nodes) {
     for (const node of nodes) if (node instanceof Element) node.parentElement = this;
     this.children.push(...nodes);
@@ -71,6 +75,7 @@ function harness() {
   const requests = [];
   const replies = [];
   const notices = [];
+  const storage = new Map();
   const nodes = new Map();
   const node = name => {
     if (!nodes.has(name)) nodes.set(name, new Element());
@@ -90,7 +95,7 @@ function harness() {
   node('glAttachmentField').options = [{value: '截图', index: 0}];
   node('glAttachmentField').value = '截图';
   const state = {currentProject: {id: 'p1'}, sessionUser: {open_id: 'u1'}};
-  const glEditState = {listId: 'demo-list', initial: {}, clientToken: '', pendingFiles: [], files: []};
+  const glEditState = {listId: 'demo-list', initial: {}, clientToken: '', saving: false, pendingFiles: [], files: []};
   const document = {
     createElement: tag => new Element(tag),
     getElementById: node,
@@ -106,31 +111,43 @@ function harness() {
   };
   const context = vm.createContext({
     crypto: webcrypto, URL, FormData, HTMLSelectElement: Select, document, apiFetch, state, glEditState,
+    sessionStorage: {getItem: key => storage.get(key), setItem: (key, value) => storage.set(key, value), removeItem: key => storage.delete(key)},
     gl: {id: 'other-list'}, glSyncFieldInputValue(input, value) { input.value = value; },
-    glCloseEdit() { glEditState.draft = null; },
+    imageViewer: {list: []}, FIELD_KIND_LABEL: {}, Option: class { constructor(_, value) { this.value = value; } },
+    requestAnimationFrame(callback) { callback(); },
+    glEditableFields: () => [...fields.keys()].map(name => ({name})),
+    glAttachmentFields: () => [{name: '截图'}],
+    glEditFieldKind: () => 'text', glInitialFieldValue: () => '', glFieldInputHTML: () => '', escapeHTML: value => value,
     handleNeedAuth() { return false; }, isSafeUrl() { return true; },
+    syncAfterRecordSave() {}, renderTaskDetailSidebar() {},
     showToast(message) { notices.push(message); },
   });
   // Evaluate the production drawer functions with a small DOM substitute. Browser
   // layout and native dialogs are covered by the separate browser repro steps.
   vm.runInContext(assistant + '\n' + drawer + '\n' + `
-    this.create = () => {
-      glEditState.draft = ticketAssistant.createDraft('demo-list', state.currentProject.id, 'u1', false);
+    this.create = (listId = 'demo-list') => {
       for (const input of glTicketFields()) {
-        glEditState.initial[input.dataset.gleditName] = input.value;
-        glEditState.draft.fields.set(input.dataset.gleditName, {value: input.value, revision: 0});
+        input.value = '';
+        input.meta.replaceChildren();
       }
+      glOpenEdit('', {id: listId, editable: true, name: '测试清单'}, {});
     };
     this.send = (opts) => glAssistEdit(opts);
     this.manual = (input, value) => { input.value = value; glConfirmTicketField(input); };
     this.save = () => glSaveEdit();
     this.addFiles = (files) => glAddAttachments(files);
     this.coverage = data => ticketAssistant.coverage(data);
-    this.glCloseEdit = () => { glEditState.draft = null; };
+    this.close = opts => glCloseEdit(opts);
+    this.preview = file => glPreviewTicketText(file);
   `, context);
   context.create();
   return {
-    ...context, fields, state, glEditState, node, requests, replies, notices,
+    ...context, fields, state, glEditState, node, requests, replies, notices, storage,
+    click(label, root = 'glAssistChat') {
+      const button = node(root).descendants().find(el => el.textContent === label && el.click);
+      assert.ok(button, 'Missing button: ' + label);
+      return button.click();
+    },
     body(index = requests.length - 1) {
       const body = requests[index].body;
       return JSON.parse(body instanceof FormData ? body.get('payload') : body);
@@ -186,49 +203,183 @@ test('late response cannot overwrite a field edited then cleared, or replace typ
   assert.deepEqual(h.body().current_fields, {产品: ''});
 });
 
-test('a reply from a previous project cannot touch the new drawer', async () => {
+for (const scope of ['user', 'project', 'list']) {
+  test('switching ' + scope + ' clears visible evidence and discards the late reply', async () => {
+    const h = harness();
+    let deliver;
+    h.replies.push(first, () => new Promise(resolve => { deliver = resolve; }));
+    await h.send({message: '旧范围第一轮'});
+    assert.match(h.node('glTicketEvidence').textContent, /历史登录问题/);
+    const waiting = h.send({message: '旧范围第二轮'});
+    h.glEditState.saving = true;
+    h.close({scopeChanged: true});
+    assert.equal(h.node('glTicketEvidence').hidden, true);
+    assert.doesNotMatch(h.node('glTicketEvidence').textContent, /历史登录问题/);
+    assert.equal(h.node('glAssistChat').children.length, 0);
+    h.glEditState.saving = false;
+    if (scope === 'project') h.state.currentProject = {id: 'p2'};
+    if (scope === 'user') h.state.sessionUser = {open_id: 'u2'};
+    h.create(scope === 'list' ? 'other-list' : 'demo-list');
+    h.manual(h.fields.get('产品'), '当前手填');
+    deliver(response(4));
+    await waiting;
+    assert.equal(h.fields.get('产品').value, '当前手填');
+    assert.equal(h.node('glTicketEvidence').hidden, true);
+    assert.equal(h.node('glAssistChat').children.length, 0);
+    assert.equal(h.glEditState.draft.serverRevision, 0);
+    assert.equal(h.requests.length, 2, 'the old scope ID must not trigger a GET');
+  });
+}
+
+test('reopening restores a validated GET snapshot without overwriting a concurrent local clear', async () => {
   const h = harness();
+  h.replies.push(first);
+  await h.send({message: '携带私人描述'});
+  assert.deepEqual([...h.storage.values()], [id]);
+  h.close();
   let deliver;
   h.replies.push(() => new Promise(resolve => { deliver = resolve; }));
-  const waiting = h.send({message: '旧项目需求'});
-  h.state.currentProject = {id: 'p2'};
   h.create();
-  h.node('glAssistChat').replaceChildren();
-  h.manual(h.fields.get('产品'), '新项目手填');
-  deliver(first());
-  await waiting;
-  assert.equal(h.fields.get('产品').value, '新项目手填');
-  assert.equal(h.node('glAssistChat').children.length, 0);
-  assert.equal(h.glEditState.draft.serverRevision, 0);
+  assert.equal(h.node('glAssistRun').disabled, true);
+  assert.equal(h.node('glEditSave').disabled, true);
+  assert.equal(h.requests[1].method, 'GET');
+  assert.equal(h.requests[1].projectId, 'p1');
+  assert.equal(h.requests[1].cache, 'no-store');
+  assert.equal(h.requests[1].path, '/api/lists/demo-list/ticket-agent?draft_id=' + id);
+  const product = h.fields.get('产品');
+  h.manual(product, '手工输入');
+  h.manual(product, '');
+  deliver(response(3, {
+    field_changes: {},
+    fields: {
+      产品: {value: '不能覆盖人工清空', confirmed: true},
+      问题描述: {value: '服务端草稿里的描述', confirmed: false},
+      环境: {value: '测试', confirmed: true},
+      不可编辑的字段: {value: '不得恢复', confirmed: false},
+    },
+    ready_to_submit: true,
+  }));
+  await tick();
+  assert.equal(product.value, '');
+  assert.equal(h.fields.get('问题描述').value, '服务端草稿里的描述');
+  assert.match(h.fields.get('问题描述').meta.textContent, /待确认/);
+  assert.match(h.fields.get('环境').meta.textContent, /已确认/);
+  assert.equal(h.node('glTicketEvidence').hidden, true, 'GET does not restore evidence');
+  assert.equal(h.node('glTicketValidation').textContent.includes('已通过'), false);
+  assert.equal(h.node('glEditSave').disabled, false);
+  assert.match(h.node('glAssistStatus').textContent, /已恢复服务端草稿/);
+  h.replies.push(() => response(5, {field_changes: {}, evidence: []}));
+  await h.send({message: '继续'});
+  assert.deepEqual(h.body().current_fields, {产品: ''});
+  assert.equal(h.body().draft_revision, 3);
+  h.close({discard: true});
+  assert.equal(h.storage.size, 0);
 });
 
-test('network failure, HTTP 409, and model timeout retry without duplicate chat rows', async () => {
+test('reopening can retry a failed GET, with an expired draft returning to a blank form', async () => {
   const h = harness();
-  h.replies.push(first, () => { throw Error('网络连接失败'); }, () => ({
-    status: 409, json: {code: 409, data: {...metadata.data, draft_revision: 5, field_changes: {}}},
+  h.replies.push(first, () => ({status: 403, json: {code: 403, msg: '无权恢复'}}),
+    () => ({status: 404, json: {code: 404, msg: '草稿不存在'}}));
+  await h.send({message: '首轮'});
+  h.close();
+  h.create();
+  await tick();
+  assert.equal(h.node('glEditSave').disabled, true);
+  assert.equal(h.node('glTicketEvidence').hidden, true);
+  assert.match(h.node('glAssistStatus').textContent, /无权恢复/);
+  h.click('重试恢复', 'glAssistStatus');
+  await tick();
+  assert.equal(h.requests.length, 3);
+  assert.equal(h.requests[2].method, 'GET');
+  assert.equal(h.fields.get('产品').value, '');
+  assert.equal(h.storage.size, 0);
+  assert.equal(h.node('glEditSave').disabled, false);
+});
+
+test('unknown delivery checks GET before an explicit retry and keeps local edits', async () => {
+  const h = harness();
+  h.replies.push(first, () => { throw Error('网络连接失败'); }, () => response(4, {
+    field_changes: {}, reply: '失联期间服务端完成了回复', fields: {
+      产品: {value: '旧值', confirmed: true},
+      问题描述: {value: '服务端已处理', confirmed: false},
+    },
+    evidence: [],
+  }), () => response(6, {field_changes: {}, evidence: []}));
+  await h.send({message: '首轮'});
+  h.manual(h.fields.get('产品'), '');
+  await h.send({message: '卡住的一轮'});
+  assert.match(h.node('glAssistChat').textContent, /可能重复处理/);
+  h.click('检查服务端草稿');
+  await tick();
+  assert.equal(h.requests[2].method, 'GET');
+  assert.equal(h.requests.length, 3, 'GET never automatically replays a POST');
+  assert.equal(h.fields.get('产品').value, '');
+  assert.equal(h.fields.get('问题描述').value, '服务端已处理');
+  assert.match(h.node('glAssistChat').textContent, /失联期间服务端完成了回复/);
+  h.click('仍要重试本轮');
+  await tick();
+  assert.equal(h.body().draft_revision, 4);
+  assert.deepEqual(h.body().current_fields, {产品: ''});
+  assert.equal(h.node('glAssistChat').children.filter(row => row.className.endsWith(' user')).length, 2);
+});
+
+test('HTTP 409 reconciles the snapshot and model timeout preserves the same retry row', async () => {
+  const h = harness();
+  h.replies.push(first, () => ({
+    status: 409, json: {code: 409, data: {...metadata.data, draft_revision: 5, field_changes: {},
+      fields: {产品: {value: '服务端值', confirmed: true}, 环境: {value: '生产', confirmed: true}},
+    }},
   }), () => response(6, {
     warnings: [{code: 'agent_timeout', message: '模型超时'}], field_changes: {},
   }), () => response(8, {field_changes: {}, questions: [], warnings: []}));
   await h.send({message: '首轮'});
   h.manual(h.fields.get('产品'), '我手填的产品');
-  h.node('glAssistText').value = '卡住的一轮';
-  await h.send();
-  assert.match(h.node('glAssistChat').textContent, /草稿已保留/);
-  const retry = () => h.node('glAssistChat').descendants().find(el => el.textContent === '重试本轮' && el.click).click();
-  retry();
-  await tick();
+  await h.send({message: '冲突的一轮'});
   assert.match(h.node('glAssistChat').textContent, /草稿版本已更新/);
-  assert.deepEqual(h.body().current_fields, {产品: '我手填的产品'});
-  retry();
+  assert.equal(h.fields.get('产品').value, '我手填的产品');
+  assert.equal(h.fields.get('环境').value, '生产');
+  assert.equal(h.fields.get('问题描述').value, '', 'removed server field is cleared');
+  assert.equal(h.node('glTicketEvidence').hidden, true);
+  h.click('重试本轮');
   await tick();
   assert.equal(h.body().draft_revision, 5);
+  assert.deepEqual(h.body().current_fields, {产品: '我手填的产品'});
   assert.match(h.node('glAssistChat').textContent, /模型超时/);
-  retry();
+  h.click('重试本轮');
   await tick();
   assert.equal(h.body().draft_revision, 6);
   assert.deepEqual(h.body().current_fields, {});
-  assert.equal(h.fields.get('产品').value, '我手填的产品');
   assert.equal(h.node('glAssistChat').children.length, 4);
+});
+
+test('mismatched draft ID and stale GET version cannot replace a visible draft', async () => {
+  const h = harness();
+  h.replies.push(first, () => { throw Error('连接中断'); }, () => response(4, {
+    draft_id: 'other-draft', fields: {产品: {value: '其他草稿的值', confirmed: true}},
+  }), () => response(1, {fields: {产品: {value: '过期值', confirmed: true}}}));
+  await h.send({message: '首轮'});
+  await h.send({message: '连接中断的一轮'});
+  for (let i = 0; i < 2; i++) {
+    h.click('检查服务端草稿');
+    await tick();
+    assert.match(h.node('glAssistStatus').textContent, /无法确认服务端草稿/);
+    assert.equal(h.fields.get('产品').value, 'HR2.0');
+    assert.equal(h.glEditState.draft.serverRevision, 2);
+    assert.equal(h.node('glTicketEvidence').hidden, true);
+    assert.deepEqual([...h.storage.values()], [id]);
+  }
+});
+
+test('first-turn connection loss warns and cannot check a draft without its ID', async () => {
+  const h = harness();
+  h.replies.push(() => { throw Error('连接中断'); }, first);
+  await h.send({message: '首轮'});
+  assert.match(h.node('glAssistChat').textContent, /可能重复处理/);
+  h.click('仍要重试本轮');
+  await tick();
+  assert.equal(h.requests.length, 2);
+  assert.ok(h.requests.every(request => request.method === 'POST'));
+  assert.equal(h.node('glAssistChat').children.filter(row => row.className.endsWith(' user')).length, 1);
 });
 
 test('multipart preserves files for manual save and reuses client_token after failure', async () => {
@@ -259,6 +410,22 @@ test('multipart preserves files for manual save and reuses client_token after fa
   assert.equal(firstSave.get('attachment_field'), '截图');
 });
 
+test('a double-click sends one save and a successful save forgets its draft pointer', async () => {
+  const h = harness();
+  let deliver;
+  h.replies.push(first, () => new Promise(resolve => { deliver = resolve; }));
+  await h.send({message: '首轮'});
+  const saving = h.save();
+  await h.save();
+  assert.equal(h.requests.length, 2);
+  assert.equal(h.requests[1].path, '/api/lists/demo-list/records');
+  assert.match(h.body().client_token, /^[0-9a-f-]{36}$/);
+  deliver({status: 200, json: {code: 0, data: {record: {record_id: 'record-1'}}}});
+  await saving;
+  assert.equal(h.storage.size, 0);
+  assert.equal(h.glEditState.draft, null);
+});
+
 test('only the baseline unsupported-action response falls back to ai-assist', async () => {
   const h = harness();
   h.replies.push(() => ({status: 403, json: {code: 403, msg: '无权访问'}}));
@@ -274,10 +441,29 @@ test('only the baseline unsupported-action response falls back to ai-assist', as
   assert.deepEqual(h.body(), {text: '兼容旧版本', history: []});
 });
 
-test('coverage distinguishes exact 200 partial, browser cache, and complete data', () => {
+test('text attachment preview is scoped and renders file markup as plain text', async () => {
   const h = harness();
+  await h.preview(new File(['<b>日志</b>'], 'log.txt', {type: 'text/plain'}));
+  assert.equal(h.node('glTicketFilePreview').open, true);
+  assert.equal(h.node('glTicketFileText').textContent, '<b>日志</b>');
+  let deliver;
+  const delayed = {name: 'late.txt', size: 5, slice: () => ({text: () => new Promise(resolve => { deliver = resolve; })})};
+  const opening = h.preview(delayed);
+  h.close({scopeChanged: true});
+  deliver('上一用户的日志');
+  await opening;
+  assert.equal(h.node('glTicketFilePreview').open, false);
+  assert.equal(h.node('glTicketFileText').textContent, '');
+});
+
+test('coverage only describes a verified current list and leaves exactly 200 uncertain', () => {
+  const h = harness();
+  const synced = {partial: false, last_synced_at: '2026-11-19T04:00:00Z', syncing: false};
   assert.match(h.coverage({partial: true, records: Array(200)}), /仅同步前 200 条/);
-  assert.match(h.coverage({cached_preview: true, partial: false}), /待核实/);
-  assert.match(h.coverage({partial: false, syncing: false}), /完整同步/);
-  assert.match(h.coverage({}), /待核实/);
+  assert.match(h.coverage({cached_preview: true, ...synced, records: Array(4)}), /待核实/);
+  assert.match(h.coverage({...synced, records: Array(200)}), /待核实/);
+  assert.match(h.coverage({...synced, last_synced_at: null, records: Array(4)}), /待核实/);
+  assert.match(h.coverage({...synced, last_synced_at: '0001-01-01T00:00:00Z', records: Array(4)}), /待核实/);
+  assert.match(h.coverage({...synced, records: Array(4), last_error: 'sync failed'}), /待核实/);
+  assert.match(h.coverage({...synced, records: Array(4)}), /当前清单的可见记录已同步完成.*项目知识覆盖范围待核实/);
 });

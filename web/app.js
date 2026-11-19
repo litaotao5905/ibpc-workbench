@@ -1385,7 +1385,7 @@ function switchView(viewName, opts = {}) {
   }
   if (viewName === 'project-settings' && !document.body.classList.contains('is-project-mgr')) viewName = hasProjects ? 'tasks' : 'no-project';
   if (viewName === 'system-settings' && state.sessionUser?.role !== 'admin') viewName = hasProjects ? 'tasks' : 'no-project';
-  if (glEditState.listId && viewName !== listView(glDef(glEditState.listId))) glCloseEdit();
+  if (glEditState.listId && viewName !== 'list:' + glEditState.listId) glCloseEdit({scopeChanged: true});
   state.currentView = viewName;
   document.querySelectorAll('.sidebar-menu .nav-item').forEach(item => {
     item.classList.toggle('active', item.dataset.view === viewName);
@@ -7589,12 +7589,16 @@ async function testBitableAuth() {
 async function loadSession() {
   try {
     const { ok, status, json } = await apiFetch('/api/auth/me');
-    if (status === 401 && json.need_login === true) return false;
+    if (status === 401 && json.need_login === true) {
+      if (glEditState.draft) glCloseEdit({scopeChanged: true});
+      return false;
+    }
     if (!ok || json.code !== 0 || !json.data) {
       showToast(json.msg || '暂时无法获取登录状态，请刷新重试', 'error');
       return false;
     }
     state.sessionUser = json.data;
+    if (glEditState.draft && !glTicketInScope(glEditState.draft)) glCloseEdit({scopeChanged: true});
     applySessionChrome();
     return true;
   } catch (err) {
@@ -7623,6 +7627,7 @@ function applySessionChrome() {
 
 async function logoutWorkbench(e) {
   if (e) e.stopPropagation();
+  if (glEditState.draft) glCloseEdit({scopeChanged: true});
   try {
     await apiFetch('/api/auth/logout', { method: 'POST' });
   } catch (_) { /* 仍然离开控制台 */ }
@@ -7988,6 +7993,7 @@ function glDataFingerprint(d) {
 
 async function glOpen(id) {
   if (gl.id !== id) {
+    if (glEditState.draft && glEditState.listId !== id) glCloseEdit({scopeChanged: true});
     gl.manualSync = null; gl.revealRecord = ''; gl.renderedId = ''; gl.renderedSnap = '';
     gl.id = id; gl.data = glHydrateCache(id); gl.search = ''; gl.sel = new Set(); gl.page = 1;
     const s = document.getElementById('glSearch'); if (s) s.value = '';
@@ -8020,10 +8026,16 @@ async function glFetch() {
   const id = gl.id;
   const pending = gl.manualSync;
   if (!id) return;
+  const projectId = state.currentProject?.id;
+  const userId = state.sessionUser?.open_id;
   const hadTable = gl.renderedId === id && !!gl.renderedSnap && gl.renderedSnap !== 'missing';
   try {
     const { json, status } = await apiFetch(`/api/lists/${encodeURIComponent(id)}/data`, { timeout: 60000 });
-    if (gl.id !== id || pending !== gl.manualSync) return;
+    if (gl.id !== id || pending !== gl.manualSync || projectId !== state.currentProject?.id ||
+        userId !== state.sessionUser?.open_id) return;
+    if ([401, 403, 404].includes(status) && glEditState.listId === id && glTicketInScope(glEditState.draft)) {
+      glCloseEdit({scopeChanged: true});
+    }
     if (json.code === 0) {
       const incoming = json.data || {};
       if (incoming.syncing && !(incoming.records || []).length && gl.data?.cached_preview && (gl.data.records || []).length) {
@@ -8795,6 +8807,8 @@ function glOpenEdit(recordId = '', definition = glDef(gl.id), data = gl.data) {
   glEditState.clientToken = '';
   const draft = ticketAssistant.createDraft(def.id, state.currentProject?.id || 'default', state.sessionUser?.open_id || '', !!recordId);
   glEditState.draft = draft;
+  draft.id = ticketAssistant.recall(draft);
+  draft.restorePending = !!draft.id;
   glRenderTicketResult({}, []);
   document.getElementById('glTicketCoverage').textContent = ticketAssistant.coverage(data);
   document.getElementById('glAssistChat').replaceChildren();
@@ -8823,6 +8837,8 @@ function glOpenEdit(recordId = '', definition = glDef(gl.id), data = gl.data) {
   document.getElementById('glEditMask').style.display = 'block';
   const dr = document.getElementById('glEditDrawer');
   dr.setAttribute('aria-hidden', 'false');
+  glTicketControls(draft);
+  if (draft.restorePending) void glRestoreTicket(draft);
   requestAnimationFrame(() => {
     if (glTicketInScope(draft)) {
       dr.classList.add('open');
@@ -8831,16 +8847,26 @@ function glOpenEdit(recordId = '', definition = glDef(gl.id), data = gl.data) {
   });
 }
 
-function glCloseEdit() {
+function glCloseEdit({discard = false, scopeChanged = false} = {}) {
   const dr = document.getElementById('glEditDrawer');
-  if (!dr || glEditState.saving) return;
+  if (!dr || (glEditState.saving && !scopeChanged)) return;
+  if (discard && glEditState.draft) ticketAssistant.remember(glEditState.draft, '');
   dr.classList.remove('open');
   dr.setAttribute('aria-hidden', 'true');
   document.getElementById('glEditMask').style.display = 'none';
   glEditState.listId = '';
   glEditState.recordId = '';
   glEditState.draft = null;
+  document.getElementById('glAssistChat').replaceChildren();
+  document.getElementById('glAssistText').value = '';
+  document.getElementById('glEditBody').replaceChildren();
+  document.getElementById('glTicketReview').textContent = '';
+  document.getElementById('glTicketCoverage').textContent = '';
+  glRenderTicketResult({}, []);
+  setStatusMessage('glAssistStatus', '');
   document.getElementById('glTicketFilePreview').close();
+  document.getElementById('glTicketFileText').textContent = '';
+  document.getElementById('glTicketFileTitle').textContent = '';
   if (imageViewer.list.some(item => item.src?.startsWith('blob:'))) closeImgViewer();
   glResetAttachments();
 }
@@ -9000,9 +9026,35 @@ function aiFormChat(id, role, text) {
 }
 
 function glTicketInScope(draft) {
-  return !!draft && draft === glEditState.draft &&
+  return !!draft && draft === glEditState.draft && draft.listId === glEditState.listId &&
     draft.projectId === (state.currentProject?.id || 'default') &&
     draft.userId === (state.sessionUser?.open_id || '');
+}
+
+function glTicketControls(draft) {
+  document.getElementById('glAssistRun').disabled = !!draft.request || draft.restorePending || glEditState.saving;
+  document.getElementById('glEditSave').disabled = draft.restorePending || glEditState.saving;
+  document.getElementById('glEditDiscard').hidden = draft.legacy || !draft.id;
+}
+
+function glTicketRequest(draft) {
+  return {
+    localRevision: draft.revision,
+    values: Object.fromEntries(glTicketFields().map(input => [input.dataset.gleditName, input.value])),
+    manualFields: new Map(draft.manualFields),
+  };
+}
+
+function glTicketEndpoint(draft) {
+  return '/api/lists/' + encodeURIComponent(draft.listId) + '/ticket-agent';
+}
+
+function glTicketAcceptVersion(draft, response, allowCurrent = false) {
+  if (!ticketAssistant.acceptsServerVersion(draft, response, allowCurrent)) return false;
+  draft.id = response.draft_id;
+  draft.serverRevision = response.draft_revision;
+  ticketAssistant.remember(draft);
+  return true;
 }
 
 function glTicketFields() {
@@ -9151,6 +9203,90 @@ function glTicketApplyChanges(draft, request, changes) {
   return updated;
 }
 
+function glTicketApplySnapshot(draft, request, snapshot) {
+  if (!snapshot || typeof snapshot !== 'object' || Array.isArray(snapshot)) return;
+  for (const input of glTicketFields()) {
+    const name = input.dataset.gleditName;
+    const field = draft.fields.get(name);
+    if (field.revision > 0 || input.value !== request.values[name]) continue;
+    const entry = Object.hasOwn(snapshot, name) ? snapshot[name] : null;
+    const next = glTicketSuggestedValue(input, entry?.value ?? '');
+    if (!next) {
+      // A previously valid value may no longer meet the current schema or permissions.
+      glSyncFieldInputValue(input, '');
+      field.value = input.value;
+      field.status = '';
+      field.note = '恢复的字段值无法通过校验，请核对后重新填写。';
+    } else {
+      glSyncFieldInputValue(input, next.value);
+      field.value = input.value;
+      field.status = entry ? (entry.confirmed === true ? 'confirmed' : 'pending') : '';
+      field.note = field.status === 'pending' ? '来源：服务端草稿' : '';
+    }
+    field.suggestion = null;
+    glRenderTicketField(input, field);
+  }
+  glRenderTicketReview(draft);
+}
+
+function glTicketRenderSnapshot(draft, request, response) {
+  glTicketApplySnapshot(draft, request, response.fields);
+  glRenderTicketResult(draft.manualFields.size ? {...response, ready_to_submit: null} : response, []);
+}
+
+async function glRestoreTicket(draft, turn = null) {
+  if (!glTicketInScope(draft) || !draft.id || draft.request || glEditState.saving) return;
+  const request = glTicketRequest(draft);
+  const active = () => glTicketInScope(draft) && draft.request === request;
+  draft.request = request;
+  glTicketControls(draft);
+  glRenderTicketResult({}, []);
+  setStatusMessage('glAssistStatus', '正在读取服务端草稿…');
+  try {
+    const {status, json} = await apiFetch(glTicketEndpoint(draft) + '?draft_id=' + encodeURIComponent(draft.id), {
+      projectId: draft.projectId, method: 'GET', cache: 'no-store',
+    });
+    if (!active()) return;
+    if (status === 404) {
+      ticketAssistant.remember(draft, '');
+      draft.id = '';
+      draft.serverRevision = 0;
+      draft.restorePending = false;
+      if (turn) glTicketShowTurnError(draft, turn, '服务端草稿不可用。前一次执行结果仍无法确认。', false);
+      setStatusMessage('glAssistStatus', '服务端草稿不可用。可以继续填写当前表单。', true);
+      return;
+    }
+    if (json.code !== 0) {
+      handleNeedAuth(status, json, '恢复提单草稿');
+      throw new Error(json.msg || '无法读取服务端草稿。');
+    }
+    const response = json.data;
+    if (!response?.fields || typeof response.fields !== 'object' || Array.isArray(response.fields) ||
+        !glTicketAcceptVersion(draft, response, true)) throw new Error('无法确认服务端草稿的编号、版本或字段。');
+    const reopen = draft.restorePending;
+    draft.restorePending = false;
+    glTicketRenderSnapshot(draft, request, response);
+    if (reopen || (response.reply && response.reply !== draft.lastReply)) {
+      const row = glTicketChat('assistant', response.reply || '已恢复服务端草稿。');
+      glTicketShowQuestions(row, Array.isArray(response.questions) ? response.questions : [], draft, request);
+      draft.lastReply = response.reply || '';
+    }
+    if (turn) glTicketShowTurnError(draft, turn, '已取回服务端草稿。请核对是否已包含本轮结果，再决定是否重发。', false);
+    setStatusMessage('glAssistStatus', reopen ? '已恢复服务端草稿。上次未同步的内容和本地附件需重新添加。' : '');
+  } catch (error) {
+    if (!active()) return;
+    setStatusMessage('glAssistStatus', error.message || '无法恢复服务端草稿。', true);
+    if (!turn) {
+      document.getElementById('glAssistStatus').append(glTicketButton('重试恢复', () => void glRestoreTicket(draft)));
+    }
+  } finally {
+    if (active()) {
+      draft.request = null;
+      glTicketControls(draft);
+    }
+  }
+}
+
 function glRenderTicketResult(response, evidence) {
   const validation = document.getElementById('glTicketValidation');
   const messages = Array.isArray(response.warnings)
@@ -9204,7 +9340,7 @@ function glTicketShowQuestions(row, questions, draft, request) {
         if (!option.value) continue;
         const value = option.value;
         const button = glTicketButton(option.textContent, () => {
-          if (!glTicketInScope(draft) || draft.request || glEditState.saving) return;
+          if (!glTicketInScope(draft) || draft.request || draft.restorePending || glEditState.saving) return;
           input.value = value;
           glConfirmTicketField(input, true);
           void glAssistEdit({message: question.field + '：' + value});
@@ -9224,7 +9360,7 @@ async function glTicketTransport(request, draft) {
   const options = {projectId: draft.projectId, method: 'POST', timeout: 175000};
   if (!draft.legacy) {
     const payload = ticketAssistant.payload(draft, request.message, request.values, request.manualFields);
-    const {status, json} = await apiFetch(url + '/ticket-agent', {
+    const {status, json} = await apiFetch(glTicketEndpoint(draft), {
       ...options, body: ticketAssistant.body(payload, request.attachments),
     });
     // Only the baseline router's exact unknown-action error permits the existing
@@ -9236,7 +9372,7 @@ async function glTicketTransport(request, draft) {
           if ([401, 403, 404].includes(status)) glRenderTicketResult({}, []);
           handleNeedAuth(status, json, 'AI 智能填单');
         }
-        throw new Error(json.msg || 'AI 整理失败');
+        throw Object.assign(new Error(json.msg || 'AI 整理失败'), {status});
       }
       return {response: json.data};
     }
@@ -9266,9 +9402,27 @@ function glTicketMoveAttachments(entries = glEditState.pendingFiles) {
   glRenderAttachments(first);
 }
 
+function glTicketShowTurnError(draft, turn, message, checkServer) {
+  draft.failedTurn = turn;
+  turn.error?.remove();
+  turn.error = document.createElement('div');
+  turn.error.className = 'ticket-turn-error';
+  turn.error.setAttribute('role', 'status');
+  turn.error.textContent = message + ' 草稿已保留。';
+  const label = checkServer ? '检查服务端草稿' : (turn.deliveryUnknown ? '仍要重试本轮' : '重试本轮');
+  turn.retryButton = glTicketButton(label, () => {
+    if (!glTicketInScope(draft) || draft.failedTurn !== turn) return;
+    if (checkServer) void glRestoreTicket(draft, turn);
+    else void glAssistEdit({retry: true});
+  });
+  turn.error.append(turn.retryButton);
+  turn.row.append(turn.error);
+  turn.row.parentElement.scrollTop = turn.row.parentElement.scrollHeight;
+}
+
 async function glAssistEdit({message = '', retry = false} = {}) {
   const draft = glEditState.draft;
-  if (!glTicketInScope(draft) || draft.request || glEditState.saving) return;
+  if (!glTicketInScope(draft) || draft.request || draft.restorePending || glEditState.saving) return;
   const composer = document.getElementById('glAssistText');
   const pending = [...glEditState.pendingFiles];
   const attachments = [...glEditState.files, ...pending].map(entry => entry.file);
@@ -9286,29 +9440,31 @@ async function glAssistEdit({message = '', retry = false} = {}) {
   }
   turn.error?.remove();
   document.querySelectorAll('#glAssistChat [data-ticket-candidate]').forEach(button => { button.disabled = true; });
-  const request = {
-    message: turn.message,
-    localRevision: draft.revision,
-    values: Object.fromEntries(glTicketFields().map(input => [input.dataset.gleditName, input.value])),
-    attachments,
-    manualFields: new Map(draft.manualFields),
-  };
+  const request = {...glTicketRequest(draft), message: turn.message, attachments};
   const attachmentRevision = draft.attachmentRevision;
   draft.request = request;
-  const button = document.getElementById('glAssistRun');
-  button.disabled = true;
+  glTicketControls(draft);
+  glRenderTicketResult({}, []);
   setStatusMessage('glAssistStatus', '正在整理草稿…');
   try {
-    const {response, historyContent, conflict} = await glTicketTransport(request, draft);
+    let result;
+    try {
+      result = await glTicketTransport(request, draft);
+    } catch (error) {
+      turn.deliveryUnknown = !draft.legacy && (!error.status || error.status >= 500);
+      throw error;
+    }
+    const {response, historyContent, conflict} = result;
     if (!glTicketInScope(draft) || draft.request !== request) return;
-    if (!response || (!draft.legacy && !ticketAssistant.acceptsServerVersion(draft, response))) {
-      throw new Error('回复版本无法确认，请重试。');
+    turn.deliveryUnknown = !draft.legacy;
+    if (!response || (!draft.legacy && !glTicketAcceptVersion(draft, response))) {
+      throw new Error('回复版本无法确认。');
     }
-    if (!draft.legacy) {
-      draft.id = response.draft_id;
-      draft.serverRevision = response.draft_revision;
+    turn.deliveryUnknown = false;
+    if (conflict) {
+      glTicketRenderSnapshot(draft, request, response);
+      throw new Error('服务端草稿版本已更新，请核对草稿后重试本轮。');
     }
-    if (conflict) throw new Error('服务端草稿版本已更新，请重试本轮。');
     for (const [name, revision] of request.manualFields) {
       if (draft.manualFields.get(name) === revision) draft.manualFields.delete(name);
     }
@@ -9327,8 +9483,10 @@ async function glAssistEdit({message = '', retry = false} = {}) {
       const updated = glTicketApplyChanges(draft, request, changes && typeof changes === 'object' ? changes : {});
       const reply = typeof response.reply === 'string' && response.reply.trim() ? response.reply : '已分析本轮补充。';
       const row = glTicketChat('assistant', reply);
+      draft.lastReply = reply;
       glTicketShowQuestions(row, Array.isArray(response.questions) ? response.questions : [], draft, request);
-      glRenderTicketResult(response, Array.isArray(response.evidence) ? response.evidence : []);
+      const evidence = Array.isArray(response.evidence) ? response.evidence : [];
+      glRenderTicketResult(draft.manualFields.size ? {...response, ready_to_submit: null} : response, evidence);
       glTicketMoveAttachments(pending);
       setStatusMessage('glAssistStatus', updated.length ? '已更新 ' + updated.length + ' 个字段，请核对。' : '');
     }
@@ -9338,27 +9496,22 @@ async function glAssistEdit({message = '', retry = false} = {}) {
     }
   } catch (error) {
     if (!glTicketInScope(draft) || draft.request !== request) return;
-    draft.failedTurn = turn;
-    turn.error = document.createElement('div');
-    turn.error.className = 'ticket-turn-error';
-    turn.error.setAttribute('role', 'status');
-    turn.error.textContent = (error.message || '发送失败') + ' 草稿已保留。';
-    turn.retryButton = glTicketButton('重试本轮', () => void glAssistEdit({retry: true}));
-    turn.error.append(turn.retryButton);
-    turn.row.append(turn.error);
-    turn.row.parentElement.scrollTop = turn.row.parentElement.scrollHeight;
+    const checkServer = turn.deliveryUnknown && !!draft.id;
+    const message = (error.message || '发送失败') + (turn.deliveryUnknown
+      ? ' 无法确认服务端是否已执行本轮，重发可能重复处理。' : '');
+    glTicketShowTurnError(draft, turn, message, checkServer);
     setStatusMessage('glAssistStatus', '');
   } finally {
     if (glTicketInScope(draft) && draft.request === request) {
       draft.request = null;
-      button.disabled = false;
+      glTicketControls(draft);
     }
   }
 }
 
 async function glSaveEdit() {
   const {listId, recordId, saving, draft} = glEditState;
-  if (!glTicketInScope(draft) || saving) return;
+  if (!glTicketInScope(draft) || saving || draft.restorePending) return;
   const fields = Object.create(null);
   document.querySelectorAll('#glEditBody [data-gledit-name]').forEach(inp => {
     const name = inp.dataset.gleditName;
@@ -9407,7 +9560,7 @@ async function glSaveEdit() {
     syncAfterRecordSave(listId, updated);
     showToast(json.msg || '已保存并同步飞书', 'success');
     glEditState.saving = false;
-    glCloseEdit();
+    glCloseEdit({discard: true});
     renderTaskDetailSidebar();
   } catch (error) {
     if (glTicketInScope(draft)) showToast(error.message, 'error');
@@ -9416,7 +9569,7 @@ async function glSaveEdit() {
     layout.inert = false;
     btn.disabled = false;
     btn.textContent = '确认并保存到飞书';
-    if (glEditState.draft === draft && !glTicketInScope(draft)) glCloseEdit();
+    if (glEditState.draft === draft && !glTicketInScope(draft)) glCloseEdit({scopeChanged: true});
   }
 }
 
@@ -9623,6 +9776,7 @@ function bindGenericLists() {
   });
   document.getElementById('glEditClose')?.addEventListener('click', glCloseEdit);
   document.getElementById('glEditCancel')?.addEventListener('click', glCloseEdit);
+  document.getElementById('glEditDiscard')?.addEventListener('click', () => glCloseEdit({discard: true}));
   document.getElementById('glEditMask')?.addEventListener('click', glCloseEdit);
   document.getElementById('glEditSave')?.addEventListener('click', glSaveEdit);
   document.getElementById('glBody')?.addEventListener('change', (e) => {
@@ -10050,7 +10204,7 @@ async function loadProjects() {
   }
   const savedId = localStorage.getItem(PROJ_STORAGE_KEY) || '';
   state.currentProject = state.projects.find(p => p.id === savedId) || state.projects[0] || null;
-  if (glEditState.draft && !glTicketInScope(glEditState.draft)) glCloseEdit();
+  if (glEditState.draft && !glTicketInScope(glEditState.draft)) glCloseEdit({scopeChanged: true});
   applySessionChrome();
   renderProjectSelector();
   if (state.currentView === 'project-settings') renderProjectMgmt();
@@ -10528,7 +10682,7 @@ function pmRenderEnv() {
 function bindProjectHandlers() {
   document.getElementById("sbProjectSelect")?.addEventListener("change", (e) => {
     const pid = e.target.value;
-    if (glEditState.draft) glCloseEdit();
+    if (glEditState.draft) glCloseEdit({scopeChanged: true});
     localStorage.setItem(PROJ_STORAGE_KEY, pid);
     clearUIState();
     window.location.reload();
