@@ -6,7 +6,7 @@
   <meta name="format-detection" content="telephone=no">
   <meta name="theme-color" content="#F3F4F6">
   <title>iBPC 开发工作台 - 百胜集团人才发展与蓝筹数字化系统</title>
-  <link rel="stylesheet" href="/style.css?v=20261119drive1">
+  <link rel="stylesheet" href="/style.css?v=20261120r4">
   <link rel="stylesheet" href="/mobile.css?v=20261115q78b">
   <link rel="stylesheet" href="/project-memory.css?v=1">
   <link rel="stylesheet" href="/insights.css?v=20261115compact2">
@@ -390,6 +390,7 @@
         </header>
         <div class="page-body">
           <div class="gl-error" id="glError" hidden></div>
+          <div class="gl-status-tabs" id="glStatusTabs" role="tablist" aria-label="状态筛选" hidden></div>
           <div class="filter-bar">
             <div class="search-box">
               <svg class="search-icon-svg" width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round">
@@ -399,6 +400,10 @@
               <input type="text" id="glSearch" placeholder="搜索任意列" />
             </div>
             <label class="gl-mine-toggle" id="glMineWrap" hidden><input type="checkbox" id="glMine" /> 和我相关</label>
+            <div class="gl-filter-wrap">
+              <button type="button" class="btn btn-secondary btn-sm" id="glBtnFilter">筛选<span class="gl-filter-badge" id="glFilterBadge" hidden>0</span> ▾</button>
+              <div class="gl-filter-pop" id="glFilterPop" hidden></div>
+            </div>
             <div class="gl-colpick-wrap">
               <button type="button" class="btn btn-secondary btn-sm" id="glBtnCols">显示列 ▾</button>
               <div class="gl-colpick" id="glColPick" hidden></div>
@@ -417,6 +422,7 @@
               </span>
             </div>
           </div>
+          <div class="gl-active-filters" id="glActiveFilters" hidden></div>
           <div class="table-container">
             <div class="table-scroll-wrapper">
               <table class="data-table gl-table" id="glTable">
@@ -1345,7 +1351,7 @@
   </div>
   <script src="/ticket-assistant.js?v=20261119ticket2"></script>
   <script src="/project-memory.js?v=1"></script>
-  <script src="/app.js?v=20261119drive1"></script>
+  <script src="/app.js?v=20261120r4"></script>
   <script src="/insights.js?v=20261115compact2"></script>
   <script src="/mobile.js?v=20261115q78b"></script>
   <dialog id="convSnapshotDialog" class="snap-dialog" aria-labelledby="convSnapshotTitle">

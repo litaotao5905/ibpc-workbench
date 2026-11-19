@@ -4760,7 +4760,9 @@ function renderMessages(opts) {
       <div class="chat-empty">
         <p class="empty-desc">会话已连接。在下方输入消息，将以你本人身份发送到飞书群话题。</p>
       </div>
+      <div id="msgWait"></div>
     `;
+    renderWaitCard();
     return;
   }
 
@@ -4772,6 +4774,7 @@ function renderMessages(opts) {
   const sameConv = state.renderedConvId === convId && shell.list.childElementCount > 0;
   if (!sameConv) {
     paintWindow(shell, Math.min(len, MESSAGE_FIRST_PAGE), stick);
+    renderWaitCard();
     return;
   }
   if (!renderedRangeStable() || state.renderedEnd > len) {
@@ -4781,6 +4784,7 @@ function renderMessages(opts) {
     paintWindow(shell, keep, false);
     if (stick) shell.stream.scrollTop = shell.stream.scrollHeight;
     else shell.stream.scrollTop = prevTop + (shell.stream.scrollHeight - prevHeight);
+    renderWaitCard();
     return;
   }
   const prevEnd = state.renderedEnd;
@@ -4792,6 +4796,7 @@ function renderMessages(opts) {
   } else if (stick && queue.length > 0) {
     shell.stream.scrollTop = shell.stream.scrollHeight;
   }
+  renderWaitCard();
 }
 
 function renderEmptyConversation() {
@@ -6717,6 +6722,12 @@ async function handleConfirmDispatch() {
       switchView('conversations');
       if (conv?.id) {
         await selectConversation(conv.id);
+        const msgs = state.messageCache[conv.id] || state.messages || [];
+        const hasBotReply = msgs.some(m => m.sender_type && m.sender_type !== 'user');
+        if (!hasBotReply) {
+          const since = (msgs.length && msgs[msgs.length - 1]?.created_at) || conv.created_at || conv.updated_at || new Date().toISOString();
+          markWaitReply(conv.id, since);
+        }
       }
       showToast(`会话「${conv?.title || convTitle}」已创建`, 'success');
     } else if (handleNeedAuth(status, json, '发起话题')) {
@@ -7798,7 +7809,7 @@ document.addEventListener('DOMContentLoaded', init);
 const GL_COLS_KEY = 'ibpc.glist.cols.';   // + 清单 ID：本地记住的显示列
 const GL_SORT_KEY = 'ibpc.glist.sort.';   // + 清单 ID：表头排序 {name, dir}
 const GL_NAV_ICON = '<svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round"><rect x="3" y="4" width="18" height="16" rx="2"></rect><path d="M3 10h18M9 10v10"></path></svg>';
-const gl = { id: '', data: null, search: '', pollTimer: null, editId: null, sel: new Set(), visibleIds: [], page: 1 };
+const gl = { id: '', data: null, search: '', pollTimer: null, editId: null, sel: new Set(), visibleIds: [], page: 1, statusTab: 'all', filters: {}, filterLogic: 'and', filterSearch: '' };
 
 function glLoadJSON(key, fallback) {
   try { const v = JSON.parse(localStorage.getItem(key) || 'null'); return v === null ? fallback : v; } catch (e) { return fallback; }
@@ -8034,7 +8045,9 @@ async function glOpen(id) {
     if (glEditState.draft && glEditState.listId !== id) glCloseEdit({scopeChanged: true});
     gl.manualSync = null; gl.revealRecord = ''; gl.renderedId = ''; gl.renderedSnap = '';
     gl.id = id; gl.data = glHydrateCache(id); gl.search = ''; gl.sel = new Set(); gl.page = 1;
+    gl.statusTab = 'all'; gl.filters = {}; gl.filterLogic = 'and'; gl.filterSearch = '';
     const s = document.getElementById('glSearch'); if (s) s.value = '';
+    const pop = document.getElementById('glFilterPop'); if (pop) pop.hidden = true;
   }
   glRender();
   await glFetch();
@@ -8236,6 +8249,204 @@ function glCellHTML(r, f) {
   return { cls: 'gl-cell', tip: v ? ` data-fulltext="${escapeHTML(v)}"` : '', html: escapeHTML(v) };
 }
 
+const GL_EMPTY_FILTER_VALUE = '（空）';
+
+function glDetectStatusSchema(fields) {
+  const names = new Set((fields || []).map(f => String(f?.name || '').trim()).filter(Boolean));
+  if (names.has('技术处理状态') && names.has('功能验证状态')) {
+    return { kind: 'dual', techField: '技术处理状态', verifyField: '功能验证状态' };
+  }
+  for (const candidate of ['处理状态', '状态', '技术处理状态', '开发状态', '功能验证状态']) {
+    if (names.has(candidate)) return { kind: 'single', field: candidate };
+  }
+  return null;
+}
+
+function glClassifyRecordStatus(rec, schema) {
+  if (!rec || !schema) return '';
+  if (schema.kind === 'dual') {
+    const tech = String(rec.fields?.[schema.techField] || '').trim();
+    const verify = String(rec.fields?.[schema.verifyField] || '').trim();
+    if (/已验证|已完成|已发版|已关闭|验收通过/.test(verify) && !/不通过|待验证/.test(verify)) return 'verified';
+    if (/不通过/.test(verify) || /待处理|处理中|待功能确认|测试不通过|不通过|待解决|进行中|重新打开/.test(tech)) return 'pending';
+    if (/已处理|已解决|已修复|待部署|已发版|已完成/.test(tech) || /待验证/.test(verify)) return 'handled';
+    if (!tech && !verify) return 'pending';
+    return '';
+  }
+  const v = String(rec.fields?.[schema.field] || '').trim();
+  if (!v || /不通过|打回/.test(v)) return 'pending';
+  if (/待验证|待测试|已处理|已解决|已修复|待部署|待发布/.test(v)) return 'handled';
+  if (/已验证|已完成|已关闭|已上线|已发布|已部署|已发版/.test(v)) return 'verified';
+  if (/待处理|处理中|进行中|待确认|未开始|待解决/.test(v)) return 'pending';
+  return '';
+}
+
+function glRecordFieldTokens(rec, field) {
+  const raw = String(rec?.fields?.[field?.name] ?? '').trim();
+  if (!raw) return [GL_EMPTY_FILTER_VALUE];
+  if (field && ([4, 11].includes(field.type) || ['MultiSelect', 'User'].includes(field.ui_type))) {
+    const parts = raw.split(/[,，、;；]+/).map(s => s.trim()).filter(Boolean);
+    return parts.length ? parts : [GL_EMPTY_FILTER_VALUE];
+  }
+  return [raw];
+}
+
+function glFilterableFields(d) {
+  const records = d?.records || [];
+  const longTextNameRe = /详情|详细|描述|方案|原因|备注|内容|总结|链接|url/i;
+  return (d?.fields || []).filter(f => {
+    if (!f?.name || glIsButtonField(f)) return false;
+    if ([5, 17, 20, 1001, 1002, 1003, 1004, 1005].includes(f.type)) return false;
+    if (['Attachment', 'DateTime', 'CreatedTime', 'ModifiedTime', 'AutoNumber'].includes(f.ui_type)) return false;
+    if ([3, 4, 11].includes(f.type) || ['SingleSelect', 'MultiSelect', 'User'].includes(f.ui_type)) {
+      return (Array.isArray(f.options) && f.options.length > 0) || records.some(r => String(r?.fields?.[f.name] ?? '').trim() !== '');
+    }
+    if (longTextNameRe.test(f.name) || records.length === 0) return false;
+    const distinct = new Set();
+    let totalLen = 0;
+    for (const r of records) {
+      const v = String(r?.fields?.[f.name] ?? '').trim();
+      if (!v) continue;
+      if (!distinct.has(v)) {
+        distinct.add(v);
+        totalLen += v.length;
+        if (distinct.size > 80) return false;
+      }
+    }
+    if (!distinct.size) return false;
+    const avgLen = totalLen / distinct.size;
+    if (avgLen > 24) return false;
+    if (records.length >= 15 && distinct.size > Math.min(80, Math.floor(records.length * 0.75))) return false;
+    return true;
+  });
+}
+
+function glFieldOptionValues(field, records) {
+  const counts = new Map();
+  let emptyCount = 0;
+  for (const r of (records || [])) {
+    for (const tok of glRecordFieldTokens(r, field)) {
+      if (tok === GL_EMPTY_FILTER_VALUE) emptyCount += 1;
+      else counts.set(tok, (counts.get(tok) || 0) + 1);
+    }
+  }
+  const seen = new Set();
+  const list = [];
+  for (const opt of (field?.options || [])) {
+    const val = String(opt || '').trim();
+    if (!val || seen.has(val)) continue;
+    seen.add(val);
+    list.push({ value: val, count: counts.get(val) || 0 });
+  }
+  const extras = [...counts.keys()].filter(k => !seen.has(k)).sort((a, b) => (counts.get(b) - counts.get(a)) || a.localeCompare(b, 'zh-CN'));
+  for (const val of extras) list.push({ value: val, count: counts.get(val) || 0 });
+  if (emptyCount > 0) list.push({ value: GL_EMPTY_FILTER_VALUE, count: emptyCount });
+  return list;
+}
+
+function glActiveFilterEntries() {
+  return Object.entries(gl.filters || {})
+    .map(([name, vals]) => [name, Array.isArray(vals) ? vals.filter(Boolean) : []])
+    .filter(([, vals]) => vals.length > 0);
+}
+
+function glRecordMatchesFilters(rec, filters, logic, fieldMap) {
+  const entries = Object.entries(filters || {})
+    .map(([name, vals]) => [name, Array.isArray(vals) ? vals.filter(Boolean) : []])
+    .filter(([, vals]) => vals.length > 0);
+  if (!entries.length) return true;
+  const matchOne = ([name, vals]) => {
+    const tokens = glRecordFieldTokens(rec, fieldMap.get(name));
+    return vals.some(v => tokens.includes(v));
+  };
+  return logic === 'or' ? entries.some(matchOne) : entries.every(matchOne);
+}
+
+function glSyncFilterBadge() {
+  const entries = glActiveFilterEntries();
+  const totalSelected = entries.reduce((sum, [, vals]) => sum + vals.length, 0);
+  const badge = document.getElementById('glFilterBadge');
+  if (badge) {
+    badge.hidden = totalSelected === 0;
+    badge.textContent = String(totalSelected);
+  }
+}
+
+function glRenderStatusTabs(rows, schema) {
+  const box = document.getElementById('glStatusTabs');
+  if (!box) return;
+  if (!schema || !rows) {
+    box.hidden = true;
+    box.innerHTML = '';
+    return;
+  }
+  const counts = { all: rows.length, pending: 0, handled: 0, verified: 0 };
+  for (const { r } of rows) {
+    const bucket = glClassifyRecordStatus(r, schema);
+    if (bucket && Object.hasOwn(counts, bucket)) counts[bucket] += 1;
+  }
+  const tabs = [
+    { key: 'all', label: '全部' },
+    { key: 'pending', label: '待处理' },
+    { key: 'handled', label: '已处理' },
+    { key: 'verified', label: '已验证' },
+  ];
+  box.hidden = false;
+  box.innerHTML = tabs.map(t => `<button type="button" role="tab" aria-selected="${gl.statusTab === t.key ? 'true' : 'false'}" class="gl-status-tab${gl.statusTab === t.key ? ' is-active' : ''}" data-gl-status-tab="${t.key}"><span>${t.label}</span><span class="gl-status-tab-count">${counts[t.key]}</span></button>`).join('');
+}
+
+function glRenderActiveFilters(d) {
+  const box = document.getElementById('glActiveFilters');
+  if (!box) return;
+  const entries = glActiveFilterEntries();
+  if (!d || d.missing || !entries.length) {
+    box.hidden = true;
+    box.innerHTML = '';
+    return;
+  }
+  const logicLabel = entries.length > 1
+    ? `<span class="gl-filter-logic-tag">${gl.filterLogic === 'or' ? '并集（满足任一条件）' : '交集（同时满足全部）'}</span>`
+    : '';
+  const chips = entries.flatMap(([field, vals]) => vals.map(val =>
+    `<span class="gl-filter-chip"><span>${escapeHTML(field)}：${escapeHTML(val)}</span><button type="button" data-gl-filter-rm-field="${escapeHTML(field)}" data-gl-filter-rm-val="${escapeHTML(val)}" aria-label="移除 ${escapeHTML(field)} ${escapeHTML(val)}">×</button></span>`
+  )).join('');
+  box.hidden = false;
+  box.innerHTML = `${logicLabel}${chips}<button type="button" class="btn-link" data-gl-filter-clear>清空筛选</button>`;
+}
+
+function glRenderFilterPop(d) {
+  const pop = document.getElementById('glFilterPop');
+  if (!pop || pop.hidden) return;
+  const fields = glFilterableFields(d);
+  const records = d?.records || [];
+  const q = String(gl.filterSearch || '').trim().toLowerCase();
+  const activeCount = glActiveFilterEntries().reduce((sum, [, vals]) => sum + vals.length, 0);
+  const groupsHTML = fields.map(f => {
+    const opts = glFieldOptionValues(f, records).filter(opt => !q || f.name.toLowerCase().includes(q) || opt.value.toLowerCase().includes(q));
+    if (!opts.length) return '';
+    const selected = new Set(Array.isArray(gl.filters?.[f.name]) ? gl.filters[f.name] : []);
+    return `<div class="gl-filter-group"><div class="gl-filter-group-head"><span>${escapeHTML(f.name)}</span>${selected.size ? `<button type="button" class="btn-link" data-gl-filter-clear-field="${escapeHTML(f.name)}">清除(${selected.size})</button>` : ''}</div><div class="gl-filter-opts">${opts.map(opt => {
+      const checked = selected.has(opt.value);
+      return `<label class="gl-filter-opt${checked ? ' is-checked' : ''}"><input type="checkbox" data-gl-filter-field="${escapeHTML(f.name)}" value="${escapeHTML(opt.value)}"${checked ? ' checked' : ''}><span>${escapeHTML(opt.value)}</span><em>${opt.count}</em></label>`;
+    }).join('')}</div></div>`;
+  }).filter(Boolean).join('');
+
+  pop.innerHTML = `
+    <div class="gl-filter-head">
+      <div class="gl-logic-toggle" role="group" aria-label="多字段组合逻辑">
+        <button type="button" class="gl-logic-btn${gl.filterLogic !== 'or' ? ' is-active' : ''}" data-gl-filter-logic="and">交集 (AND)</button>
+        <button type="button" class="gl-logic-btn${gl.filterLogic === 'or' ? ' is-active' : ''}" data-gl-filter-logic="or">并集 (OR)</button>
+      </div>
+      <div style="display:flex;gap:8px;align-items:center">
+        ${activeCount ? '<button type="button" class="btn-link" data-gl-filter-clear>清空全部</button>' : ''}
+        <button type="button" class="btn-link" data-gl-filter-close>完成</button>
+      </div>
+    </div>
+    <div class="gl-filter-search-row"><input type="text" id="glFilterSearchInput" placeholder="搜索字段或选项值…" value="${escapeHTML(gl.filterSearch || '')}"></div>
+    <div class="gl-filter-body">${groupsHTML || '<div class="text-weak" style="padding:8px 0">当前清单没有匹配的可筛选选项</div>'}</div>
+  `;
+}
+
 function glRender(opts = {}) {
   if (glTicketInScope(glEditState.draft) && glEditState.listId === gl.id) {
     document.getElementById('glTicketCoverage').textContent = ticketAssistant.coverage(gl.data);
@@ -8280,6 +8491,9 @@ function glRender(opts = {}) {
   if (!d || d.missing) {
     gl.renderedId = '';
     gl.renderedSnap = '';
+    glRenderStatusTabs(null, null);
+    glRenderActiveFilters(null);
+    glSyncFilterBadge();
     head.innerHTML = '';
     body.innerHTML = `<tr><td class="gl-empty">${d?.missing ? '清单不存在或已被删除' : `${SPINNER} 数据同步中，请稍候…`}</td></tr>`;
     document.getElementById('glCount').textContent = '-';
@@ -8305,6 +8519,19 @@ function glRender(opts = {}) {
     rows = rows.filter(({ r }) => Object.entries(r.fields || {}).some(([name, value]) =>
       !buttons.has(name) && String(value).toLowerCase().includes(q)));
   }
+  const activeFilters = glActiveFilterEntries();
+  if (activeFilters.length) {
+    const fieldMap = new Map((d.fields || []).map(f => [f.name, f]));
+    rows = rows.filter(({ r }) => glRecordMatchesFilters(r, gl.filters, gl.filterLogic, fieldMap));
+  }
+  glSyncFilterBadge();
+  glRenderActiveFilters(d);
+  const statusSchema = glDetectStatusSchema(d.fields || []);
+  glRenderStatusTabs(rows, statusSchema);
+  if (statusSchema && gl.statusTab !== 'all') {
+    rows = rows.filter(({ r }) => glClassifyRecordStatus(r, statusSchema) === gl.statusTab);
+  }
+  glRenderFilterPop(d);
   const tree = glBuildTree(def, d.records || [], rows);
   if (tree) rows = tree;
   if (!tree && sort && fields.some(f => f.name === sort.name && !glIsButtonField(f))) {
@@ -8319,8 +8546,9 @@ function glRender(opts = {}) {
   const dispatch = def?.allow_dispatch;
   const totalCount = (d.records || []).length;
   const countEl = document.getElementById('glCount');
+  const hasAnyFilter = !!q || !!(assignee && gl.mine) || activeFilters.length > 0 || (!!statusSchema && gl.statusTab !== 'all');
   if (countEl) {
-    if (q) countEl.textContent = `匹配 ${rows.length} / 已加载 ${totalCount} 条`;
+    if (hasAnyFilter) countEl.textContent = `匹配 ${rows.length} / 已加载 ${totalCount} 条`;
     else if (d.syncing && (d.partial || !!gl.manualSync)) countEl.textContent = `已加载 ${totalCount} 条（同步中…）`;
     else if (d.partial) countEl.textContent = `已加载 ${totalCount} 条（部分未同步）`;
     else countEl.textContent = `共 ${totalCount} 条`;
@@ -8558,7 +8786,14 @@ function glSerializeUserPicks(picks) {
 }
 
 function glInitialFieldValue(f, rec) {
-  if (glEditFieldKind(f) !== 'user') return String(rec?.fields?.[f.name] ?? '');
+  if (glEditFieldKind(f) !== 'user') {
+    if (!rec && glEditFieldKind(f) === 'select' &&
+        ['处理状态', '技术处理状态', '状态'].includes(String(f.name || '').trim()) &&
+        Array.isArray(f.options) && f.options.includes('待处理')) {
+      return '待处理';
+    }
+    return String(rec?.fields?.[f.name] ?? '');
+  }
   const ids = Array.isArray(rec?.user_ids?.[f.name]) ? rec.user_ids[f.name] : [];
   const rawText = String(rec?.fields?.[f.name] ?? '').trim();
   const names = rawText ? rawText.split(/[、,，;；]/).map(s => s.trim()).filter(Boolean) : [];
@@ -8568,6 +8803,10 @@ function glInitialFieldValue(f, rec) {
   }
   if (names.length) {
     return glSerializeUserPicks(names.map(name => ({ id: glFindPersonMeta('', name)?.open_id || '', name })));
+  }
+  if (!rec && String(f.name || '').trim() === '负责功能' && state.sessionUser?.open_id) {
+    const myName = state.sessionUser.name || glFindPersonMeta(state.sessionUser.open_id)?.name || state.sessionUser.open_id;
+    return glSerializeUserPicks([{ id: state.sessionUser.open_id, name: myName }]);
   }
   return '';
 }
@@ -9591,12 +9830,15 @@ async function glSaveEdit() {
   const {listId, recordId, saving, draft} = glEditState;
   if (!glTicketInScope(draft) || saving || draft.restorePending) return;
   const fields = Object.create(null);
+  let hasChange = false;
   document.querySelectorAll('#glEditBody [data-gledit-name]').forEach(inp => {
     const name = inp.dataset.gleditName;
-    if (inp.value !== glEditState.initial[name]) fields[name] = inp.value;
+    const changed = inp.value !== glEditState.initial[name];
+    if (changed) hasChange = true;
+    if (recordId ? changed : inp.value !== '') fields[name] = inp.value;
   });
   if (!recordId) glTicketMoveAttachments();
-  if (!Object.keys(fields).length && !glEditState.files.length) {
+  if ((!Object.keys(fields).length || (!recordId && !hasChange)) && !glEditState.files.length) {
     if (recordId) glCloseEdit();
     else showToast('请填写至少一个字段', 'info');
     return;
@@ -9873,9 +10115,92 @@ function bindGenericLists() {
   document.getElementById('glSelDispatch')?.addEventListener('click', glDispatchSelected);
   document.getElementById('glSelClear')?.addEventListener('click', () => { gl.sel.clear(); glRender(); });
   const pick = document.getElementById('glColPick');
+  const filterPop = document.getElementById('glFilterPop');
+  document.getElementById('glStatusTabs')?.addEventListener('click', (e) => {
+    const tab = e.target.closest('[data-gl-status-tab]');
+    if (!tab) return;
+    gl.statusTab = tab.dataset.glStatusTab || 'all';
+    gl.page = 1;
+    glRender();
+  });
+  document.getElementById('glBtnFilter')?.addEventListener('click', (e) => {
+    e.stopPropagation();
+    if (!filterPop) return;
+    if (pick) pick.hidden = true;
+    filterPop.hidden = !filterPop.hidden;
+    if (!filterPop.hidden) glRenderFilterPop(gl.data);
+  });
+  filterPop?.addEventListener('click', (e) => {
+    e.stopPropagation();
+    const logicBtn = e.target.closest('[data-gl-filter-logic]');
+    if (logicBtn) {
+      gl.filterLogic = logicBtn.dataset.glFilterLogic === 'or' ? 'or' : 'and';
+      gl.page = 1;
+      glRender();
+      return;
+    }
+    if (e.target.closest('[data-gl-filter-clear]')) {
+      gl.filters = {};
+      gl.page = 1;
+      glRender();
+      return;
+    }
+    const clearFieldBtn = e.target.closest('[data-gl-filter-clear-field]');
+    if (clearFieldBtn) {
+      delete gl.filters[clearFieldBtn.dataset.glFilterClearField];
+      gl.page = 1;
+      glRender();
+      return;
+    }
+    if (e.target.closest('[data-gl-filter-close]')) {
+      filterPop.hidden = true;
+    }
+  });
+  filterPop?.addEventListener('change', (e) => {
+    const cb = e.target.closest('[data-gl-filter-field]');
+    if (!cb) return;
+    const field = cb.dataset.glFilterField;
+    const next = new Set(Array.isArray(gl.filters[field]) ? gl.filters[field] : []);
+    if (cb.checked) next.add(cb.value);
+    else next.delete(cb.value);
+    if (next.size) gl.filters[field] = [...next];
+    else delete gl.filters[field];
+    gl.page = 1;
+    glRender();
+  });
+  filterPop?.addEventListener('input', (e) => {
+    if (e.target.id !== 'glFilterSearchInput') return;
+    const pos = e.target.selectionStart || 0;
+    gl.filterSearch = e.target.value;
+    glRenderFilterPop(gl.data);
+    const nextInput = document.getElementById('glFilterSearchInput');
+    if (nextInput) {
+      nextInput.focus();
+      try { nextInput.setSelectionRange(pos, pos); } catch (_) {}
+    }
+  });
+  document.getElementById('glActiveFilters')?.addEventListener('click', (e) => {
+    const rm = e.target.closest('[data-gl-filter-rm-field]');
+    if (rm) {
+      const field = rm.dataset.glFilterRmField;
+      const val = rm.dataset.glFilterRmVal;
+      const next = (Array.isArray(gl.filters[field]) ? gl.filters[field] : []).filter(v => v !== val);
+      if (next.length) gl.filters[field] = next;
+      else delete gl.filters[field];
+      gl.page = 1;
+      glRender();
+      return;
+    }
+    if (e.target.closest('[data-gl-filter-clear]')) {
+      gl.filters = {};
+      gl.page = 1;
+      glRender();
+    }
+  });
   document.getElementById('glBtnCols')?.addEventListener('click', (e) => {
     e.stopPropagation();
     if (!pick) return;
+    if (filterPop) filterPop.hidden = true;
     pick.hidden = !pick.hidden;
     if (!pick.hidden) glRenderColPick();
   });
@@ -9888,7 +10213,10 @@ function bindGenericLists() {
     glSaveJSON(GL_COLS_KEY + gl.id, {fields: names});
     glRender();
   });
-  document.addEventListener('click', () => { if (pick) pick.hidden = true; });
+  document.addEventListener('click', () => {
+    if (pick) pick.hidden = true;
+    if (filterPop) filterPop.hidden = true;
+  });
 
   // 菜单管理
   document.getElementById('glAdminAdd')?.addEventListener('click', () => glOpenForm(null));
@@ -11519,8 +11847,10 @@ function ccProposalHTML(p) {
 }
 
 function ccBubbleContent(m, i) {
-  if (!m.content) return '';
-  const html = m.role === 'user' ? escapeHTML(m.content) : renderMarkdown(m.content);
+  const raw = String(m.content || '');
+  const text = m.role === 'user' ? raw.trim() : raw;
+  if (!text.trim()) return '';
+  const html = m.role === 'user' ? escapeHTML(text) : renderMarkdown(text);
   return `<div class="cc-message-content${m.expanded ? '' : ' is-folded'}" id="ccMessageContent${i}">${html}</div><button type="button" class="cc-fold" data-cc-fold="${i}" aria-controls="ccMessageContent${i}" aria-expanded="${!!m.expanded}" hidden>${m.expanded ? '收起' : '展开全文'}</button>`;
 }
 
@@ -11544,7 +11874,12 @@ function ccRenderMsgs() {
     box.innerHTML = `<div class="cc-empty">${CC.aiReady ? '可以直接问我：哪些还没配置、某项现在是什么，或者告诉我要改成什么。' : 'AI 模型尚未配置：请系统管理员先到「系统配置 → AI 能力」配置；左侧清单仍可查看状态并跳转到页面修改。'}</div>`;
   } else {
     box.innerHTML = CC.msgs.map((m, i) => {
-      if (m.role === 'user') return `<div class="cc-msg cc-msg-user"><div class="cc-bubble">${ccBubbleContent(m, i)}${ccAttachmentNames(m.attachments)}</div></div>`;
+      if (m.role === 'user') {
+        const body = ccBubbleContent(m, i);
+        const files = ccAttachmentNames(m.attachments);
+        if (!body && !files) return '';
+        return `<div class="cc-msg cc-msg-user"><div class="cc-bubble">${body}${files}</div></div>`;
+      }
       const cards = (m.proposals || []).map(ccProposalHTML).join('');
       const err = m.error ? `<div class="cc-err">${escapeHTML(m.error)}</div>` : '';
       return `<div class="cc-msg cc-msg-ai" data-cc-idx="${i}"><div class="cc-bubble md-body">${ccBubbleContent(m, i)}${err}</div>${cards}</div>`;

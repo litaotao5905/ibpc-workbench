@@ -674,6 +674,15 @@ func (s *WorkbenchService) UpdateListRecord(defID, recordID string, values map[s
 		}
 		rec.UserIDs[k] = append([]string(nil), ids...)
 	}
+	if s.listWriteFn == nil && s.bitableService != nil && feishu.HasComputedListFields(cache.Fields) {
+		if fresh, readErr := s.bitableService.FetchSingleGenericRecord(def.AppToken, def.TableID, recordID, cache.Fields); readErr != nil {
+			log.Printf("⚠️ 更新记录后回读公式字段失败 (%s): %v", recordID, readErr)
+		} else {
+			for k, v := range feishu.MergeComputedListFields(&rec, fresh, cache.Fields) {
+				local[k] = v
+			}
+		}
+	}
 	if err := s.store.UpdateCachedListRecordWithUsers(defID, recordID, local, userIDs); err != nil {
 		log.Printf("⚠️ 清单「%s」编辑后保存本地缓存失败: %v", def.Name, err)
 	}

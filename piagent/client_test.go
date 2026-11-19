@@ -18,6 +18,7 @@ func TestRunner_ToolLoopAndCallbackAuth(t *testing.T) {
 	}
 
 	var llmCalls atomic.Int32
+	var sawHistoryUser, sawHistoryAssistant atomic.Bool
 	mockLLM := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		if r.URL.Path != "/v1/chat/completions" {
 			http.NotFound(w, r)
@@ -30,6 +31,15 @@ func TestRunner_ToolLoopAndCallbackAuth(t *testing.T) {
 		if err := json.NewDecoder(r.Body).Decode(&req); err != nil {
 			http.Error(w, err.Error(), 400)
 			return
+		}
+		for _, rawMsg := range req.Messages {
+			s := string(rawMsg)
+			if strings.Contains(s, "离职模块有问题") {
+				sawHistoryUser.Store(true)
+			}
+			if strings.Contains(s, "A12 离职管理") {
+				sawHistoryAssistant.Store(true)
+			}
 		}
 		callNum := llmCalls.Add(1)
 		w.Header().Set("Content-Type", "application/json")
@@ -124,6 +134,9 @@ func TestRunner_ToolLoopAndCallbackAuth(t *testing.T) {
 	}
 	if !toolCalled.Load() || res.ToolCallsCount != 1 {
 		t.Fatalf("expected tool to run once, called=%v count=%d", toolCalled.Load(), res.ToolCallsCount)
+	}
+	if !sawHistoryUser.Load() || !sawHistoryAssistant.Load() {
+		t.Fatalf("expected seeded history messages to reach LLM request: user=%v assistant=%v", sawHistoryUser.Load(), sawHistoryAssistant.Load())
 	}
 	if !strings.Contains(res.Text, `"后端技术":"张三"`) {
 		t.Fatalf("unexpected final text: %s", res.Text)

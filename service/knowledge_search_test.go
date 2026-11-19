@@ -112,17 +112,23 @@ func (f *knowledgeFeishu) response(t *testing.T, req *http.Request) (*http.Respo
 		if req.Method != http.MethodPost || !body.Shared {
 			t.Errorf("invalid citation request: %s %+v", req.Method, body)
 		}
-		records := []map[string]string{}
-		visible := make(map[string]bool)
+		records := []map[string]any{}
+		visible := make(map[string]model.ListRecord)
 		for _, row := range f.rows[user] {
-			visible[row.RecordID] = true
+			visible[row.RecordID] = row
 		}
 		for _, id := range body.IDs {
-			if !visible[id] {
+			row, ok := visible[id]
+			if !ok {
 				continue
 			}
 			if !f.noLinks {
-				records = append(records, map[string]string{"record_id": id, "shared_url": "https://test.feishu.cn/record/" + id})
+				records = append(records, map[string]any{
+					"record_id":          id,
+					"last_modified_time": row.LastModifiedTime,
+					"fields":             row.Fields,
+					"shared_url":         "https://test.feishu.cn/record/" + id,
+				})
 			}
 		}
 		data = map[string]any{"records": records}

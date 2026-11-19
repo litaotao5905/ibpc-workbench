@@ -186,6 +186,7 @@ func (h hanTerms) score(contains func(string) bool) (int, bool) {
 			pairs++
 		}
 	}
-	// One common pair in a longer question is too weak on its own.
-	return score + pairs, score > 0 || pairs >= 2
+	// Require phrase/trigram hits or meaningful bigram coverage so common pairs
+	// like "标准模板" in an unrelated long question do not false-positive.
+	return score + pairs, score > 0 || (pairs >= 2 && pairs*3 >= len(h.bigrams))
 }

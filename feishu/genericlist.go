@@ -4,6 +4,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"log"
 	"net/url"
 	"slices"
 	"strconv"
@@ -421,7 +422,84 @@ func (b *BitableService) CreateGenericRecord(appToken, tableID, clientToken stri
 	if out.Code != 0 || out.Data.Record.RecordID == "" {
 		return model.ListRecord{}, fmt.Errorf("新增多维表格记录失败 [code=%d]: %s", out.Code, out.Msg)
 	}
-	return genericListRecord(out.Data.Record, genericFieldTypes(fields)), nil
+	rec := genericListRecord(out.Data.Record, genericFieldTypes(fields))
+	if HasComputedListFields(fields) {
+		if fresh, readErr := b.FetchSingleGenericRecord(appToken, tableID, rec.RecordID, fields); readErr != nil {
+			log.Printf("⚠️ 新增记录后回读公式字段失败 (%s): %v", rec.RecordID, readErr)
+		} else {
+			MergeComputedListFields(&rec, fresh, fields)
+		}
+	}
+	return rec, nil
+}
+
+// HasComputedListFields reports whether a table schema contains formula, lookup,
+// or auto-number columns whose values are evaluated by Feishu after writes.
+func HasComputedListFields(fields []model.ListField) bool {
+	for _, f := range fields {
+		if f.Type == 20 || f.Type == 19 || f.Type == 1005 {
+			return true
+		}
+	}
+	return false
+}
+
+// MergeComputedListFields copies evaluated computed fields (formula/lookup/auto-number)
+// from a freshly read record into target and returns a map of updated field values.
+func MergeComputedListFields(target *model.ListRecord, fresh model.ListRecord, fields []model.ListField) map[string]string {
+	if target == nil {
+		return nil
+	}
+	if target.Fields == nil {
+		target.Fields = map[string]string{}
+	}
+	updated := map[string]string{}
+	for _, f := range fields {
+		if f.Type != 20 && f.Type != 19 && f.Type != 1005 {
+			continue
+		}
+		v := fresh.Fields[f.Name]
+		if v != "" || (fresh.RecordID != "" && target.Fields[f.Name] != "") {
+			target.Fields[f.Name] = v
+			updated[f.Name] = v
+		}
+	}
+	if fresh.LastModifiedTime > target.LastModifiedTime {
+		target.LastModifiedTime = fresh.LastModifiedTime
+	}
+	return updated
+}
+
+// FetchSingleGenericRecord fetches one Bitable record via batch_get with evaluated
+// formula/automatic fields using the caller's Feishu identity.
+func (b *BitableService) FetchSingleGenericRecord(appToken, tableID, recordID string, fields []model.ListField) (model.ListRecord, error) {
+	resolvedTableID, err := b.resolveTableID(appToken, tableID)
+	if err != nil {
+		return model.ListRecord{}, err
+	}
+	path := fmt.Sprintf("/open-apis/bitable/v1/apps/%s/tables/%s/records/batch_get?user_id_type=open_id",
+		url.PathEscape(appToken), url.PathEscape(resolvedTableID))
+	raw, err := b.client.DoRequest("POST", path, map[string]any{
+		"record_ids":       []string{recordID},
+		"automatic_fields": true,
+	})
+	if err != nil {
+		return model.ListRecord{}, err
+	}
+	var out struct {
+		Code int    `json:"code"`
+		Msg  string `json:"msg"`
+		Data struct {
+			Records []bitableRecordItem `json:"records"`
+		} `json:"data"`
+	}
+	if err := json.Unmarshal(raw, &out); err != nil {
+		return model.ListRecord{}, err
+	}
+	if out.Code != 0 || len(out.Data.Records) == 0 {
+		return model.ListRecord{}, fmt.Errorf("回读记录失败 [code=%d]: %s", out.Code, out.Msg)
+	}
+	return genericListRecord(out.Data.Records[0], genericFieldTypes(fields)), nil
 }
 
 func genericFieldTypes(fields []model.ListField) map[string]int {

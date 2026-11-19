@@ -2,9 +2,11 @@ package service
 
 import (
     "context"
+    "errors"
     "strings"
     "time"
 
+    "ibpc-workbench/feishu"
     "ibpc-workbench/knowledge"
     "ibpc-workbench/storage"
 )
@@ -132,6 +134,58 @@ func (a memoryKnowledgeAuthority) Citations(ctx context.Context, source knowledg
         return nil, knowledge.ErrAccessDenied
     }
     return map[string]string{hit.RecordID: hit.URL}, nil
+}
+
+// ReadMemoryListRecords verifies only the requested record IDs in a Bitable list
+// with the viewer's personal Feishu token, preserving identical version digests
+// to full snapshot scans while avoiding full-table reads.
+func (s *WorkbenchService) ReadMemoryListRecords(ctx context.Context, who Actor, feature MemoryFeature, listID string, recordIDs []string) ([]knowledge.Chunk, error) {
+    mem := s.Memory()
+    if ctx.Err() != nil || mem.screen == nil || s.cfg.Snapshot().Server.Mock ||
+        mem.authorize(who, feature, false) != nil || len(recordIDs) == 0 || len(recordIDs) > 100 {
+        return nil, ErrMemoryUnverified
+    }
+    def := s.GetListDef(listID)
+    auth := s.accountStore.GetUserAuthByOpenID(who.OpenID)
+    if def == nil || def.AppToken == "" || def.TableID == "" ||
+        auth == nil || auth.OpenID != who.OpenID || (auth.AccessToken == "" && auth.RefreshToken == "") {
+        return nil, ErrMemoryUnverified
+    }
+    defDigest := knowledgeDigest(def)
+    authProof := viewerScopeAuthFingerprint(auth)
+    bitable := feishu.NewBitableService(s.client.CloneForMemoryActor(ctx, auth), s.cfg)
+    cache, citations, err := bitable.FetchKnowledgeListRecords(ctx, def.AppToken, def.TableID, recordIDs)
+    if memoryOAuthFailed(ctx, err) {
+        return nil, errors.Join(ErrMemoryUnverified, ErrMemoryOAuth)
+    }
+    if err != nil || cache == nil || cache.Fields == nil {
+        return nil, ErrMemoryUnverified
+    }
+    afterDef := s.GetListDef(listID)
+    afterAuth := s.accountStore.GetUserAuthByOpenID(who.OpenID)
+    if ctx.Err() != nil || afterDef == nil || knowledgeDigest(afterDef) != defDigest ||
+        afterAuth == nil || viewerScopeAuthFingerprint(afterAuth) != authProof ||
+        mem.authorize(who, feature, false) != nil {
+        return nil, ErrMemoryUnverified
+    }
+    source := knowledge.Source{ProjectID: mem.projectID, OpenID: who.OpenID, SourceID: listID, Type: knowledge.SourceList}
+    snap, err := buildKnowledgeSnapshot(source, def, cache, authProof)
+    if err != nil {
+        return nil, ErrMemoryUnverified
+    }
+    chunks := make([]knowledge.Chunk, 0, len(snap.Chunks))
+    for _, chunk := range snap.Chunks {
+        if chunk.Invalid || chunk.RecordID == "" || chunk.Version.Digest == "" {
+            continue
+        }
+        link := citations[chunk.RecordID]
+        if !feishu.IsFeishuRecordURL(link) {
+            continue
+        }
+        chunk.URL = link
+        chunks = append(chunks, chunk)
+    }
+    return chunks, nil
 }
 
  

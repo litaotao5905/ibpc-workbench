@@ -28,6 +28,8 @@ func TestKnowledgeMemoryTextMatcher(t *testing.T) {
 		{"one template fragment", acceptanceMemoryQuery, "会议室登记模板包含预约人和借用时间。", false},
 		{"question filler", acceptanceMemoryQuery, "以下资料包括哪些内容？项目会议纪要和缺勤名单。", false},
 		{"unrelated", acceptanceMemoryQuery, "VPN 无法连接，请刷新网络配置。", false},
+		{"unrelated generic 2-gram false positive", "火星基地运维值班表标准模板包含哪些内容？", "项目经理查阅指南：基于过往经验提炼出标准文档模板（调研问卷、蓝图方案、测试用例）。", false},
+		{"synonym paraphrase guide", "项目管理标准文档范本包括什么？", "项目经理查阅指南：基于过往经验提炼出标准文档模板（调研问卷、蓝图方案、测试用例）。", true},
 		{"existing reordered concepts", "邮件发送失败", "发送邮件后失败", true},
 		{"scaffolding only", "请问帮我梳理字段包含哪些内容？", "不相关的正文", false},
 	} {

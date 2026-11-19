@@ -421,6 +421,10 @@ async function handleRun(req, res, body) {
   }
 
   const resourceLoader = createInlineResourceLoader(String(body.system_prompt || ""), extensionFactories);
+  const sessionManager = SessionManager.inMemory();
+  for (const msg of seedHistoryMessages(body.history, model.id)) {
+    sessionManager.appendMessage(msg);
+  }
   const { session } = await createAgentSession({
     cwd: process.cwd(),
     model,
@@ -429,7 +433,7 @@ async function handleRun(req, res, body) {
     resourceLoader,
     noTools: "builtin",
     customTools,
-    sessionManager: SessionManager.inMemory(),
+    sessionManager,
     settingsManager: SettingsManager.inMemory({
       compaction: { enabled: false },
       retry: { enabled: false },
@@ -444,9 +448,11 @@ async function handleRun(req, res, body) {
   req.on("close", abortOnClose);
 
   try {
-    const seeded = seedHistoryMessages(body.history, model.id);
-    if (seeded.length > 0) {
-      session.agent.state.messages = seeded;
+    const projected = typeof sessionManager.buildSessionProjection === "function"
+      ? sessionManager.buildSessionProjection()
+      : sessionManager.buildSessionContext();
+    if (projected?.messages?.length > 0) {
+      session.agent.state.messages = projected.messages;
     }
     const images = Array.isArray(body.images)
       ? body.images

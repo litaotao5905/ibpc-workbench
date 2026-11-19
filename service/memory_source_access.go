@@ -120,13 +120,16 @@ func (s *MemoryService) exactSources(ctx context.Context, who Actor, feature Mem
 	budget := len(refs)
 	verified, err := s.proveSources(ctx, who, feature, gateway, refs, false, &budget)
 	if err != nil {
+		if errors.Is(err, ErrMemoryOAuth) {
+			return nil, ErrMemoryOAuth
+		}
 		return nil, ErrMemoryUnverified
 	}
 	return verified, nil
 }
 
-// proveSources groups list records by list for the existing viewer-scoped
-// gateway. Other live adapters can verify the exact record directly.
+// proveSources groups list records by list so live callers batch-verify only
+// the needed record IDs via ReadMemoryListRecords instead of scanning full tables.
 func (s *MemoryService) proveSources(ctx context.Context, who Actor, feature MemoryFeature, gateway knowledge.Searcher, refs []MemorySourceRef, direct bool, budget *int) (map[MemorySourceRef]MemoryEvidence, error) {
 	live, _ := gateway.(memoryKnowledgeGateway)
 	requested := make(map[MemorySourceRef]bool, len(refs))
@@ -165,15 +168,32 @@ func (s *MemoryService) proveSources(ctx context.Context, who Actor, feature Mem
 			}
 			continue
 		}
-		result, err := gateway.AuthorizedSearch(ctx, s.projectID, who.OpenID,
-			knowledge.Scope{Feature: string(feature), SourceIDs: []string{source.SourceID}, SourceTypes: []knowledge.SourceType{knowledge.SourceType(source.Kind)}},
-			knowledge.Query{Limit: 100})
-		if err != nil {
-			continue
+		var hits []knowledge.Chunk
+		if direct && source.Kind == MemoryList {
+			recordIDs := make([]string, 0, len(groups[source]))
+			for _, ref := range groups[source] {
+				recordIDs = append(recordIDs, ref.RecordID)
+			}
+			liveHits, err := live.authority.service.ReadMemoryListRecords(ctx, who, feature, source.SourceID, recordIDs)
+			if errors.Is(err, ErrMemoryOAuth) {
+				return nil, ErrMemoryOAuth
+			}
+			if err != nil {
+				continue
+			}
+			hits = liveHits
+		} else {
+			result, err := gateway.AuthorizedSearch(ctx, s.projectID, who.OpenID,
+				knowledge.Scope{Feature: string(feature), SourceIDs: []string{source.SourceID}, SourceTypes: []knowledge.SourceType{knowledge.SourceType(source.Kind)}},
+				knowledge.Query{Limit: 100})
+			if err != nil {
+				continue
+			}
+			hits = result.Hits
 		}
 		found := make(map[MemorySourceRef]MemoryEvidence)
 		duplicates := make(map[MemorySourceRef]bool)
-		for _, hit := range result.Hits {
+		for _, hit := range hits {
 			evidence, ok := s.mapEvidence(who, hit)
 			ref := evidence.MemorySourceRef
 			if !ok || ref.Kind != source.Kind || ref.SourceID != source.SourceID || !requested[ref] {

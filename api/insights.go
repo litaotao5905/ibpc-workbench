@@ -191,7 +191,7 @@ func (h *Handler) handleInsightChat(w http.ResponseWriter,r *http.Request){
 不得读取其他项目、SSH/Git 凭据、密钥或任意链接。绝不宣称已修改系统。
 仅输出合法 JSON（不用 Markdown 代码围栏）：
 {"title":"简短标题","summary":"事实与推断清晰区分","cards":[{"kind":"metric|bar|line|list|note","title":"标题","text":"说明","value":"可选指标","labels":["标签"],"values":[1],"items":["条目"],"evidence_ids":["工具返回的证据 ID"]}],"follow_ups":["建议追问"]}
-每轮输出 3-6 张互补的可视化卡片，避免只堆叠文字。优先根据实际数据生成不同类型的指标、趋势、风险清单和分布图；不要套用固定模板。缺少某个维度数据时明确说无法判断。证据 ID 只能来自本轮工具实际返回结果。分析结论需注明不确定性。`
+每轮输出 3-6 张互补的可视化卡片，避免只堆叠文字。优先根据实际数据生成不同类型的指标、趋势、风险清单和分布图；不要套用固定模板。缺少某个维度数据时明确说无法判断。如上下文中附带了经权限验证的已确认项目记忆（confirmed_project_memories）或授权资料（authorized_sources），可直接作为引用依据回答相关事实（无需仅依赖清单/背景工具），但仍不得编造未提供的条目或将其当作全量统计；cards 中的 evidence_ids 仍只填本轮工具实际返回结果。分析结论需注明不确定性。`
  msgs:=[]any{map[string]any{"role":"system","content":prompt}}
  // Verified project memory is optional; failure must never expose unverified
  // source content or prevent the existing permission-scoped insight workflow.
