@@ -21,6 +21,15 @@ type memoryTransport func(*http.Request) (*http.Response, error)
 
 func (f memoryTransport) RoundTrip(r *http.Request) (*http.Response, error) { return f(r) }
 
+func installMemoryTransport(t *testing.T, respond func(*http.Request) string) {
+	t.Helper()
+	old := http.DefaultTransport
+	t.Cleanup(func() { http.DefaultTransport = old })
+	http.DefaultTransport = memoryTransport(func(r *http.Request) (*http.Response, error) {
+		return &http.Response{StatusCode: http.StatusOK, Header: make(http.Header), Body: io.NopCloser(strings.NewReader(respond(r)))}, nil
+	})
+}
+
 func TestMemorySourceAdaptersVerifyCurrentIdentity(t *testing.T) {
 	ctx := context.Background()
 	s, admin, member := memoryTestService(t, false)
@@ -203,18 +212,15 @@ func installMemoryCatalogFixture(s *WorkbenchService) {
 			}
 			who := Actor{OpenID: openID}
 			feature := MemoryFeature(scope.Feature)
-			refs, err := project.MemorySourceCatalog(ctx, who, feature)
+			refs, partial, err := project.MemorySourceCatalogScoped(ctx, who, feature, scope)
 			if err != nil {
 				return knowledge.Result{}, err
 			}
 			result := knowledge.Result{Coverage: knowledge.CoverageComplete}
+			if partial {
+				result.Coverage = knowledge.CoveragePartial
+			}
 			for _, ref := range refs {
-				if len(scope.SourceIDs) > 0 && !slices.Contains(scope.SourceIDs, ref.SourceID) {
-					continue
-				}
-				if len(scope.SourceTypes) > 0 && !slices.Contains(scope.SourceTypes, knowledge.SourceType(ref.Kind)) {
-					continue
-				}
 				hit, err := project.ReadMemorySource(ctx, who, feature, ref)
 				if err == nil && strings.Contains(hit.Fields["text"], query.Text) {
 					result.Hits = append(result.Hits, hit)

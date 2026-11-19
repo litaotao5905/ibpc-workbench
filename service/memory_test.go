@@ -315,6 +315,34 @@ func TestMemoryReuseDiscardsEarlierProofDuringRevocation(t *testing.T) {
 	}
 }
 
+func TestMemoryReuseGroupsTrustedItemsSharingASource(t *testing.T) {
+	ctx := context.Background()
+	s, admin, member := memoryTestService(t, true)
+	g := memoryTestGateway(s)
+	docChecks := 0
+	s.ConfigureMemory(knowledgetest.SearchFunc(func(ctx context.Context, project, openID string, scope knowledge.Scope, query knowledge.Query) (knowledge.Result, error) {
+		if slices.Contains(scope.SourceIDs, testMemoryDoc.SourceID) {
+			docChecks++
+		}
+		return g.search(ctx, project, openID, scope, query)
+	}), memoryTestScreen)
+	m := s.Memory()
+	for i := 0; i < 4; i++ {
+		item, err := m.Propose(ctx, admin, "", MemoryProposal{Kind: MemoryDecision, Sources: []MemorySourceRef{testMemoryDoc}})
+		if err != nil {
+			t.Fatal(err)
+		}
+		if _, err := m.Review(ctx, admin, item.ID, item.Version); err != nil {
+			t.Fatal(err)
+		}
+	}
+	docChecks = 0
+	got, err := m.Reuse(ctx, member, MemoryInsightFeature, "Resolution", 5)
+	if err != nil || len(got.Trusted) != 4 || docChecks != 2 {
+		t.Fatalf("expected one initial source check and one final proof: %+v checks=%d err=%v", got, docChecks, err)
+	}
+}
+
 func TestMemoryListSharedCitation(t *testing.T) {
 	for _, tc := range []struct {
 		url  string

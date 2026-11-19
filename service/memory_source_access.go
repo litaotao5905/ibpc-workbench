@@ -167,18 +167,34 @@ func (s *MemoryService) exactSources(ctx context.Context, who Actor, feature Mem
 }
 
 func (s *MemoryService) verifyDependencies(ctx context.Context, who Actor, feature MemoryFeature, deps []MemoryDependency) bool {
-	if len(deps) == 0 || len(deps) > memoryMaxDependencies {
-		return false
+	return s.memoryDependencyProof(ctx, who, feature, deps) != nil
+}
+
+func (s *MemoryService) memoryDependencyProof(ctx context.Context, who Actor, feature MemoryFeature, deps []MemoryDependency) map[MemorySourceRef]MemoryEvidence {
+	if !validMemoryDependencies(deps) {
+		return nil
 	}
 	refs := make([]MemorySourceRef, 0, len(deps))
 	for _, dep := range deps {
-		if !validMemoryRef(dep.MemorySourceRef) {
-			return false
-		}
 		refs = append(refs, dep.MemorySourceRef)
 	}
 	verified, err := s.exactSources(ctx, who, feature, refs)
-	return err == nil && memoryDependenciesMatch(deps, verified)
+	if err != nil || !memoryDependenciesMatch(deps, verified) {
+		return nil
+	}
+	return verified
+}
+
+func validMemoryDependencies(deps []MemoryDependency) bool {
+	if len(deps) == 0 || len(deps) > memoryMaxDependencies {
+		return false
+	}
+	for _, dep := range deps {
+		if !validMemoryRef(dep.MemorySourceRef) || !safeMemoryID(dep.Version) {
+			return false
+		}
+	}
+	return true
 }
 
 func memoryDependenciesMatch(deps []MemoryDependency, verified map[MemorySourceRef]MemoryEvidence) bool {

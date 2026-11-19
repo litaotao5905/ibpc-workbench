@@ -18,29 +18,65 @@ import (
 // The results only describe project bindings. ReadMemorySource must still
 // verify the viewer's source access before a snapshot or citation is returned.
 func (s *WorkbenchService) MemorySourceCatalog(ctx context.Context, who Actor, feature MemoryFeature) ([]MemorySourceRef, error) {
+	refs, _, err := s.MemorySourceCatalogScoped(ctx, who, feature, knowledge.Scope{})
+	return refs, err
+}
+
+// MemorySourceCatalogScoped applies source filters before local enumeration or
+// remote discovery. Partial means that a Wiki binding could not be fully listed.
+// Catalog entries are bindings only, never permission or content proofs.
+func (s *WorkbenchService) MemorySourceCatalogScoped(ctx context.Context, who Actor, feature MemoryFeature, scope knowledge.Scope) ([]MemorySourceRef, bool, error) {
 	mem := s.Memory()
 	project := s.GetProject(mem.projectID)
 	if ctx.Err() != nil || project == nil || mem.screen == nil || mem.authorize(who, feature, false) != nil {
-		return nil, ErrMemoryUnverified
+		return nil, false, ErrMemoryUnverified
+	}
+	includes := func(kind MemorySourceKind) bool {
+		return len(scope.SourceTypes) == 0 || slices.Contains(scope.SourceTypes, knowledge.SourceType(kind))
+	}
+	selected := func(id string) bool {
+		return len(scope.SourceIDs) == 0 || slices.Contains(scope.SourceIDs, id)
 	}
 	refs := make([]MemorySourceRef, 0)
-	for _, file := range project.BackgroundFiles {
-		if validMemoryBackground(file) {
-			refs = append(refs, MemorySourceRef{Kind: MemoryBackground, SourceID: file.ID})
+	if includes(MemoryBackground) {
+		for _, file := range project.BackgroundFiles {
+			if selected(file.ID) && validMemoryBackground(file) {
+				refs = append(refs, MemorySourceRef{Kind: MemoryBackground, SourceID: file.ID})
+			}
 		}
 	}
 	for _, link := range project.GlobalLinks {
-		if kind := memoryWorkspaceKind(link); kind != "" {
+		if kind := memoryWorkspaceKind(link); kind != "" && includes(kind) && selected(link.Token) {
 			refs = append(refs, MemorySourceRef{Kind: kind, SourceID: link.Token})
 		}
 	}
+	partial := false
+	if includes(MemoryWiki) {
+		wiki, incomplete := s.memoryWikiCatalog(ctx, who, project, scope.SourceIDs)
+		refs = append(refs, wiki...)
+		partial = incomplete
+	}
 	// Use only the locally registered identity of the root. Cached message
 	// contents and participant lists are never evidence for the gateway.
-	if chat, _ := s.ProjectChat(project); chat != "" {
-		for _, conv := range s.store.GetAllConversations() {
-			ref := MemorySourceRef{Kind: MemoryConversation, SourceID: conv.ID, RecordID: conv.RootMessageID}
-			if conv.ChatID == chat && validMemoryRef(ref) && feishu.ValidLinkToken(conv.RootMessageID) {
-				refs = append(refs, ref)
+	if includes(MemoryConversation) {
+		if chat, _ := s.ProjectChat(project); chat != "" {
+			add := func(conv *model.Conversation) {
+				if conv == nil || conv.ChatID != chat {
+					return
+				}
+				ref := MemorySourceRef{Kind: MemoryConversation, SourceID: conv.ID, RecordID: conv.RootMessageID}
+				if validMemoryRef(ref) && feishu.ValidLinkToken(ref.RecordID) {
+					refs = append(refs, ref)
+				}
+			}
+			if len(scope.SourceIDs) == 0 {
+				for _, conv := range s.store.GetRawConversations() {
+					add(conv)
+				}
+			} else {
+				for _, id := range scope.SourceIDs {
+					add(s.GetConversation(id))
+				}
 			}
 		}
 	}
@@ -54,9 +90,9 @@ func (s *WorkbenchService) MemorySourceCatalog(ctx context.Context, who Actor, f
 		return strings.Compare(a.RecordID, b.RecordID)
 	})
 	if ctx.Err() != nil || mem.authorize(who, feature, false) != nil {
-		return nil, ErrMemoryUnverified
+		return nil, false, ErrMemoryUnverified
 	}
-	return slices.Compact(refs), nil
+	return slices.Compact(refs), partial, nil
 }
 
 // ReadMemorySource is a live adapter for A's source authority. A must invoke it
@@ -79,8 +115,12 @@ func (s *WorkbenchService) ReadMemorySource(ctx context.Context, who Actor, feat
 	} else {
 		text, citation, revision, err = s.memoryRemote(ctx, who, project, ref)
 	}
-	if err != nil || !mem.contentSafe(ctx, who, text) ||
-		!memorySourceRegistered(s.GetProject(mem.projectID), ref) || mem.authorize(who, feature, false) != nil {
+	if err != nil || !mem.contentSafe(ctx, who, text) {
+		return knowledge.Chunk{}, ErrMemoryUnverified
+	}
+	currentProject := s.GetProject(mem.projectID)
+	if !memorySourceRegistered(currentProject, ref) || mem.authorize(who, feature, false) != nil ||
+		(ref.Kind == MemoryWiki && !slices.Equal(memoryWikiRoots(project), memoryWikiRoots(currentProject))) {
 		return knowledge.Chunk{}, ErrMemoryUnverified
 	}
 	record := ref.RecordID
@@ -110,7 +150,9 @@ func memorySourceRegistered(p *model.Project, ref MemorySourceRef) bool {
 		}
 	case MemoryConversation:
 		return true // Actual conversation and chat are resolved in this project's service.
-	case MemoryDocx, MemoryWiki:
+	case MemoryWiki:
+		return feishu.ValidLinkToken(ref.SourceID) && len(memoryWikiRoots(p)) > 0
+	case MemoryDocx:
 		for _, link := range p.GlobalLinks {
 			if link.Token == ref.SourceID && memoryWorkspaceKind(link) == ref.Kind {
 				return true
@@ -126,9 +168,6 @@ func memoryWorkspaceKind(link model.WorkspaceLink) MemorySourceKind {
 	}
 	if link.Source == "drive" && link.Kind == "file" && link.ObjType == "docx" {
 		return MemoryDocx
-	}
-	if link.Source == "wiki" && link.Kind == "node" && (link.ObjType == "" || link.ObjType == "docx") {
-		return MemoryWiki
 	}
 	return ""
 }
@@ -167,18 +206,11 @@ func (s *WorkbenchService) memoryBackground(id string) (string, string, error) {
 }
 
 func (s *WorkbenchService) memoryRemote(ctx context.Context, who Actor, project *model.Project, ref MemorySourceRef) (string, string, string, error) {
-	auth := s.accountStore.GetUserAuthByOpenID(who.OpenID)
-	if s.cfg.Snapshot().Server.Mock || auth == nil || auth.OpenID != who.OpenID || (auth.AccessToken == "" && auth.RefreshToken == "") {
+	client, auth := s.memoryPersonalClient(ctx, who)
+	if client == nil {
 		return "", "", "", ErrMemoryUnverified
 	}
-	client := s.client.CloneForActor(auth)
-	im := feishu.NewIMService(client, s.cfg)
-	get := func(path string) ([]byte, error) {
-		if err := ctx.Err(); err != nil {
-			return nil, err
-		}
-		return client.DoUserRequest("GET", path, nil)
-	}
+	get := memoryPersonalGET(ctx, client)
 	var text, citation, version string
 	var err error
 	switch ref.Kind {
@@ -186,27 +218,15 @@ func (s *WorkbenchService) memoryRemote(ctx context.Context, who Actor, project 
 		text, version, err = memoryDocText(get, ref.SourceID)
 		citation = "https://www.feishu.cn/docx/" + ref.SourceID
 	case MemoryWiki:
-		node, e := im.GetWikiNode(ref.SourceID)
-		if e != nil || node.ObjType != "docx" || !feishu.ValidLinkToken(node.ObjToken) {
-			return "", "", "", ErrMemoryUnverified
-		}
-		text, version, err = memoryDocText(get, node.ObjToken)
-		if err != nil {
-			return "", "", "", ErrMemoryUnverified
-		}
-		current, e := im.GetWikiNode(ref.SourceID)
-		if e != nil || current != node {
-			return "", "", "", ErrMemoryUnverified
-		}
+		text, version, err = memoryWikiText(get, project, func() *model.Project { return s.GetProject(project.ID) }, ref.SourceID)
 		citation = "https://www.feishu.cn/wiki/" + ref.SourceID
-		version = node.SpaceID + "\x00" + node.ObjToken + "\x00" + version
 	case MemoryConversation:
 		chat, _ := s.ProjectChat(project)
 		conv := s.GetConversation(ref.SourceID)
 		if conv == nil || chat == "" || conv.ChatID != chat || !feishu.ValidLinkToken(conv.RootMessageID) || !feishu.ValidLinkToken(ref.RecordID) {
 			return "", "", "", ErrMemoryUnverified
 		}
-		text, version, err = memoryConversationText(get, im.IsInChat, chat, conv.RootMessageID, ref.RecordID)
+		text, version, err = memoryConversationText(get, feishu.NewIMService(client, s.cfg).IsInChat, chat, conv.RootMessageID, ref.RecordID)
 		current := s.GetConversation(ref.SourceID)
 		currentChat, _ := s.ProjectChat(s.GetProject(project.ID))
 		if current == nil || current.RootMessageID != conv.RootMessageID || current.ChatID != chat || currentChat != chat {
@@ -216,15 +236,36 @@ func (s *WorkbenchService) memoryRemote(ctx context.Context, who Actor, project 
 	default:
 		return "", "", "", ErrMemoryUnverified
 	}
-	current := s.accountStore.GetUserAuthByOpenID(who.OpenID)
-	if err != nil || ctx.Err() != nil || current == nil || current.OpenID != who.OpenID ||
-		(current.AccessToken == "" && current.RefreshToken == "") || viewerScopeAuthFingerprint(current) != viewerScopeAuthFingerprint(auth) {
+	if err != nil || ctx.Err() != nil || !s.memoryPersonalClientCurrent(who, auth) {
 		return "", "", "", ErrMemoryUnverified
 	}
 	return text, citation, memoryDigest([]byte(version + "\x00" + text)), nil
 }
 
 type memoryUserGet func(path string) ([]byte, error)
+
+func (s *WorkbenchService) memoryPersonalClient(ctx context.Context, who Actor) (*feishu.Client, *model.FeishuUserAuth) {
+	auth := s.accountStore.GetUserAuthByOpenID(who.OpenID)
+	if s.cfg.Snapshot().Server.Mock || auth == nil || auth.OpenID != who.OpenID || (auth.AccessToken == "" && auth.RefreshToken == "") {
+		return nil, nil
+	}
+	return s.client.CloneForMemoryActor(ctx, auth), auth
+}
+
+func (s *WorkbenchService) memoryPersonalClientCurrent(who Actor, auth *model.FeishuUserAuth) bool {
+	current := s.accountStore.GetUserAuthByOpenID(who.OpenID)
+	return current != nil && current.OpenID == who.OpenID && (current.AccessToken != "" || current.RefreshToken != "") &&
+		viewerScopeAuthFingerprint(current) == viewerScopeAuthFingerprint(auth)
+}
+
+func memoryPersonalGET(ctx context.Context, client *feishu.Client) memoryUserGet {
+	return func(path string) ([]byte, error) {
+		if err := ctx.Err(); err != nil {
+			return nil, err
+		}
+		return client.DoUserRequest("GET", path, nil)
+	}
+}
 
 func memoryReadFeishu(get memoryUserGet, path string, data any) error {
 	raw, err := get(path)

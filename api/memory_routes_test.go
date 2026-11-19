@@ -33,6 +33,7 @@ func TestMemoryRoutesUseAuthenticatedActorAndProject(t *testing.T) {
 	}
 	passedActor := ""
 	passedProject := ""
+	allowCitation := true
 	request := func(user *model.WorkbenchUser, project, method, path, body string, want int) *httptest.ResponseRecorder {
 		t.Helper()
 		h.assumeUser = user
@@ -69,12 +70,21 @@ func TestMemoryRoutesUseAuthenticatedActorAndProject(t *testing.T) {
 		if svc == secondService {
 			wantProject = second.ID
 		}
-		return knowledgetest.SearchFunc(func(_ context.Context, project, user string, _ knowledge.Scope, _ knowledge.Query) (knowledge.Result, error) {
+		return knowledgetest.SearchFunc(func(_ context.Context, project, user string, scope knowledge.Scope, _ knowledge.Query) (knowledge.Result, error) {
 			if project != wantProject {
 				t.Errorf("gateway for %q received project %q", wantProject, project)
 				return knowledge.Result{}, knowledge.ErrAccessDenied
 			}
 			passedActor, passedProject = user, project
+			if allowCitation && project == "default" && len(scope.SourceIDs) == 1 && scope.SourceIDs[0] == "wiki_fixture" {
+				return knowledge.Result{Coverage: knowledge.CoverageComplete, Hits: []knowledge.Chunk{{
+					Evidence: knowledge.Evidence{
+						Source:   knowledge.Source{ProjectID: project, OpenID: user, SourceID: "wiki_fixture", Type: "wiki"},
+						RecordID: "wiki_fixture", URL: "https://team.feishu.cn/wiki/wiki_fixture", Version: knowledge.Version{Digest: "version1"},
+					},
+					Fields: map[string]string{"text": "Reviewed notes"},
+				}}}, nil
+			}
 			return knowledge.Result{Coverage: knowledge.CoverageComplete}, nil
 		})
 	}
@@ -114,4 +124,19 @@ func TestMemoryRoutesUseAuthenticatedActorAndProject(t *testing.T) {
 	}
 	request(member, "default", http.MethodGet, "/api/memory/audit", "", http.StatusForbidden)
 	request(admin, "default", http.MethodPut, "/api/memory/reuse/insights", `{}`, http.StatusMethodNotAllowed)
+	w = request(member, "default", http.MethodPost, "/api/memory/project", `{"kind":"decision","sources":[{"kind":"wiki","source_id":"wiki_fixture"}]}`, http.StatusOK)
+	var proposed struct {
+		Data service.ProjectMemory `json:"data"`
+	}
+	if err := json.Unmarshal(w.Body.Bytes(), &proposed); err != nil || proposed.Data.ID == "" {
+		t.Fatalf("proposal response: %s %v", w.Body, err)
+	}
+	sourcePath := "/api/memory/project/" + proposed.Data.ID + "/sources"
+	w = request(member, "default", http.MethodGet, sourcePath, "", http.StatusOK)
+	if !strings.Contains(w.Body.String(), "https://team.feishu.cn/wiki/wiki_fixture") || strings.Contains(w.Body.String(), "Reviewed notes") {
+		t.Fatalf("citation response: %s", w.Body)
+	}
+	request(member, second.ID, http.MethodGet, sourcePath, "", http.StatusNotFound)
+	allowCitation = false
+	request(member, "default", http.MethodGet, sourcePath, "", http.StatusNotFound)
 }
