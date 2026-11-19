@@ -134,15 +134,33 @@ func (s *MemoryService) Reuse(ctx context.Context, who Actor, feature MemoryFeat
 	return out, nil
 }
 
+// trustedReuseCandidates ranks only the current project's confirmed memory
+// text. Ranking is not an access grant: verifyTrustedReuse must still validate
+// every selected dependency against the current viewer's live permissions.
 func (s *MemoryService) trustedReuseCandidates(ctx context.Context, who Actor, data memoryDiskState, query string) []ProjectMemory {
-	var candidates []ProjectMemory
-	query = strings.ToLower(query)
-	for _, item := range s.projectItems(data) {
-		if ctx.Err() != nil || len(candidates) == memoryMaxReuseLimit {
-			break
+	ordered := s.projectItems(data) // newest first; ties retain that order
+	textCandidates := make([]knowledge.TrustedMemoryCandidate, 0, len(ordered))
+	byID := make(map[string]ProjectMemory, len(ordered))
+	for _, item := range ordered {
+		if ctx.Err() != nil {
+			return nil
 		}
-		if item.Status == MemoryTrusted && strings.Contains(strings.ToLower(item.Text), query) &&
-			validMemoryDependencies(item.Dependencies) && s.contentSafe(ctx, who, item.Text) {
+		if item.Status != MemoryTrusted || !validMemoryDependencies(item.Dependencies) ||
+			!s.contentSafe(ctx, who, item.Text) {
+			continue
+		}
+		textCandidates = append(textCandidates, knowledge.TrustedMemoryCandidate{
+			ProjectID: s.projectID, ID: item.ID, Text: item.Text,
+		})
+		byID[item.ID] = item
+	}
+	ranked, err := knowledge.RankTrustedMemory(ctx, s.projectID, query, textCandidates, memoryMaxReuseLimit)
+	if err != nil {
+		return nil // no unverified or unmatched text may be returned
+	}
+	candidates := make([]ProjectMemory, 0, len(ranked.Hits))
+	for _, hit := range ranked.Hits {
+		if item, ok := byID[hit.ID]; ok {
 			candidates = append(candidates, item)
 		}
 	}
