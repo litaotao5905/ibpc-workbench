@@ -59,7 +59,7 @@ const ticketAssistant = {
       (data.draft_revision > draft.serverRevision || (allowCurrent && data.draft_revision === draft.serverRevision));
   },
 
-  payload(draft, message, values, manualFields) {
+  payload(draft, message, values, manualFields, clientTurnId = '') {
     const payload = {
       list_id: draft.listId,
       message,
@@ -67,6 +67,7 @@ const ticketAssistant = {
       current_fields: Object.fromEntries([...manualFields.keys()].map(name => [name, values[name]])),
     };
     if (draft.id) payload.draft_id = draft.id;
+    if (clientTurnId) payload.client_turn_id = clientTurnId;
     return payload;
   },
 
