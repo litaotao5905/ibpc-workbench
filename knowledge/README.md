@@ -29,3 +29,13 @@ B/D 注入 `knowledge.Searcher`，从服务端鉴权上下文传入当前项目 
 - 中文查询支持连续短语、二字与三字片段召回。长句去除常见请求套话，强相关的连续短语优先。结构化字段条件继续精确匹配，混合文本中的版本号等非中文词继续作为限制。
 - 反重力报告的原句和包含 260 条会话的默认项目由 `TestKnowledgeAcceptanceDefaultProjectWith260Conversations` 模拟，覆盖清单记忆提议、复用和撤权。同一模拟提议在指定基线上发出了 1,040 次无关来源请求，整改后为 0，所选清单仍执行全部权限核验。
 - D 的来源适配通过 `MemorySourceCatalog` 提供轻量绑定元数据，通过 `ReadMemorySource` 实时核验已选来源。新增 Wiki 空间或子节点时继续保持这一边界。记忆写入路由的写超时、平台接线和真实租户复验由集成阶段验证。
+
+## 第三轮已确认项目记忆排序
+
+D 或总控在 `Reuse` 中调用 `knowledge.RankTrustedMemory(ctx, projectID, query, candidates, limit)`。先用服务端项目作用域读取 `trusted` 项目记忆，传入 `[]knowledge.TrustedMemoryCandidate`。每条候选使用存储绑定的项目 ID、记忆 ID 和文本。建议保持现有最近更新在前的输入顺序，分数相同时沿用该顺序。
+
+- `Hits` 返回相关性降序的候选 ID 和分数。`limit=0` 默认 10，允许 1–20。空查询维持按输入顺序列出。可使用 20 条内部候选预算，经过授权复核后按用户请求限制返回条数。
+- `Matched` 是截断前的本项目文本命中数，供内部选择预算。它不代表通过权限核验的数量，API、审计面向用户的计数以及 AI 上下文只使用核验后结果。
+- 用 ID 回取本次项目内候选，保留 D 的 `trusted` 状态、内容策略、依赖版本与实时来源 ACL 核验。被撤权或版本变化的候选须丢弃，排序组件不会读取来源或写入记忆。
+- `NewTextMatcher(query).Match(text)` 可独立复用同一套评分。支持中文短语、二字与三字片段、限定同义词表和中英混合匹配。带“指南里提到的”这类引用修饰的问句先核对实际主题，再用引用措辞加权。
+- `go test -run '^$' -bench '^BenchmarkRankTrustedMemory5000$' -benchmem ./knowledge` 测量 5,000 条候选、500 条匹配、最多保留 20 条的纯本地排序。
