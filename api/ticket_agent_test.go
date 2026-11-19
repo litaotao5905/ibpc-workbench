@@ -42,13 +42,25 @@ func TestTicketAgentHTTPDraftRoutes(t *testing.T) {
 		mux.ServeHTTP(w, req)
 		return w
 	}
-	w := post(`{"draft_revision":0,"current_fields":{"标题":"用户手填"}}`)
+	const firstTurn = "84e65a38-cb22-4924-b07f-e37e90dda135"
+	initialPayload := `{"client_turn_id":"` + firstTurn + `","draft_revision":0,"current_fields":{"标题":"用户手填"}}`
+	w := post(initialPayload)
 	initial := decodeTicketHTTP(t, w, http.StatusOK)
-	if initial.DraftID == "" || initial.DraftRevision != 1 || !initial.ReadyToSubmit || !initial.Fields["标题"].Confirmed {
+	if initial.DraftID == "" || initial.DraftRevision != 1 || initial.TurnStatus != service.TicketTurnApplied || !initial.ReadyToSubmit || !initial.Fields["标题"].Confirmed {
 		t.Fatalf("create response = %+v", initial)
 	}
 	if got := w.Header().Get("Cache-Control"); got != "private, no-store" {
 		t.Fatalf("draft cache policy = %q", got)
+	}
+	replay := decodeTicketHTTP(t, post(initialPayload), http.StatusOK)
+	if replay.ClientTurnID != firstTurn || replay.DraftID != initial.DraftID || replay.DraftRevision != initial.DraftRevision {
+		t.Fatalf("first POST replay = %+v", replay)
+	}
+	req := httptest.NewRequest(http.MethodGet, path+"?client_turn_id="+firstTurn, nil)
+	w = httptest.NewRecorder()
+	mux.ServeHTTP(w, req)
+	if recovered := decodeTicketHTTP(t, w, http.StatusOK); recovered.DraftID != initial.DraftID || recovered.TurnRevision != 1 {
+		t.Fatalf("first GET recovery = %+v", recovered)
 	}
 	edit := `{"draft_id":"` + initial.DraftID + `","draft_revision":1,"current_fields":{"标题":"新手填"}}`
 	updated := decodeTicketHTTP(t, post(edit), http.StatusOK)
@@ -57,7 +69,7 @@ func TestTicketAgentHTTPDraftRoutes(t *testing.T) {
 		t.Fatalf("conflict = %+v", conflict)
 	}
 
-	req := httptest.NewRequest(http.MethodGet, path+"?draft_id="+initial.DraftID, nil)
+	req = httptest.NewRequest(http.MethodGet, path+"?draft_id="+initial.DraftID, nil)
 	w = httptest.NewRecorder()
 	mux.ServeHTTP(w, req)
 	resumed := decodeTicketHTTP(t, w, http.StatusOK)
@@ -78,22 +90,40 @@ func TestTicketAgentHTTPDraftRoutes(t *testing.T) {
 		}
 	}
 
-	var body bytes.Buffer
-	mp := multipart.NewWriter(&body)
-	_ = mp.WriteField("payload", `{"draft_revision":0}`)
-	file, err := mp.CreateFormFile("attachments", "failure.txt")
-	if err != nil {
-		t.Fatal(err)
+	const attachmentTurn = "84e65a38-cb22-4924-b07f-e37e90dda136"
+	postAttachment := func(data string) *httptest.ResponseRecorder {
+		var body bytes.Buffer
+		mp := multipart.NewWriter(&body)
+		if err := mp.WriteField("payload", `{"client_turn_id":"`+attachmentTurn+`","draft_revision":0}`); err != nil {
+			t.Fatal(err)
+		}
+		file, err := mp.CreateFormFile("attachments", "failure.txt")
+		if err != nil {
+			t.Fatal(err)
+		}
+		if _, err := file.Write([]byte(data)); err != nil {
+			t.Fatal(err)
+		}
+		if err := mp.Close(); err != nil {
+			t.Fatal(err)
+		}
+		req := httptest.NewRequest(http.MethodPost, path, &body)
+		req.Header.Set("Content-Type", mp.FormDataContentType())
+		w := httptest.NewRecorder()
+		mux.ServeHTTP(w, req)
+		return w
 	}
-	_, _ = file.Write([]byte("文件内容"))
-	_ = mp.Close()
-	req = httptest.NewRequest(http.MethodPost, path, &body)
-	req.Header.Set("Content-Type", mp.FormDataContentType())
-	w = httptest.NewRecorder()
-	mux.ServeHTTP(w, req)
-	attached := decodeTicketHTTP(t, w, http.StatusOK)
-	if attached.DraftID == "" || len(attached.Warnings) != 1 || attached.Warnings[0].Code != "agent_unavailable" {
+	attached := decodeTicketHTTP(t, postAttachment("文件内容"), http.StatusOK)
+	if attached.DraftID == "" || attached.TurnStatus != service.TicketTurnRetryable ||
+		len(attached.Warnings) != 1 || attached.Warnings[0].Code != "agent_unavailable" {
 		t.Fatalf("multipart without Pi = %+v", attached)
+	}
+	again := decodeTicketHTTP(t, postAttachment("文件内容"), http.StatusOK)
+	if again.DraftID != attached.DraftID || again.DraftRevision != attached.DraftRevision || again.TurnStatus != attached.TurnStatus {
+		t.Fatalf("multipart replay = %+v", again)
+	}
+	if w := postAttachment("另一份文件"); w.Code != http.StatusConflict {
+		t.Fatalf("attachment content changed on replay = %d %s", w.Code, w.Body.String())
 	}
 
 	h.assumeUser = nil

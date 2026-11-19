@@ -156,6 +156,9 @@ func ticketPeople(fields []model.ListField, records []model.ListRecord) map[stri
 }
 
 func validateTicketRequest(listID string, req TicketAgentRequest, files []ListAttachment) error {
+	if req.ClientTurnID != "" && !listRecordToken.MatchString(req.ClientTurnID) {
+		return fmt.Errorf("%w：client_turn_id 必须是 UUID", ErrListRecordInput)
+	}
 	if req.ListID != "" && req.ListID != listID {
 		return fmt.Errorf("%w：list_id 与当前清单不一致", ErrListRecordInput)
 	}
@@ -267,7 +270,13 @@ func (scope ticketScope) response(draft ticketDraft) TicketAgentResponse {
 }
 
 func (s *WorkbenchService) GetTicketDraft(user *model.WorkbenchUser, listID, id string) (TicketAgentResponse, error) {
-	if !listRecordToken.MatchString(id) {
+	return s.GetTicketTurn(user, listID, id, "")
+}
+
+// GetTicketTurn can locate the first draft after the client loses its POST response.
+func (s *WorkbenchService) GetTicketTurn(user *model.WorkbenchUser, listID, id, turnID string) (TicketAgentResponse, error) {
+	if (id != "" && !listRecordToken.MatchString(id)) ||
+		(turnID != "" && !listRecordToken.MatchString(turnID)) || (id == "" && turnID == "") {
 		return TicketAgentResponse{}, ErrTicketDraftNotFound
 	}
 	scope, err := s.ticketScope(user, listID)
@@ -275,22 +284,41 @@ func (s *WorkbenchService) GetTicketDraft(user *model.WorkbenchUser, listID, id 
 		return TicketAgentResponse{}, err
 	}
 	path := s.ticketDraftPath(scope.projectID, user.OpenID, listID)
-	return editTicketDraft(path, id, func(draft *ticketDraft) (TicketAgentResponse, bool, error) {
+	return editTicketDraft(path, id, turnID, func(draft *ticketDraft) (TicketAgentResponse, bool, error) {
+		if draft.ID == "" || (id != "" && draft.ID != id) {
+			return TicketAgentResponse{}, false, ErrTicketDraftNotFound
+		}
+		if _, exists := draft.Turns[turnID]; turnID != "" && !exists {
+			return TicketAgentResponse{}, false, ErrTicketDraftNotFound
+		}
 		changed := scope.reconcile(draft)
 		if changed {
 			draft.Revision++
+		}
+		if turnID != "" {
+			res, changed := scope.recoverTurn(draft, turnID, changed)
+			return res, changed, nil
 		}
 		return scope.response(*draft), changed, nil
 	})
 }
 
 // editTicketDraft commits a single draft transition with an atomic file replacement.
-func editTicketDraft(path, id string, edit func(*ticketDraft) (TicketAgentResponse, bool, error)) (TicketAgentResponse, error) {
+// A known turn ID takes precedence so a repeated first POST can find its draft.
+func editTicketDraft(path, id, turnID string, edit func(*ticketDraft) (TicketAgentResponse, bool, error)) (TicketAgentResponse, error) {
 	ticketDraftMu.Lock()
 	defer ticketDraftMu.Unlock()
 	drafts, err := readTicketDrafts(path)
 	if err != nil {
 		return TicketAgentResponse{}, err
+	}
+	if turnID != "" {
+		for _, d := range drafts {
+			if _, ok := d.Turns[turnID]; ok {
+				id = d.ID
+				break
+			}
+		}
 	}
 	var draft ticketDraft
 	if id != "" {
@@ -329,14 +357,41 @@ func (s *WorkbenchService) runTicketTurn(ctx context.Context, user *model.Workbe
 	if err := ctx.Err(); err != nil {
 		return TicketAgentResponse{}, err
 	}
-	for name := range req.CurrentFields {
-		if _, ok := scope.fields[name]; !ok {
-			return TicketAgentResponse{}, ErrTicketAccess
-		}
-	}
 	path := s.ticketDraftPath(scope.projectID, user.OpenID, listID)
+	turnID := req.ClientTurnID
+	hasModelInput := req.Message != "" || len(files) > 0
+	var receipt ticketTurn
+	if turnID != "" {
+		digest, err := ticketTurnDigest(req, files)
+		if err != nil {
+			return TicketAgentResponse{}, err
+		}
+		receipt = ticketTurn{Digest: digest, Scope: scope.stamp, Status: TicketTurnApplied}
+	}
 	var input ticketDraft
-	start, err := editTicketDraft(path, req.DraftID, func(draft *ticketDraft) (TicketAgentResponse, bool, error) {
+	execute := false
+	start, err := editTicketDraft(path, req.DraftID, turnID, func(draft *ticketDraft) (TicketAgentResponse, bool, error) {
+		if prior, exists := draft.Turns[turnID]; exists {
+			if prior.Digest != receipt.Digest {
+				return TicketAgentResponse{}, false, ErrTicketTurnIDReused
+			}
+			changed := scope.reconcile(draft)
+			if changed {
+				draft.Revision++
+			}
+			res, changed := scope.recoverTurn(draft, turnID, changed)
+			if res.TurnStatus == TicketTurnConflict {
+				return res, changed, ErrTicketDraftConflict
+			}
+			return res, changed, nil
+		}
+		// Validate new changes after the receipt lookup, so revoking a field
+		// cannot make recovery run the original operation again.
+		for name := range req.CurrentFields {
+			if _, ok := scope.fields[name]; !ok {
+				return TicketAgentResponse{}, false, ErrTicketAccess
+			}
+		}
 		if draft.ID == "" {
 			id, err := ticketDraftID()
 			if err != nil {
@@ -346,13 +401,17 @@ func (s *WorkbenchService) runTicketTurn(ctx context.Context, user *model.Workbe
 			draft.addHistory(req.History...)
 		} else {
 			changed := scope.reconcile(draft)
-			manualOnly := req.Message == "" && len(files) == 0 && len(req.CurrentFields) != 0
+			manualOnly := !hasModelInput && len(req.CurrentFields) != 0
 			if changed || (draft.Revision != req.DraftRevision && !(manualOnly && draft.canApplyManual(req))) {
 				if changed {
 					draft.Revision++
 				}
-				return scope.response(*draft), changed, ErrTicketDraftConflict
+				res := withTicketTurn(scope.response(*draft), turnID, ticketTurn{Status: TicketTurnConflict})
+				return res, changed, ErrTicketDraftConflict
 			}
+		}
+		if turnID != "" && len(draft.Turns) >= ticketTurnsPerDraft {
+			return TicketAgentResponse{}, false, fmt.Errorf("%w：本草稿轮次已达上限，请新建草稿", ErrListRecordInput)
 		}
 		draft.Revision++
 		for name, value := range req.CurrentFields {
@@ -361,13 +420,30 @@ func (s *WorkbenchService) runTicketTurn(ctx context.Context, user *model.Workbe
 			}
 			draft.Fields[name] = TicketField{Value: value, Source: "user", Confirmed: true, ModifiedRevision: draft.Revision}
 		}
+		if turnID != "" {
+			receipt.Revision = draft.Revision
+			if hasModelInput {
+				receipt.Status = TicketTurnPending
+				receipt.Deadline = time.Now().Add(ticketTurnLifetime)
+			}
+			reserveTicketTurn(draft, turnID, receipt)
+		}
 		input = *draft
-		return scope.response(*draft), true, nil
+		execute = hasModelInput
+		return withTicketTurn(scope.response(*draft), turnID, receipt), true, nil
 	})
-	if err != nil || (req.Message == "" && len(files) == 0) {
+	if err != nil || !execute {
 		return start, err
 	}
 
+	if turnID != "" {
+		// Once saved, finish within the server's own deadline even when the
+		// initiating client disconnects. Retries only observe the reservation.
+		var stop context.CancelFunc
+		ctx, stop = context.WithDeadline(context.WithoutCancel(ctx), receipt.Deadline)
+		defer stop()
+		defer func() { stopPendingTicketTurn(path, start.DraftID, turnID, ctx.Err()) }()
+	}
 	// Reserve time for the final authorization check and the response envelope.
 	modelCtx, cancel := context.WithTimeout(ctx, 120*time.Second)
 	proposal, runErr := runTicketModel(modelCtx, run, scope, input, req.Message, files)
@@ -391,20 +467,28 @@ func (s *WorkbenchService) runTicketTurn(ctx context.Context, user *model.Workbe
 	if ctx.Err() != nil {
 		return TicketAgentResponse{}, ctx.Err()
 	}
-	return editTicketDraft(path, start.DraftID, func(draft *ticketDraft) (TicketAgentResponse, bool, error) {
+	return editTicketDraft(path, start.DraftID, "", func(draft *ticketDraft) (TicketAgentResponse, bool, error) {
+		if turnID != "" && draft.Turns[turnID].Status != TicketTurnPending {
+			return TicketAgentResponse{}, false, context.DeadlineExceeded
+		}
 		if draft.Revision != start.DraftRevision {
-			fresh.reconcile(draft)
-			return fresh.response(*draft), false, ErrTicketDraftConflict
+			turn := draft.completeTurn(turnID, TicketTurnConflict)
+			view := *draft
+			view.Fields = maps.Clone(draft.Fields)
+			fresh.reconcile(&view)
+			return withTicketTurn(fresh.response(view), turnID, turn), turnID != "", ErrTicketDraftConflict
 		}
 		if fresh.reconcile(draft) {
 			draft.Revision++
-			return fresh.response(*draft), true, ErrTicketDraftConflict
+			turn := draft.completeTurn(turnID, TicketTurnConflict)
+			return withTicketTurn(fresh.response(*draft), turnID, turn), true, ErrTicketDraftConflict
 		}
 		if runErr != nil {
 			res := fresh.response(*draft)
-			res.Warnings = append(res.Warnings, ticketRunWarning(runErr))
+			warning := ticketRunWarning(runErr)
+			res.Warnings = append(res.Warnings, warning)
 			res.ReadyToSubmit = false
-			return res, false, nil
+			return withTicketTurn(res, turnID, draft.completeTurn(turnID, TicketTurnRetryable, warning)), turnID != "", nil
 		}
 		draft.Revision++
 		changes, warnings := fresh.applyProposal(draft, proposal, req.Message)
@@ -420,6 +504,6 @@ func (s *WorkbenchService) runTicketTurn(ctx context.Context, user *model.Workbe
 		if searchWarning != nil {
 			res.Warnings = append(res.Warnings, *searchWarning)
 		}
-		return res, true, nil
+		return withTicketTurn(res, turnID, draft.completeTurn(turnID, TicketTurnApplied, warnings...)), true, nil
 	})
 }

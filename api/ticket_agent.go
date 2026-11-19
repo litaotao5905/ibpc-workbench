@@ -24,7 +24,7 @@ func (h *Handler) handleTicketAgent(w http.ResponseWriter, r *http.Request, list
 	var err error
 	switch r.Method {
 	case http.MethodGet:
-		res, err = h.svc.GetTicketDraft(u, listID, r.URL.Query().Get("draft_id"))
+		res, err = h.svc.GetTicketTurn(u, listID, r.URL.Query().Get("draft_id"), r.URL.Query().Get("client_turn_id"))
 	case http.MethodPost:
 		var req *service.TicketAgentRequest
 		files, readErr := readListAttachments(w, r)
@@ -53,10 +53,14 @@ func (h *Handler) handleTicketAgent(w http.ResponseWriter, r *http.Request, list
 		return
 	}
 	switch {
+	case err == nil && r.Method == http.MethodPost && res.TurnStatus == service.TicketTurnPending:
+		h.json(w, http.StatusAccepted, map[string]any{"code": 0, "data": res})
 	case err == nil:
 		h.json(w, http.StatusOK, map[string]any{"code": 0, "data": res})
 	case errors.Is(err, service.ErrTicketDraftConflict):
 		h.json(w, http.StatusConflict, map[string]any{"code": 409, "msg": err.Error(), "data": res})
+	case errors.Is(err, service.ErrTicketTurnIDReused):
+		h.error(w, http.StatusConflict, err.Error())
 	case errors.Is(err, service.ErrTicketDraftNotFound):
 		h.error(w, http.StatusNotFound, err.Error())
 	case errors.Is(err, service.ErrTicketAccess):

@@ -21,11 +21,13 @@ const (
 var (
 	ErrTicketDraftNotFound = errors.New("草稿不存在或已过期")
 	ErrTicketDraftConflict = errors.New("草稿已更新，请使用最新版本")
+	ErrTicketTurnIDReused  = errors.New("该轮次编号已用于不同的请求")
 	ErrTicketAccess        = errors.New("无权使用此清单的智能提单")
 	ticketDraftMu          sync.Mutex
 )
 
 type TicketAgentRequest struct {
+	ClientTurnID  string            `json:"client_turn_id,omitempty"`
 	DraftID       string            `json:"draft_id"`
 	DraftRevision int64             `json:"draft_revision"`
 	ListID        string            `json:"list_id"`
@@ -53,6 +55,9 @@ type TicketWarning struct {
 }
 
 type TicketAgentResponse struct {
+	ClientTurnID  string                 `json:"client_turn_id,omitempty"`
+	TurnStatus    string                 `json:"turn_status,omitempty"`
+	TurnRevision  int64                  `json:"turn_revision,omitempty"`
 	DraftID       string                 `json:"draft_id"`
 	DraftRevision int64                  `json:"draft_revision"`
 	Reply         string                 `json:"reply"`
@@ -65,6 +70,7 @@ type TicketAgentResponse struct {
 }
 
 type ticketDraft struct {
+	Turns     map[string]ticketTurn  `json:"turns,omitempty"`
 	ID        string                 `json:"id"`
 	Revision  int64                  `json:"revision"`
 	UpdatedAt time.Time              `json:"updated_at"`
@@ -116,10 +122,19 @@ func readTicketDrafts(path string) ([]ticketDraft, error) {
 // Revisions and file replacement are serialized within the workbench process.
 // No model or Feishu call runs with this mutex held.
 func writeTicketDraft(path string, drafts []ticketDraft, next ticketDraft) error {
-	next.UpdatedAt = time.Now()
+	now := time.Now()
+	next.UpdatedAt = now
 	active := []ticketDraft{next}
 	for _, d := range drafts {
-		if d.ID != next.ID && len(active) < ticketDraftLimit {
+		if d.ID != next.ID && d.hasPendingTurn(now) {
+			active = append(active, d)
+		}
+	}
+	if len(active) > ticketDraftLimit {
+		return fmt.Errorf("%w：进行中的提单草稿已达上限", ErrListRecordInput)
+	}
+	for _, d := range drafts {
+		if d.ID != next.ID && len(active) < ticketDraftLimit && !d.hasPendingTurn(now) {
 			active = append(active, d)
 		}
 	}

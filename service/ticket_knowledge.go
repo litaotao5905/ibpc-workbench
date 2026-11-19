@@ -36,11 +36,17 @@ type TicketSearchResult struct {
 // and source ACL gates. A nil adapter keeps similar-ticket search disabled.
 type TicketAuthorizedSearch func(context.Context, TicketSearchRequest) (TicketSearchResult, error)
 
+const TicketKnowledgeFeature = "issue-assist"
+
+// TicketSearchFactory binds the authorized gateway to a single project service.
+// The integration entry point supplies the factory after A is present.
+type TicketSearchFactory func(*WorkbenchService) TicketAuthorizedSearch
+
 type ticketSearchState struct {
-	sync.RWMutex
+	sync.Mutex
 	search   TicketAuthorizedSearch
-	liveOnce sync.Once
-	live     TicketAuthorizedSearch
+	factory  TicketSearchFactory
+	projects map[*WorkbenchService]TicketAuthorizedSearch
 }
 
 func (s *WorkbenchService) ticketSearchService() *ticketSearchState {
@@ -57,6 +63,34 @@ func (s *WorkbenchService) SetTicketAuthorizedSearch(search TicketAuthorizedSear
 	state.search = search
 }
 
+// SetTicketAuthorizedSearchFactory wires the live gateway in an ordinary build.
+// Register it at startup on the root workbench. The factory must not reenter ticket search.
+func (s *WorkbenchService) SetTicketAuthorizedSearchFactory(factory TicketSearchFactory) {
+	state := s.ticketSearchService()
+	state.Lock()
+	defer state.Unlock()
+	state.factory = factory
+	state.projects = make(map[*WorkbenchService]TicketAuthorizedSearch)
+}
+
+func (s *WorkbenchService) ticketSearchForProject() TicketAuthorizedSearch {
+	state := s.ticketSearchService()
+	state.Lock()
+	defer state.Unlock()
+	if state.search != nil {
+		return state.search
+	}
+	if state.factory == nil || s.ViewerScopeMockMode() {
+		return nil
+	}
+	if search, ok := state.projects[s]; ok {
+		return search
+	}
+	search := state.factory(s)
+	state.projects[s] = search
+	return search
+}
+
 type TicketEvidence struct {
 	SourceID  string `json:"source_id"`
 	RecordID  string `json:"record_id"`
@@ -68,18 +102,7 @@ type TicketEvidence struct {
 
 func (s *WorkbenchService) ticketSimilar(ctx context.Context, scope ticketScope, openID, message string) ([]TicketEvidence, *TicketWarning) {
 	unavailable := &TicketWarning{Code: "similar_search_unavailable", Message: "暂时无法验证相似问题的访问权限。"}
-	state := s.ticketSearchService()
-	state.RLock()
-	search := state.search
-	state.RUnlock()
-	if search == nil {
-		// A's searcher is project-bound. Explicit test injection is shared by
-		// the root, while the default gateway is initialized per project.
-		s.ticketSearch.liveOnce.Do(func() {
-			s.ticketSearch.live = s.newTicketAuthorizedSearch()
-		})
-		search = s.ticketSearch.live
-	}
+	search := s.ticketSearchForProject()
 	if search == nil {
 		return nil, unavailable
 	}
@@ -88,7 +111,7 @@ func (s *WorkbenchService) ticketSimilar(ctx context.Context, scope ticketScope,
 	defer cancel()
 	result, err := search(searchCtx, TicketSearchRequest{
 		ProjectID: scope.projectID, OpenID: openID, ListID: scope.list.ID,
-		Feature: "issue-assist", Text: clipRunes(message, 500), Limit: limit,
+		Feature: TicketKnowledgeFeature, Text: clipRunes(message, 500), Limit: limit,
 	})
 	if err != nil || searchCtx.Err() != nil {
 		return nil, unavailable
