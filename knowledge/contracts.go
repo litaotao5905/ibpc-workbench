@@ -68,9 +68,10 @@ type SyncState struct {
 
 // Scope selects the calling feature and optionally narrows the authorized sources.
 type Scope struct {
-	Feature     string
-	SourceIDs   []string
-	SourceTypes []SourceType
+	Feature       string
+	SourceIDs     []string
+	SourceTypes   []SourceType
+	FirstPageOnly bool // Opt-in limit of 200 live records per list.
 }
 
 type Query struct {
