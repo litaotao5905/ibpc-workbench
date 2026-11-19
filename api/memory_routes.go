@@ -78,7 +78,7 @@ func (h *Handler) memoryError(w http.ResponseWriter, err error) {
 	switch {
 	case errors.Is(err, errMemoryMethod):
 		status = http.StatusMethodNotAllowed
-	case errors.Is(err, service.ErrMemoryDenied):
+	case errors.Is(err, service.ErrMemoryDenied), errors.Is(err, service.ErrMemoryOAuth):
 		status = http.StatusForbidden
 	case errors.Is(err, service.ErrMemoryMissing):
 		status = http.StatusNotFound

@@ -5,6 +5,7 @@ import (
 	"crypto/sha256"
 	"encoding/hex"
 	"encoding/json"
+	"errors"
 	"net/url"
 	"sort"
 	"strings"
@@ -116,24 +117,53 @@ func (s *MemoryService) exactSources(ctx context.Context, who Actor, feature Mem
 	if err != nil {
 		return nil, err
 	}
+	budget := len(refs)
+	verified, err := s.proveSources(ctx, who, feature, gateway, refs, false, &budget)
+	if err != nil {
+		return nil, ErrMemoryUnverified
+	}
+	return verified, nil
+}
+
+// proveSources groups list records by list for the existing viewer-scoped
+// gateway. Other live adapters can verify the exact record directly.
+func (s *MemoryService) proveSources(ctx context.Context, who Actor, feature MemoryFeature, gateway knowledge.Searcher, refs []MemorySourceRef, direct bool, budget *int) (map[MemorySourceRef]MemoryEvidence, error) {
+	live, _ := gateway.(memoryKnowledgeGateway)
 	requested := make(map[MemorySourceRef]bool, len(refs))
-	seenSources := make(map[MemorySourceRef]bool, len(refs))
+	groups := make(map[MemorySourceRef][]MemorySourceRef)
 	sources := make([]MemorySourceRef, 0, len(refs))
 	for _, ref := range refs {
 		if !validMemoryRef(ref) {
 			return nil, ErrMemoryUnverified
 		}
-		requested[ref] = true
-		source := MemorySourceRef{Kind: ref.Kind, SourceID: ref.SourceID}
-		if !seenSources[source] {
-			sources = append(sources, source)
-			seenSources[source] = true
+		if requested[ref] {
+			continue
 		}
+		requested[ref] = true
+		key := ref
+		if !direct || ref.Kind == MemoryList {
+			key.RecordID = ""
+		}
+		if _, ok := groups[key]; !ok {
+			sources = append(sources, key)
+		}
+		groups[key] = append(groups[key], ref)
 	}
 	verified := make(map[MemorySourceRef]MemoryEvidence, len(refs))
-	for _, source := range sources {
-		if ctx.Err() != nil {
-			return nil, ErrMemoryUnverified
+	for _, source := range sources[:min(len(sources), *budget)] {
+		if err := ctx.Err(); err != nil {
+			return verified, err
+		}
+		(*budget)--
+		if direct && source.Kind != MemoryList {
+			hit, err := live.authority.service.ReadMemorySource(ctx, who, feature, source)
+			if errors.Is(err, ErrMemoryOAuth) {
+				return nil, ErrMemoryOAuth
+			}
+			if evidence, ok := s.mapEvidence(who, hit); err == nil && ok && evidence.MemorySourceRef == source {
+				verified[source] = evidence
+			}
+			continue
 		}
 		result, err := gateway.AuthorizedSearch(ctx, s.projectID, who.OpenID,
 			knowledge.Scope{Feature: string(feature), SourceIDs: []string{source.SourceID}, SourceTypes: []knowledge.SourceType{knowledge.SourceType(source.Kind)}},
@@ -154,16 +184,13 @@ func (s *MemoryService) exactSources(ctx context.Context, who Actor, feature Mem
 			}
 			found[ref] = evidence
 		}
-		for ref, evidence := range found {
-			if !duplicates[ref] && s.contentSafe(ctx, who, evidence.Text) {
+		for _, ref := range groups[source] {
+			if evidence, ok := found[ref]; ok && !duplicates[ref] && s.contentSafe(ctx, who, evidence.Text) {
 				verified[ref] = evidence
 			}
 		}
 	}
-	if ctx.Err() != nil {
-		return nil, ErrMemoryUnverified
-	}
-	return verified, nil
+	return verified, ctx.Err()
 }
 
 func (s *MemoryService) verifyDependencies(ctx context.Context, who Actor, feature MemoryFeature, deps []MemoryDependency) bool {

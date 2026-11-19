@@ -20,7 +20,7 @@ func (s *WorkbenchService) NewMemoryKnowledgeSearcher() knowledge.Searcher {
     }
     base := knowledgeAuthority{s, projectID, MemoryKnowledgeFeature}
     authority := memoryKnowledgeAuthority{knowledgeAuthority: base}
-    return knowledge.NewSearcher(authority, storage.NewKnowledgeIndex())
+    return memoryKnowledgeGateway{Searcher: knowledge.NewSearcher(authority, storage.NewKnowledgeIndex()), authority: authority}
 }
 
 type memoryKnowledgeAuthority struct {

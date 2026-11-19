@@ -121,6 +121,7 @@ func (s *searchService) search(ctx context.Context, projectID, openID string, sc
 				index.InvalidateSource(source.Source)
 			}
 			result.Coverage = CoveragePartial
+			result.Unverified = true
 			continue
 		}
 		snapshot.Grant, snapshot.Binding = grant, source.Binding
