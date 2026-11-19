@@ -38,7 +38,9 @@ type TicketAuthorizedSearch func(context.Context, TicketSearchRequest) (TicketSe
 
 type ticketSearchState struct {
 	sync.RWMutex
-	search TicketAuthorizedSearch
+	search   TicketAuthorizedSearch
+	liveOnce sync.Once
+	live     TicketAuthorizedSearch
 }
 
 func (s *WorkbenchService) ticketSearchService() *ticketSearchState {
@@ -70,6 +72,14 @@ func (s *WorkbenchService) ticketSimilar(ctx context.Context, scope ticketScope,
 	state.RLock()
 	search := state.search
 	state.RUnlock()
+	if search == nil {
+		// A's searcher is project-bound. Explicit test injection is shared by
+		// the root, while the default gateway is initialized per project.
+		s.ticketSearch.liveOnce.Do(func() {
+			s.ticketSearch.live = s.newTicketAuthorizedSearch()
+		})
+		search = s.ticketSearch.live
+	}
 	if search == nil {
 		return nil, unavailable
 	}

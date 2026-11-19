@@ -35,37 +35,10 @@
 
 ## A 的 AuthorizedSearch 对接
 
-聚合版本初始化知识服务后，在根 WorkbenchService 注入如下适配器。范围固定为当前清单、`issue-assist` 和 `SourceList`。成功返回的候选还需匹配本人实时可见的记录。来源仅用于展示，证据不会落入草稿或送入 Pi 的上下文。A 网关缺失或返回错误时证据为空。`partial` 显示为覆盖提醒，所有相似候选带 `uncertain: true`，由用户判断是否重复。
+聚合 A 和 B 后，使用 `go build -tags ibpc_knowledge .` 启用真实检索。适配器从当前项目服务初始化并复用 A 的 `NewKnowledgeSearcher`，范围固定为当前清单、`issue-assist` 和 `SourceList`。功能授权按当前项目成员资格和清单开放编辑状态校验，源权限由 A 使用本人飞书令牌核验。成功返回的候选还需匹配本人实时可见的记录。
 
-```go
-// In the integration branch, with the knowledge and service packages imported.
-func bindTicketSearch(workbench *service.WorkbenchService, authorized knowledge.Searcher) {
-    workbench.SetTicketAuthorizedSearch(func(ctx context.Context, req service.TicketSearchRequest) (service.TicketSearchResult, error) {
-        result, err := authorized.AuthorizedSearch(ctx, req.ProjectID, req.OpenID, knowledge.Scope{
-            Feature: req.Feature, SourceIDs: []string{req.ListID},
-            SourceTypes: []knowledge.SourceType{knowledge.SourceList},
-        }, knowledge.Query{Text: req.Text, Limit: req.Limit})
-        if err != nil {
-            return service.TicketSearchResult{}, err
-        }
-        if result.Coverage != knowledge.CoverageComplete && result.Coverage != knowledge.CoveragePartial {
-            return service.TicketSearchResult{}, knowledge.ErrUnavailable
-        }
-        out := service.TicketSearchResult{Partial: result.Coverage == knowledge.CoveragePartial}
-        for _, hit := range result.Hits {
-            if hit.Invalid || hit.Type != knowledge.SourceList {
-                continue
-            }
-            out.Hits = append(out.Hits, service.TicketSearchHit{
-                ProjectID: hit.ProjectID, OpenID: hit.OpenID, SourceID: hit.SourceID,
-                RecordID: hit.RecordID, URL: hit.URL,
-            })
-        }
-        return out, nil
-    })
-}
-```
+独立构建及离线模式保持历史检索禁用。A 返回错误时证据为空。证据仅供界面展示，不落入草稿或送入 Pi 的上下文。`partial` 显示为覆盖提醒，所有相似候选带 `uncertain: true`，由用户判断是否重复。服务测试可通过 `SetTicketAuthorizedSearch` 注入 mock；聚合测试使用 `go test -tags ibpc_knowledge ./service -run 'TestTicketKnowledge|TestTicketAgent'`。
 
 ## 验证及回滚
 
-运行 `go test -race ./api ./service -run '^TestTicketAgent'` 验证草稿、权限和模型 mock。运行 `go test ./...` 验证旧接口和写回回归。真实 Pi、飞书和知识源需要在集成分支以试验账号核验。回滚时在集成分支撤回服务提交，客户端切换回 `ai-assist`；已有记录提交走原端点。
+运行 `go test -race ./api ./service -run '^TestTicketAgent'` 验证草稿、权限和模型 mock。运行 `go test ./...` 验证旧接口和写回回归。真实 Pi、飞书和知识源需要在集成分支以试验账号核验。需要单独停用知识检索时移除构建标签。回滚服务时在集成分支撤回服务提交，客户端切换回 `ai-assist`；已有记录提交走原端点。
