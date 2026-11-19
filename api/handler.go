@@ -199,6 +199,7 @@ func (h *Handler) RegisterRoutes(mux *http.ServeMux) {
 		{"/api/insights/sessions", (*Handler).handleInsightSessions, false},
 		{"/api/insights/sessions/", (*Handler).handleInsightSessionByID, false},
 		{"/api/insights/chat", (*Handler).handleInsightChat, false},
+		{"/api/memory/", (*Handler).handleMemory, false},
 
 		// 通用 AI 能力配置（管理员）
 		{"/api/ai-config", (*Handler).handleAIConfig, false},
@@ -356,6 +357,10 @@ func (h *Handler) guard(next http.HandlerFunc, public bool) http.HandlerFunc {
 			_ = http.NewResponseController(w).SetWriteDeadline(time.Now().Add(syncWriteTimeout))
 		}
 		// 配置中心自身不访问飞书，只转调其他接口（被转调的接口各自按需加锁），这里不能先占飞书令牌锁，否则转调会死锁
+		if strings.HasPrefix(r.URL.Path, "/api/memory/") {
+			next(w, r)
+			return
+		}
 		if strings.HasPrefix(r.URL.Path, "/api/insights/") {
 			w.Header().Set("Cache-Control", "private, no-store")
 			w.Header().Add("Vary", "Cookie")
