@@ -541,6 +541,18 @@ func (h *Handler) serviceError(w http.ResponseWriter, status int, prefix string,
 		h.json(w, http.StatusUnauthorized, authErrorBody(err))
 		return
 	}
+	if feishu.IsMissingScopeError(err) {
+		msg := "当前飞书个人授权缺少所需权限，请点击重新授权后再试"
+		if strings.Contains(err.Error(), "im:resource") || strings.Contains(err.Error(), "上传图片") {
+			msg = "当前飞书个人授权缺少图片上传权限（im:resource:upload），请点击重新授权后再试"
+		}
+		h.json(w, http.StatusUnauthorized, map[string]interface{}{
+			"code":      codeNeedAuth,
+			"msg":       msg,
+			"need_auth": true,
+		})
+		return
+	}
 	switch {
 	case errors.Is(err, service.ErrRemoteMessageNotFound), errors.Is(err, service.ErrAuthMismatch):
 		// 话题在飞书里已不存在 / 个人授权与登录人不一致：请求本身没问题，但当前状态下做不了

@@ -2,6 +2,7 @@ package api
 
 import (
 	"encoding/json"
+	"errors"
 	"io"
 	"net/http"
 	"net/http/httptest"
@@ -438,5 +439,17 @@ func TestAuthStatusReportsExpiredGrantConsistently(t *testing.T) {
 		getPath(t, w, "data", "auth_info", "need_reauth") != true ||
 		getPath(t, w, "data", "auth_info", "has_auth") != true {
 		t.Fatalf("inconsistent expired authorization: %d %s", w.Code, w.Body.String())
+	}
+}
+
+func TestServiceError_MissingImageScopeReturnsNeedAuth(t *testing.T) {
+	h, _, cleanup := setupTestServer(t)
+	defer cleanup()
+	w := httptest.NewRecorder()
+	h.serviceError(w, http.StatusInternalServerError, "发送消息失败: ", errors.New("上传图片失败: 飞书 API 返回错误 [HTTP 400, code=99991679]: required [im:resource:upload, im:resource]"))
+	if w.Code != http.StatusUnauthorized ||
+		!strings.Contains(w.Body.String(), `"need_auth":true`) ||
+		!strings.Contains(w.Body.String(), "im:resource:upload") {
+		t.Fatalf("expected 401 need_auth for missing im:resource:upload scope, got %d %s", w.Code, w.Body.String())
 	}
 }

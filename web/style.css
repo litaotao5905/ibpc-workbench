@@ -1203,11 +1203,22 @@ select.topic-bind-list-select:focus { outline: none; border-color: var(--primary
 .chat-assignee-name { color: var(--text); }
 
 .chat-body-wrapper { flex: 1; min-height: 0; display: flex; flex-direction: column; }
-.message-stream { flex: 1; min-height: 0; overflow-y: auto; overflow-x: hidden; padding: 24px 24px 8px; scrollbar-width: none; }
-.message-stream:hover { scrollbar-width: thin; }
-/* 消息列表纵向可滚动，但平时不显示滚动条，鼠标移入时才出细条 */
-.message-stream::-webkit-scrollbar { width: 0; height: 0; }
-.message-stream:hover::-webkit-scrollbar { width: 6px; }
+/* 消息列表纵向可滚动：固定保留 6px 滚动槽宽度，平时透明、悬浮时仅显色，避免排版抖动折行 */
+.message-stream {
+  flex: 1;
+  min-height: 0;
+  overflow-y: auto;
+  overflow-x: hidden;
+  padding: 24px 18px 8px 24px;
+  scrollbar-gutter: stable;
+  scrollbar-width: thin;
+  scrollbar-color: transparent transparent;
+}
+.message-stream:hover { scrollbar-color: #D5D7DB transparent; }
+.message-stream::-webkit-scrollbar { width: 6px; height: 6px; }
+.message-stream::-webkit-scrollbar-thumb { background: transparent; border-radius: 3px; }
+.message-stream:hover::-webkit-scrollbar-thumb { background: #D5D7DB; }
+.message-stream::-webkit-scrollbar-track { background: transparent; }
 .msg-sentinel { height: 1px; margin: 0; pointer-events: none; }
 
 .msg-row { display: flex; align-items: flex-start; gap: 10px; margin-bottom: 20px; }
