@@ -9536,7 +9536,7 @@ async function glAssistEdit({message = '', retry = false} = {}) {
     }
   } catch (error) {
     if (!glTicketInScope(draft) || draft.request !== request) return;
-    const checkServer = turn.deliveryUnknown && !!draft.id;
+    const checkServer = turn.deliveryUnknown && !!(draft.id || turn.retryRequest?.clientTurnID);
     const message = (error.message || '发送失败') + (turn.deliveryUnknown
       ? ' 无法确认服务端是否已执行本轮，重发可能重复处理。' : '');
     glTicketShowTurnError(draft, turn, message, checkServer);
