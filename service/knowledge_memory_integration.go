@@ -1,0 +1,132 @@
+package service
+
+import (
+    "context"
+    "time"
+
+    "ibpc-workbench/knowledge"
+    "ibpc-workbench/storage"
+)
+
+// NewMemoryKnowledgeSearcher extends A's viewer-scoped list index with
+// D's live project-document, Wiki, background and conversation adapters.
+// It does not index a resource until it has verified the current viewer's
+// source access, and re-reads the resource before returning evidence.
+func (s *WorkbenchService) NewMemoryKnowledgeSearcher() knowledge.Searcher {
+    projectID := s.projectID
+    if projectID == "" {
+        projectID = "default"
+    }
+    base := knowledgeAuthority{s, projectID, MemoryKnowledgeFeature}
+    authority := memoryKnowledgeAuthority{knowledgeAuthority: base}
+    return knowledge.NewSearcher(authority, storage.NewKnowledgeIndex())
+}
+
+type memoryKnowledgeAuthority struct {
+    knowledgeAuthority
+}
+
+func (a memoryKnowledgeAuthority) actor(openID string) Actor {
+    return ActorFromUser(a.service.accountStore.UserByOpenID(openID))
+}
+
+func (a memoryKnowledgeAuthority) Sources(ctx context.Context, projectID, openID string) ([]knowledge.SourceRef, error) {
+    lists, err := a.knowledgeAuthority.Sources(ctx, projectID, openID)
+    if err != nil {
+        return nil, err
+    }
+    // Source cataloging is scoped to project-memory. The caller-specific
+    // feature (insights / config / project-memory) is checked separately
+    // by Authorize on every search, before and after source reads.
+    who := a.actor(openID)
+    refs, err := a.service.MemorySourceCatalog(ctx, who, MemoryManageFeature)
+    if err != nil {
+        return nil, knowledge.ErrAccessDenied
+    }
+    for _, ref := range refs {
+        if ref.Kind == MemoryList {
+            continue
+        }
+        // The catalog lists project bindings, not permissions. A successful
+        // live personal-token read is required before the source can appear
+        // in the authorized catalog returned to the knowledge engine.
+        if _, err := a.service.ReadMemorySource(ctx, who, MemoryManageFeature, ref); err != nil {
+            continue
+        }
+        lists = append(lists, knowledge.SourceRef{
+            Source: knowledge.Source{ProjectID: projectID, OpenID: openID, SourceID: ref.SourceID, Type: knowledge.SourceType(ref.Kind)},
+            Binding: knowledgeDigest(ref),
+        })
+    }
+    return lists, nil
+}
+
+func (a memoryKnowledgeAuthority) sourceRef(ctx context.Context, source knowledge.SourceRef) (MemorySourceRef, error) {
+    if ctx.Err() != nil || source.ProjectID != a.projectID || source.OpenID == "" || source.Type == knowledge.SourceList {
+        return MemorySourceRef{}, knowledge.ErrAccessDenied
+    }
+    who := a.actor(source.OpenID)
+    refs, err := a.service.MemorySourceCatalog(ctx, who, MemoryManageFeature)
+    if err != nil {
+        return MemorySourceRef{}, knowledge.ErrAccessDenied
+    }
+    for _, ref := range refs {
+        if source.SourceID == ref.SourceID && source.Type == knowledge.SourceType(ref.Kind) && source.Binding == knowledgeDigest(ref) {
+            return ref, nil
+        }
+    }
+    return MemorySourceRef{}, knowledge.ErrAccessDenied
+}
+
+func (a memoryKnowledgeAuthority) liveChunk(ctx context.Context, source knowledge.SourceRef) (knowledge.Chunk, error) {
+    ref, err := a.sourceRef(ctx, source)
+    if err != nil {
+        return knowledge.Chunk{}, err
+    }
+    hit, err := a.service.ReadMemorySource(ctx, a.actor(source.OpenID), MemoryManageFeature, ref)
+    if err != nil || hit.Source != source.Source || hit.Invalid || hit.RecordID == "" || hit.Version.Digest == "" || hit.URL == "" {
+        return knowledge.Chunk{}, knowledge.ErrAccessDenied
+    }
+    return hit, nil
+}
+
+func (a memoryKnowledgeAuthority) Snapshot(ctx context.Context, source knowledge.SourceRef, firstPageOnly bool) (knowledge.Snapshot, error) {
+    if source.Type == knowledge.SourceList {
+        return a.knowledgeAuthority.Snapshot(ctx, source, firstPageOnly)
+    }
+    hit, err := a.liveChunk(ctx, source)
+    if err != nil {
+        return knowledge.Snapshot{}, err
+    }
+    grant, err := a.knowledgeAuthority.Authorize(ctx, source.ProjectID, source.OpenID, string(MemoryManageFeature))
+    if err != nil || grant == "" {
+        return knowledge.Snapshot{}, knowledge.ErrAccessDenied
+    }
+    version := knowledge.Version{Digest: knowledgeDigest(struct {
+        Data string
+        Fields map[string]string
+    }{hit.Version.Digest, hit.Fields})}
+    return knowledge.Snapshot{
+        ACL: knowledge.ACL{Source: source.Source, Proof: knowledgeDigest(struct {
+            Grant string
+            Binding string
+        }{grant, source.Binding}), CheckedAt: time.Now().UTC()},
+        State: knowledge.SyncState{Source: source.Source, Coverage: knowledge.CoverageComplete, Version: version, SyncedAt: time.Now().UTC()},
+        FieldDigest: knowledgeDigest([]string{"text"}),
+        Chunks: []knowledge.Chunk{hit},
+    }, nil
+}
+
+func (a memoryKnowledgeAuthority) Citations(ctx context.Context, source knowledge.SourceRef, ids []string) (map[string]string, error) {
+    if source.Type == knowledge.SourceList {
+        return a.knowledgeAuthority.Citations(ctx, source, ids)
+    }
+    hit, err := a.liveChunk(ctx, source)
+    if err != nil {
+        return nil, err
+    }
+    if len(ids) != 1 || ids[0] != hit.RecordID {
+        return nil, knowledge.ErrAccessDenied
+    }
+    return map[string]string{hit.RecordID: hit.URL}, nil
+}
