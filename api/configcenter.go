@@ -1125,10 +1125,19 @@ func (h *Handler) ccGenerateChat(ctx context.Context, r *http.Request, user *mod
 	projectID := strings.TrimSpace(req.ProjectID)
 	catalog := h.ccCatalog(ctx, r, projectID)
 	sysPrompt := h.ccSystemPrompt(user, projectID, catalog)
+	// Fetch only confirmed, currently authorized project memory; an
+	// unavailable gateway leaves the existing configuration workflow usable.
+	memoryBrief := ""
+	if len(req.Messages) > 0 {
+		memoryBrief = h.aiMemoryContext(ctx, user, service.MemoryConfigFeature, projectID, req.Messages[len(req.Messages)-1].Content)
+	}
 	var proposals []*ccProposal
 
 	if h.svc.HasPiAgent() {
 		var piMsgs []service.ChatMessage
+		if memoryBrief != "" {
+			piMsgs = append(piMsgs, service.ChatMessage{Role: "user", Content: memoryBrief})
+		}
 		for i, m := range req.Messages {
 			if attachmentMessage != nil && i == len(req.Messages)-1 {
 				piMsgs = append(piMsgs, *attachmentMessage)
@@ -1176,6 +1185,9 @@ func (h *Handler) ccGenerateChat(ctx context.Context, r *http.Request, user *mod
 	}
 
 	msgs := []any{map[string]any{"role": "system", "content": sysPrompt}}
+	if memoryBrief != "" {
+		msgs = append(msgs, map[string]any{"role": "user", "content": memoryBrief})
+	}
 	for i, m := range req.Messages {
 		if attachmentMessage != nil && i == len(req.Messages)-1 {
 			msgs = append(msgs, *attachmentMessage)
