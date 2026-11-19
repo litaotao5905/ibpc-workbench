@@ -1,0 +1,26 @@
+name: Knowledge ACL checks
+
+on:
+  pull_request:
+    branches: [feat/ai-platform-integration]
+
+permissions:
+  contents: read
+
+jobs:
+  knowledge-acl:
+    if: github.head_ref == 'feat/knowledge-core-acl'
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-go@v5
+        with:
+          go-version-file: go.mod
+          cache: true
+      - name: Knowledge ACL regression with race detector
+        run: go test -race -count=1 -run 'Knowledge|ExampleSearcher' ./...
+      - name: Full Go suite
+        run: go test -count=1 ./...
+      - name: Go vet
+        run: go vet ./...

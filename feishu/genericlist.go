@@ -82,6 +82,10 @@ func (b *BitableService) FetchGenericFields(appToken, tableID string) ([]model.L
 	if err != nil {
 		return nil, err
 	}
+	return genericListFields(defs), nil
+}
+
+func genericListFields(defs []bitableFieldItem) []model.ListField {
 	fields := make([]model.ListField, 0, len(defs))
 	for _, d := range defs {
 		var mult *bool
@@ -94,7 +98,7 @@ func (b *BitableService) FetchGenericFields(appToken, tableID string) ([]model.L
 			ReadOnly: readOnlyFieldTypes[d.Type] || d.UIType == "Button", Multiple: mult, Options: d.optionNames(),
 		})
 	}
-	return fields, nil
+	return fields
 }
 
 // CheckGenericTableAccess 轻量校验当前身份是否有权访问数据表，仅检查字段定义与无视图单条记录探针，
