@@ -10,6 +10,7 @@ import (
 // TextMatcher scores lexical relevance. Its zero value matches all text.
 type TextMatcher struct {
 	words []string
+	mixed bool
 	han   hanTerms
 	focus hanTerms
 }
@@ -35,7 +36,7 @@ var conversationalPhrases = strings.NewReplacer(
 	"都包含什么", " ", "包含哪些", " ", "包括哪些", " ", "有哪些", " ", "是什么", " ",
 )
 
-var referencePhrases = []string{"里提到的", "中提到的", "里说的", "中列出的"}
+var referencePhrases = []string{"里提到的", "中提到的", "里说的", "中列出的", "里的", "中的"}
 
 // PrepareSearchText folds case and common workbench aliases for reuse by indexes.
 func PrepareSearchText(text string) string {
@@ -49,10 +50,8 @@ func NewTextMatcher(text string) TextMatcher {
 	if !strings.ContainsFunc(text, isHan) {
 		return TextMatcher{words: strings.Fields(text)}
 	}
-	var matcher TextMatcher
-	for _, token := range strings.FieldsFunc(text, func(r rune) bool {
-		return isHan(r) || !(unicode.IsLetter(r) || unicode.IsNumber(r) || strings.ContainsRune("._-+#", r))
-	}) {
+	matcher := TextMatcher{mixed: true}
+	for _, token := range strings.FieldsFunc(text, mixedWordBoundary) {
 		token = strings.Trim(token, ".-_+")
 		if strings.ContainsFunc(token, unicode.IsLetter) || strings.ContainsFunc(token, unicode.IsNumber) {
 			matcher.words = append(matcher.words, token)
@@ -79,7 +78,7 @@ func NewTextMatcher(text string) TextMatcher {
 	matcher.han = compileHanTerms(text, hanCount == 1)
 	if !matcher.HasChinese() && len(matcher.words) == 0 {
 		// A non-empty question reduced to scaffolding must not match everything.
-		matcher.words = []string{original}
+		return TextMatcher{words: []string{original}}
 	}
 	return matcher
 }
@@ -116,6 +115,19 @@ func compileHanTerms(text string, allowSingle bool) hanTerms {
 
 func isHan(r rune) bool { return unicode.Is(unicode.Han, r) }
 
+func mixedWordBoundary(r rune) bool {
+	return isHan(r) || !(unicode.IsLetter(r) || unicode.IsNumber(r) || strings.ContainsRune("._-+#", r))
+}
+
+func containsMixedWord(field, word string) bool {
+	if !strings.Contains(field, word) {
+		return false
+	}
+	return slices.ContainsFunc(strings.FieldsFunc(field, mixedWordBoundary), func(token string) bool {
+		return strings.Trim(token, ".-_+") == word
+	})
+}
+
 // HasChinese reports whether Chinese phrase relevance can affect ranking.
 func (m TextMatcher) HasChinese() bool { return len(m.han.phrases) != 0 }
 
@@ -131,8 +143,14 @@ func (m TextMatcher) MatchPrepared(fields ...string) (score int, matched bool) {
 	contains := func(fragment string) bool {
 		return slices.ContainsFunc(fields, func(field string) bool { return strings.Contains(field, fragment) })
 	}
+	containsWord := contains
+	if m.mixed {
+		containsWord = func(word string) bool {
+			return slices.ContainsFunc(fields, func(field string) bool { return containsMixedWord(field, word) })
+		}
+	}
 	for _, word := range m.words {
-		if !contains(word) {
+		if !containsWord(word) {
 			return 0, false
 		}
 	}

@@ -12,14 +12,19 @@ const acceptanceMemoryQuery = "只读查询：项目经理查阅指南里提到�
 func TestKnowledgeMemoryTextMatcher(t *testing.T) {
 	for _, tc := range []struct {
 		name, query, text string
-		want             bool
+		want              bool
 	}{
 		{"acceptance question", acceptanceMemoryQuery, "项目经理查阅指南：标准文档模板包括项目章程、进度计划和验收记录。", true},
 		{"synonyms", acceptanceMemoryQuery, "项目经理查看手册：标准文档范本包含项目章程和验收记录。", true},
 		{"keywords", "验收 模板", "归档项目验收样板", true},
 		{"mixed and synonym", "SAP S4D 配置文档模板有哪些内容？", "SAP s4d 设定文档范本包含配置记录。", true},
 		{"mixed identifier fence", "SAP S4D 配置文档模板有哪些内容？", "SAP S4Q 配置文档模板包含配置记录。", false},
+		{"mixed identifier prefix", "SAP S4D 配置文档模板有哪些内容？", "SAP S4DEV 配置文档模板包含配置记录。", false},
+		{"mixed identifier punctuation", "HR2.0反馈入口", "最新版（HR2.0）的反馈入口。", true},
+		{"mixed identifier version", "HR2.0反馈入口", "最新版（HR2.0.1）的反馈入口。", false},
 		{"same guide different topic", acceptanceMemoryQuery, "项目经理查阅指南：这里仅说明审批人与发布周期。", false},
+		{"same guide different topic with shorter reference", "项目经理查阅指南中的标准文档模板有哪些？", "项目经理查阅指南：这里仅说明审批人与发布周期。", false},
+		{"shorter reference and relevant topic", "项目经理查阅指南里的标准文档模板有哪些？", "项目经理查看手册提供标准文档范本。", true},
 		{"one template fragment", acceptanceMemoryQuery, "会议室登记模板包含预约人和借用时间。", false},
 		{"question filler", acceptanceMemoryQuery, "以下资料包括哪些内容？项目会议纪要和缺勤名单。", false},
 		{"unrelated", acceptanceMemoryQuery, "VPN 无法连接，请刷新网络配置。", false},
