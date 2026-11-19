@@ -1,0 +1,53 @@
+name: AI platform integration checks
+
+on:
+  push:
+    branches: [feat/ai-platform-integration]
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: ai-platform-integration-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  go-full-suite:
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-go@v5
+        with:
+          go-version-file: go.mod
+          cache: true
+      - name: Build ordinary executable (no special tags)
+        run: go build -o /tmp/ibpc-workbench-integration .
+      - name: Full Go regression suite
+        run: go test -count=1 ./...
+      - name: Go vet
+        run: go vet ./...
+      - name: Cross-agent race and contract tests
+        run: go test -race -count=1 -run 'Knowledge|ExampleSearcher|Ticket|Memory' ./...
+
+  web-ticket:
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '22'
+      - name: JavaScript syntax
+        run: |
+          node --check web/app.js
+          node --check web/ticket-assistant.js
+          node --check web/insights.js
+          node --check web/mobile.js
+      - name: Ticket assistant browser-contract tests
+        run: node --test web/ticket-assistant.test.cjs
+      - name: Existing insights and chat layout smoke tests
+        run: |
+          node scripts/insights_layout_check.cjs
+          node scripts/chat_pin_ui_check.cjs
