@@ -26,10 +26,13 @@ func (a memoryKnowledgeAuthority) CandidateSources(ctx context.Context, projectI
 		}
 	}
 	if len(scope.SourceTypes) == 0 || slices.ContainsFunc(scope.SourceTypes, func(kind knowledge.SourceType) bool { return kind != knowledge.SourceList }) {
-		refs, err := a.service.MemorySourceCatalog(ctx, a.actor(openID), MemoryManageFeature)
+		refs, partial, err := a.service.MemorySourceCatalogScoped(ctx, a.actor(openID), MemoryManageFeature, scope)
 		if err != nil {
 			return knowledge.CandidateCatalog{}, knowledge.ErrAccessDenied
 		}
+		// Catalog incompleteness is never represented as exhaustive knowledge.
+		// Filtering happens before Wiki traversal or conversation enumeration.
+		catalog.Limited = catalog.Limited || partial
 		for _, ref := range refs {
 			if ref.Kind == MemoryList {
 				continue
