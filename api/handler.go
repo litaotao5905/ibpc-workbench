@@ -344,10 +344,15 @@ func (h *Handler) guard(next http.HandlerFunc, public bool) http.HandlerFunc {
 		// 只读本地数据不能排在飞书令牌锁后面。后台同步（开发清单、话题消息、新消息检查）会占着这把锁打飞书。
 		// 开发清单、字段、状态选项和登录身份都只读缓存；飞书刷新在后台进行，或由「刷新多维表格」显式触发。
 		listAction := ""
-		if r.Method == http.MethodPost && strings.HasPrefix(r.URL.Path, "/api/lists/") {
+		if strings.HasPrefix(r.URL.Path, "/api/lists/") {
 			_, listAction, _ = strings.Cut(strings.Trim(strings.TrimPrefix(r.URL.Path, "/api/lists/"), "/"), "/")
 		}
-		if listAction == "records" || ((r.Method == http.MethodGet || r.Method == http.MethodHead) && r.URL.Query().Get("preview") == "1") {
+		if listAction == "ticket-agent" {
+			_ = http.NewResponseController(w).SetWriteDeadline(time.Now().Add(syncWriteTimeout))
+			next(w, r)
+			return
+		}
+		if (r.Method == http.MethodPost && listAction == "records") || ((r.Method == http.MethodGet || r.Method == http.MethodHead) && r.URL.Query().Get("preview") == "1") {
 			_ = http.NewResponseController(w).SetWriteDeadline(time.Now().Add(syncWriteTimeout))
 		}
 		// 配置中心自身不访问飞书，只转调其他接口（被转调的接口各自按需加锁），这里不能先占飞书令牌锁，否则转调会死锁

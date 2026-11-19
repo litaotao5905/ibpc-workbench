@@ -212,6 +212,8 @@ func (h *Handler) handleListByID(w http.ResponseWriter, r *http.Request) {
 		h.handleNewListRecord(w, r, id)
 	case "ai-assist":
 		h.handleListAIAssist(w, r, id)
+	case "ticket-agent":
+		h.handleTicketAgent(w, r, id)
 	case "prompt":
 		// PUT {template}：管理员设置该菜单的默认提示词（开发清单也走这里）
 		if r.Method != http.MethodPut {

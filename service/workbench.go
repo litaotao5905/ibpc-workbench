@@ -151,6 +151,7 @@ type WorkbenchService struct {
 	listWriteFn       func(appToken, tableID, recordID string, fields map[string]interface{}) error
 	wikiResolveFn     func(node, openID string) (string, error)
 	piAgent           *piagent.Runner
+	ticketSearch      ticketSearchState
 }
 
 func NewWorkbenchService(cfg *config.AppConfig, store *storage.Store) *WorkbenchService {

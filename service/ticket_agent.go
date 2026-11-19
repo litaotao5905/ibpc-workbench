@@ -1,0 +1,425 @@
+package service
+
+import (
+	"context"
+	"crypto/sha256"
+	"encoding/json"
+	"errors"
+	"fmt"
+	"maps"
+	"slices"
+	"strings"
+	"time"
+	"unicode/utf8"
+
+	"ibpc-workbench/feishu"
+	"ibpc-workbench/model"
+	"ibpc-workbench/piagent"
+)
+
+const ticketMessageLimit = 8000
+
+type ticketScope struct {
+	projectID     string
+	list          *model.ListDef
+	fields        map[string]model.ListField
+	orderedFields []model.ListField
+	required      []string
+	people        map[string]model.PersonOption
+	visible       *model.ListCache
+	source        [32]byte
+	stamp         [32]byte
+}
+
+func (s *WorkbenchService) ticketScope(user *model.WorkbenchUser, listID string) (ticketScope, error) {
+	project := s.GetProject(s.projectID)
+	if user == nil || user.OpenID == "" || !CanAccessProject(project, s.accountStore.UserByOpenID(user.OpenID)) {
+		return ticketScope{}, ErrTicketAccess
+	}
+	def := s.store.GetListDef(listID)
+	if def == nil {
+		return ticketScope{}, ErrListNotFound
+	}
+	if !def.Editable {
+		return ticketScope{}, ErrListNotEditable
+	}
+	var auth [32]byte
+	if !s.ViewerScopeMockMode() {
+		grant := s.personalAuth(user.OpenID)
+		if grant == nil || grant.OpenID != user.OpenID {
+			return ticketScope{}, ErrViewerAuthRequired
+		}
+		auth = viewerScopeAuthFingerprint(grant)
+	}
+	visible, err := s.ticketSourceSnapshot(user.OpenID, def)
+	if err != nil {
+		return ticketScope{}, err
+	}
+	current := s.store.GetListDef(listID)
+	if current == nil || !current.Editable || viewerScopeSource(current) != viewerScopeSource(def) ||
+		!CanAccessProject(s.GetProject(project.ID), s.accountStore.UserByOpenID(user.OpenID)) {
+		return ticketScope{}, ErrTicketAccess
+	}
+	if !s.ViewerScopeMockMode() && viewerScopeAuthFingerprint(s.personalAuth(user.OpenID)) != auth {
+		return ticketScope{}, ErrViewerAuthRequired
+	}
+	if visible == nil || visible.Partial || len(visible.Fields) == 0 {
+		return ticketScope{}, ErrViewerDataUnavailable
+	}
+
+	scope := ticketScope{
+		projectID: project.ID, list: current, visible: visible,
+		fields: make(map[string]model.ListField), people: make(map[string]model.PersonOption),
+	}
+	for _, f := range visible.Fields {
+		if ListFieldEditable(f) {
+			scope.fields[f.Name] = f
+			scope.orderedFields = append(scope.orderedFields, f)
+		}
+	}
+	if len(scope.fields) == 0 {
+		return ticketScope{}, ErrListNotEditable
+	}
+	if _, ok := scope.fields[current.TitleField]; ok {
+		scope.required = append(scope.required, current.TitleField)
+	} else {
+		for _, f := range scope.orderedFields {
+			if f.Primary {
+				scope.required = append(scope.required, f.Name)
+				break
+			}
+		}
+	}
+	if _, ok := scope.fields[current.SummaryField]; ok && !slices.Contains(scope.required, current.SummaryField) {
+		scope.required = append(scope.required, current.SummaryField)
+	}
+	scope.people = ticketPeople(scope.orderedFields, visible.Records)
+	stamp, err := json.Marshal([]any{viewerScopeSource(current), auth, scope.fields, scope.required, scope.people})
+	if err != nil {
+		return ticketScope{}, err
+	}
+	scope.source = sha256.Sum256([]byte(viewerScopeSource(current)))
+	scope.stamp = sha256.Sum256(stamp)
+	return scope, nil
+}
+
+// This is an on-demand read using only the viewer's Feishu token. It bypasses
+// cached snapshots and the background sync path, including its alert messages.
+func (s *WorkbenchService) ticketSourceSnapshot(openID string, def *model.ListDef) (*model.ListCache, error) {
+	if s.ViewerScopeMockMode() {
+		cache, _, err := s.ListData(def.ID)
+		return cache, err
+	}
+	if def.AppToken == "" || def.TableID == "" {
+		return nil, ErrViewerDataUnavailable
+	}
+	actor, err := s.actorClientFor(openID)
+	if err != nil {
+		return nil, err
+	}
+	fields, records, err := feishu.NewBitableService(actor, s.cfg).FetchGenericTableStream(def.AppToken, def.TableID, def.ViewID, 200, nil)
+	switch {
+	case errors.Is(err, feishu.ErrUserAuthRequired), errors.Is(err, feishu.ErrUserAuthExpired):
+		return nil, ErrViewerAuthRequired
+	case viewerScopeExplicitDenial(err):
+		return nil, ErrViewerDataUnavailable
+	case err != nil:
+		return nil, ErrViewerSyncBusy
+	default:
+		return &model.ListCache{Fields: fields, Records: records}, nil
+	}
+}
+
+func ticketPeople(fields []model.ListField, records []model.ListRecord) map[string]model.PersonOption {
+	people := make(map[string]model.PersonOption)
+	for _, field := range fields {
+		if cellKind(listFieldAsBitable(field)) != "user" {
+			continue
+		}
+		for _, record := range records {
+			ids := record.UserIDs[field.Name]
+			for _, id := range ids {
+				if !openIDPattern.MatchString(id) {
+					continue
+				}
+				// The display string can only be attributed safely for a single assignee.
+				opt := people[id]
+				opt.OpenID = id
+				if len(ids) == 1 && strings.TrimSpace(record.Fields[field.Name]) != "" {
+					opt.Name = record.Fields[field.Name]
+				}
+				people[id] = opt
+			}
+		}
+	}
+	return people
+}
+
+func validateTicketRequest(listID string, req TicketAgentRequest, files []ListAttachment) error {
+	if req.ListID != "" && req.ListID != listID {
+		return fmt.Errorf("%w：list_id 与当前清单不一致", ErrListRecordInput)
+	}
+	if (req.DraftID == "" && req.DraftRevision != 0) ||
+		(req.DraftID != "" && (!listRecordToken.MatchString(req.DraftID) || req.DraftRevision < 1)) {
+		return fmt.Errorf("%w：草稿编号或版本无效", ErrListRecordInput)
+	}
+	if utf8.RuneCountInString(req.Message) > ticketMessageLimit || len(req.History) > ticketHistoryLimit || len(req.CurrentFields) > 100 {
+		return fmt.Errorf("%w：提单消息、对话或字段超出限制", ErrListRecordInput)
+	}
+	for _, msg := range req.History {
+		if (msg.Role != "user" && msg.Role != "assistant") || utf8.RuneCountInString(msg.Content) > ticketMessageLimit || len(msg.Parts) != 0 {
+			return fmt.Errorf("%w：对话内容无效", ErrListRecordInput)
+		}
+	}
+	for _, value := range req.CurrentFields {
+		if utf8.RuneCountInString(value) > ticketMessageLimit {
+			return fmt.Errorf("%w：字段内容超出限制", ErrListRecordInput)
+		}
+	}
+	return validateListAttachments(files)
+}
+
+func (scope ticketScope) normalize(field model.ListField, value string) (string, error) {
+	if strings.TrimSpace(value) == "" {
+		return "", nil
+	}
+	_, _, ids, err := listRecordValuesWithDir([]model.ListField{field}, map[string]string{field.Name: value}, true, scope.people)
+	if err != nil {
+		return "", err
+	}
+	if cellKind(listFieldAsBitable(field)) != "user" {
+		return value, nil
+	}
+	if len(ids[field.Name]) == 0 {
+		return "", fmt.Errorf("请选择可验证的人员")
+	}
+	picks := make([]map[string]string, 0, len(ids[field.Name]))
+	for _, id := range ids[field.Name] {
+		person, ok := scope.people[id]
+		if !ok {
+			return "", fmt.Errorf("无法在本人可见的清单人员中验证此选项")
+		}
+		picks = append(picks, map[string]string{"id": id, "name": person.Name})
+	}
+	raw, err := json.Marshal(picks)
+	return string(raw), err
+}
+
+func (scope ticketScope) reconcile(draft *ticketDraft) bool {
+	if draft.Scope == scope.stamp {
+		return false
+	}
+	for name, value := range draft.Fields {
+		field, ok := scope.fields[name]
+		if !ok || draft.Source != scope.source || value.Source == "ai" {
+			delete(draft.Fields, name)
+			continue
+		}
+		if _, err := scope.normalize(field, value.Value); cellKind(listFieldAsBitable(field)) == "user" && err != nil {
+			delete(draft.Fields, name)
+		}
+	}
+	draft.Source = scope.source
+	draft.Scope = scope.stamp
+	draft.History = nil
+	draft.Questions = nil
+	draft.Reply = ""
+	return true
+}
+
+func (scope ticketScope) response(draft ticketDraft) TicketAgentResponse {
+	res := TicketAgentResponse{
+		DraftID: draft.ID, DraftRevision: draft.Revision, Reply: draft.Reply,
+		FieldChanges: map[string]string{}, Fields: maps.Clone(draft.Fields),
+		Questions: []TicketQuestion{}, Warnings: []TicketWarning{}, Evidence: []TicketEvidence{},
+	}
+	asked := make(map[string]bool)
+	for _, q := range draft.Questions {
+		if q.Field != "" {
+			value := draft.Fields[q.Field]
+			if value.Confirmed && strings.TrimSpace(value.Value) != "" {
+				if _, err := scope.normalize(scope.fields[q.Field], value.Value); err == nil {
+					continue
+				}
+			}
+		}
+		res.Questions = append(res.Questions, q)
+		asked[q.Field] = true
+	}
+	for _, name := range scope.required {
+		if strings.TrimSpace(draft.Fields[name].Value) == "" && !asked[name] {
+			res.Questions = append(res.Questions, TicketQuestion{Field: name, Message: "请补充" + name + "。"})
+		}
+	}
+	hasValue := false
+	for _, f := range scope.orderedFields {
+		v := draft.Fields[f.Name].Value
+		if strings.TrimSpace(v) == "" {
+			continue
+		}
+		hasValue = true
+		if _, err := scope.normalize(f, v); err != nil {
+			res.Warnings = append(res.Warnings, TicketWarning{Code: "invalid_field", Field: f.Name, Message: err.Error()})
+		}
+	}
+	res.ReadyToSubmit = hasValue && len(res.Warnings) == 0 && len(res.Questions) == 0
+	return res
+}
+
+func (s *WorkbenchService) GetTicketDraft(user *model.WorkbenchUser, listID, id string) (TicketAgentResponse, error) {
+	if !listRecordToken.MatchString(id) {
+		return TicketAgentResponse{}, ErrTicketDraftNotFound
+	}
+	scope, err := s.ticketScope(user, listID)
+	if err != nil {
+		return TicketAgentResponse{}, err
+	}
+	path := s.ticketDraftPath(scope.projectID, user.OpenID, listID)
+	return editTicketDraft(path, id, func(draft *ticketDraft) (TicketAgentResponse, bool, error) {
+		changed := scope.reconcile(draft)
+		if changed {
+			draft.Revision++
+		}
+		return scope.response(*draft), changed, nil
+	})
+}
+
+// editTicketDraft commits a single draft transition with an atomic file replacement.
+func editTicketDraft(path, id string, edit func(*ticketDraft) (TicketAgentResponse, bool, error)) (TicketAgentResponse, error) {
+	ticketDraftMu.Lock()
+	defer ticketDraftMu.Unlock()
+	drafts, err := readTicketDrafts(path)
+	if err != nil {
+		return TicketAgentResponse{}, err
+	}
+	var draft ticketDraft
+	if id != "" {
+		draft, err = findTicketDraft(drafts, id)
+		if err != nil {
+			return TicketAgentResponse{}, err
+		}
+	}
+	res, changed, editErr := edit(&draft)
+	if changed {
+		if err := writeTicketDraft(path, drafts, draft); err != nil {
+			return TicketAgentResponse{}, err
+		}
+	}
+	return res, editErr
+}
+
+// RunTicketTurn reserves a revision before calling Pi. A competing turn or manual edit
+// can advance the draft while the model runs; the old proposal then loses its revision.
+func (s *WorkbenchService) RunTicketTurn(ctx context.Context, user *model.WorkbenchUser, listID string, req TicketAgentRequest, files []ListAttachment) (TicketAgentResponse, error) {
+	return s.runTicketTurn(ctx, user, listID, req, files, s.RunPiAgent, s.ticketScope)
+}
+
+func (s *WorkbenchService) runTicketTurn(ctx context.Context, user *model.WorkbenchUser, listID string, req TicketAgentRequest, files []ListAttachment,
+	run func(context.Context, PiAgentRequest) (piagent.RunResult, error),
+	loadScope func(*model.WorkbenchUser, string) (ticketScope, error),
+) (TicketAgentResponse, error) {
+	req.Message = strings.TrimSpace(req.Message)
+	if err := validateTicketRequest(listID, req, files); err != nil {
+		return TicketAgentResponse{}, err
+	}
+	scope, err := loadScope(user, listID)
+	if err != nil {
+		return TicketAgentResponse{}, err
+	}
+	if err := ctx.Err(); err != nil {
+		return TicketAgentResponse{}, err
+	}
+	for name := range req.CurrentFields {
+		if _, ok := scope.fields[name]; !ok {
+			return TicketAgentResponse{}, ErrTicketAccess
+		}
+	}
+	path := s.ticketDraftPath(scope.projectID, user.OpenID, listID)
+	var input ticketDraft
+	start, err := editTicketDraft(path, req.DraftID, func(draft *ticketDraft) (TicketAgentResponse, bool, error) {
+		if draft.ID == "" {
+			id, err := ticketDraftID()
+			if err != nil {
+				return TicketAgentResponse{}, false, err
+			}
+			*draft = ticketDraft{ID: id, Source: scope.source, Scope: scope.stamp, Fields: map[string]TicketField{}}
+			draft.addHistory(req.History...)
+		} else {
+			changed := scope.reconcile(draft)
+			manualOnly := req.Message == "" && len(files) == 0 && len(req.CurrentFields) != 0
+			if changed || (draft.Revision != req.DraftRevision && !(manualOnly && draft.canApplyManual(req))) {
+				if changed {
+					draft.Revision++
+				}
+				return scope.response(*draft), changed, ErrTicketDraftConflict
+			}
+		}
+		draft.Revision++
+		for name, value := range req.CurrentFields {
+			if normalized, err := scope.normalize(scope.fields[name], value); err == nil {
+				value = normalized
+			}
+			draft.Fields[name] = TicketField{Value: value, Source: "user", Confirmed: true, ModifiedRevision: draft.Revision}
+		}
+		input = *draft
+		return scope.response(*draft), true, nil
+	})
+	if err != nil || (req.Message == "" && len(files) == 0) {
+		return start, err
+	}
+
+	// Reserve time for the final authorization check and the response envelope.
+	modelCtx, cancel := context.WithTimeout(ctx, 120*time.Second)
+	proposal, runErr := runTicketModel(modelCtx, run, scope, input, req.Message, files)
+	if modelErr := modelCtx.Err(); modelErr != nil {
+		runErr = modelErr
+	}
+	cancel()
+	if ctx.Err() != nil {
+		return TicketAgentResponse{}, ctx.Err()
+	}
+	// Check membership and source again after the model, before committing or returning its work.
+	fresh, err := loadScope(user, listID)
+	if err != nil {
+		return TicketAgentResponse{}, err
+	}
+	var evidence []TicketEvidence
+	var searchWarning *TicketWarning
+	if runErr == nil && proposal.InScope && fresh.stamp == scope.stamp && req.Message != "" {
+		evidence, searchWarning = s.ticketSimilar(ctx, fresh, user.OpenID, req.Message)
+	}
+	if ctx.Err() != nil {
+		return TicketAgentResponse{}, ctx.Err()
+	}
+	return editTicketDraft(path, start.DraftID, func(draft *ticketDraft) (TicketAgentResponse, bool, error) {
+		if draft.Revision != start.DraftRevision {
+			fresh.reconcile(draft)
+			return fresh.response(*draft), false, ErrTicketDraftConflict
+		}
+		if fresh.reconcile(draft) {
+			draft.Revision++
+			return fresh.response(*draft), true, ErrTicketDraftConflict
+		}
+		if runErr != nil {
+			res := fresh.response(*draft)
+			res.Warnings = append(res.Warnings, ticketRunWarning(runErr))
+			res.ReadyToSubmit = false
+			return res, false, nil
+		}
+		draft.Revision++
+		changes, warnings := fresh.applyProposal(draft, proposal, req.Message)
+		res := fresh.response(*draft)
+		res.FieldChanges = changes
+		res.Warnings = append(res.Warnings, warnings...)
+		if len(warnings) != 0 {
+			res.ReadyToSubmit = false
+		}
+		if evidence != nil {
+			res.Evidence = evidence
+		}
+		if searchWarning != nil {
+			res.Warnings = append(res.Warnings, *searchWarning)
+		}
+		return res, true, nil
+	})
+}
