@@ -92,6 +92,9 @@ func (g *memoryTestSearch) search(_ context.Context, project, openID string, sco
 		if ref.Kind == MemoryDocx {
 			evidence.URL = "https://www.feishu.cn/docx/" + ref.SourceID
 		}
+		if ref.Kind == MemoryList {
+			evidence.URL = "https://test.feishu.cn/record/shared-citation"
+		}
 		if g.wrongIdentity {
 			evidence.OpenID = "ou_unauthorized"
 		}
@@ -307,8 +310,33 @@ func TestMemoryReuseDiscardsEarlierProofDuringRevocation(t *testing.T) {
 	revoking = true
 	got, err := m.Reuse(ctx, member, MemoryInsightFeature, "Resolution", 5)
 	if err != nil || docChecks != 2 || !got.Partial || len(got.Trusted) != 0 || len(got.Knowledge) != 1 ||
-		got.Knowledge[0].MemorySourceRef != testMemoryList {
+		got.Knowledge[0].MemorySourceRef != testMemoryList || got.Knowledge[0].URL != "https://test.feishu.cn/record/shared-citation" {
 		t.Fatalf("final proof must remove both the raw and derived content: %+v, doc checks=%d, err=%v", got, docChecks, err)
+	}
+}
+
+func TestMemoryListSharedCitation(t *testing.T) {
+	for _, tc := range []struct {
+		url  string
+		safe bool
+	}{
+		{"https://team.feishu.cn/record/opaque-identifier", true},
+		{"https://team.larksuite.com/record/opaque-identifier", true},
+		{"https://team.feishu.cn/base/appToken?table=tbl1&record=record_test", true},
+		{"https://team.feishu.cn/base/appToken?table=tbl1&record=another_record", false},
+		{"https://team.feishu.cn/record/", false},
+		{"https://team.feishu.cn/record/opaque-identifier/more", false},
+		{"https://team.feishu.cn/record/opaque-identifier?token=extra", false},
+		{"https://team.feishu.cn/record/opaque-identifier#extra", false},
+		{"https://team.feishu.cn.example.org/record/opaque-identifier", false},
+		{"https://user@team.feishu.cn/record/opaque-identifier", false},
+	} {
+		t.Run(tc.url, func(t *testing.T) {
+			got := memoryCitation(tc.url, testMemoryList)
+			if (tc.safe && got != tc.url) || (!tc.safe && got != "") {
+				t.Fatalf("memoryCitation(%q) = %q, safe = %v", tc.url, got, tc.safe)
+			}
+		})
 	}
 }
 

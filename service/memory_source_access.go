@@ -9,6 +9,7 @@ import (
 	"sort"
 	"strings"
 
+	"ibpc-workbench/feishu"
 	"ibpc-workbench/knowledge"
 )
 
@@ -88,6 +89,11 @@ func memoryCitation(raw string, ref MemorySourceRef) string {
 	}
 	switch ref.Kind {
 	case MemoryList:
+		// A associates the opaque shared link with the exact requested record
+		// when it fetches live citations. Its slug need not equal RecordID.
+		if token, ok := strings.CutPrefix(u.Path, "/record/"); ok && safeMemoryID(token) && len(q) == 0 && feishu.IsFeishuRecordURL(raw) {
+			return u.String()
+		}
 		if token, ok := strings.CutPrefix(u.Path, "/base/"); !ok || !safeMemoryID(token) || q.Get("record") != ref.RecordID {
 			return ""
 		}
