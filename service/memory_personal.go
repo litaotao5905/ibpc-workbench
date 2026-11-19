@@ -13,6 +13,9 @@ func (s *MemoryService) SavePersonal(ctx context.Context, who Actor, id string, 
 	if err := s.authorize(who, MemoryManageFeature, false); err != nil {
 		return PersonalMemory{}, err
 	}
+	if _, err := s.authorizedGateway(); err != nil {
+		return PersonalMemory{}, err
+	}
 	switch in.Kind {
 	case MemoryTerminology, MemoryCommonField, MemoryDraft:
 	default:
@@ -80,6 +83,9 @@ func personalExpired(item PersonalMemory, now time.Time) bool {
 
 func (s *MemoryService) PersonalItems(ctx context.Context, who Actor) ([]PersonalMemory, error) {
 	if err := s.authorize(who, MemoryManageFeature, false); err != nil {
+		return nil, err
+	}
+	if _, err := s.authorizedGateway(); err != nil {
 		return nil, err
 	}
 	data, err := s.read()

@@ -58,7 +58,7 @@ var (
 	ErrMemoryInvalid     = errors.New("记忆参数无效")
 	ErrMemorySensitive   = errors.New("内容包含敏感信息或无法确认内容安全")
 	ErrMemoryUnverified  = errors.New("无法核实来源权限或版本")
-	ErrMemoryUnavailable = errors.New("授权知识网关尚未接入")
+	ErrMemoryUnavailable = errors.New("授权知识网关或内容分类策略尚未接入")
 	ErrMemoryCapacity    = errors.New("项目记忆已达到存储上限")
 )
 

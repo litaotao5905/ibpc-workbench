@@ -13,7 +13,7 @@ import (
 
 type workbenchMemoryState struct {
 	mu      sync.Mutex
-	gateway knowledge.Searcher
+	gateway func(*WorkbenchService) knowledge.Searcher
 	screen  MemoryContentScreen
 }
 
@@ -21,7 +21,7 @@ type MemoryService struct {
 	projectID   string
 	file        storage.MemoryFile
 	state       *workbenchMemoryState
-	gateway     knowledge.Searcher
+	gateway     func() knowledge.Searcher
 	screen      MemoryContentScreen
 	projectGate func(openID string, feature MemoryFeature, manage bool) bool
 	now         func() time.Time
@@ -41,8 +41,28 @@ func (s *WorkbenchService) memoryRoot() *WorkbenchService {
 }
 
 // ConfigureMemory attaches A's authorization gateway and the content classifier
-// at application composition time, before accepting memory traffic.
+// at application composition time. The searcher must already route project IDs.
 func (s *WorkbenchService) ConfigureMemory(gateway knowledge.Searcher, screen MemoryContentScreen) {
+	s.configureMemory(func(*WorkbenchService) knowledge.Searcher { return gateway }, screen)
+}
+
+// ConfigureProjectMemory builds and reuses one A searcher for each project
+// service. Call this during application startup, before handling requests.
+func (s *WorkbenchService) ConfigureProjectMemory(factory func(*WorkbenchService) knowledge.Searcher, screen MemoryContentScreen) {
+	if factory == nil {
+		s.configureMemory(nil, screen)
+		return
+	}
+	var projectSearchers sync.Map
+	s.configureMemory(func(project *WorkbenchService) knowledge.Searcher {
+		build, _ := projectSearchers.LoadOrStore(project, sync.OnceValue(func() knowledge.Searcher {
+			return factory(project)
+		}))
+		return build.(func() knowledge.Searcher)()
+	}, screen)
+}
+
+func (s *WorkbenchService) configureMemory(gateway func(*WorkbenchService) knowledge.Searcher, screen MemoryContentScreen) {
 	state := &s.memoryRoot().memoryState
 	state.mu.Lock()
 	defer state.mu.Unlock()
@@ -57,16 +77,32 @@ func (s *WorkbenchService) Memory() *MemoryService {
 	}
 	state := &root.memoryState
 	state.mu.Lock()
-	defer state.mu.Unlock()
+	gateway, screen := state.gateway, state.screen
+	state.mu.Unlock()
 	return &MemoryService{
 		projectID: projectID,
 		file:      storage.MemoryFile{DataDir: root.cfg.Snapshot().Server.DataDir, Project: projectID},
-		state:     state, gateway: state.gateway, screen: state.screen,
+		state:     state, screen: screen,
+		gateway: func() knowledge.Searcher {
+			if gateway == nil {
+				return nil
+			}
+			return gateway(s)
+		},
 		now: func() time.Time { return time.Now().UTC() },
 		projectGate: func(openID string, feature MemoryFeature, manage bool) bool {
 			return memoryProjectGate(s.GetProject(projectID), s.accountStore.UserByOpenID(openID), feature, manage)
 		},
 	}
+}
+
+func (s *MemoryService) authorizedGateway() (knowledge.Searcher, error) {
+	if s.screen != nil {
+		if gateway := s.gateway(); gateway != nil {
+			return gateway, nil
+		}
+	}
+	return nil, ErrMemoryUnavailable
 }
 
 func newMemoryID() (string, error) {

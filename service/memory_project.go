@@ -118,6 +118,9 @@ func (s *MemoryService) ProjectItem(ctx context.Context, who Actor, id string) (
 	if !safeMemoryID(id) {
 		return ProjectMemory{}, ErrMemoryInvalid
 	}
+	if _, err := s.authorizedGateway(); err != nil {
+		return ProjectMemory{}, err
+	}
 	data, err := s.read()
 	if err != nil {
 		return ProjectMemory{}, err
@@ -160,6 +163,9 @@ func (s *MemoryService) projectItems(data memoryDiskState) []ProjectMemory {
 
 func (s *MemoryService) ProjectItems(ctx context.Context, who Actor) ([]ProjectMemory, error) {
 	if err := s.authorize(who, MemoryManageFeature, false); err != nil {
+		return nil, err
+	}
+	if _, err := s.authorizedGateway(); err != nil {
 		return nil, err
 	}
 	data, err := s.read()

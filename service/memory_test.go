@@ -191,7 +191,18 @@ func TestMemoryLifecycleAndSourceRevocation(t *testing.T) {
 	if _, err := m.Review(ctx, admin, candidate.ID, 2); !errors.Is(err, ErrMemoryConflict) {
 		t.Fatalf("stale version confirmed: %v", err)
 	}
-	if err := m.Withdraw(ctx, admin, candidate.ID, 3); err != nil {
+	if got, err := m.Reuse(ctx, admin, MemoryInsightFeature, in.Text, 5); err != nil || len(got.Trusted) != 0 {
+		t.Fatalf("unreviewed revision was reused: %+v %v", got, err)
+	}
+	reviewed, err := m.Review(ctx, admin, candidate.ID, revision.Version)
+	if err != nil || reviewed.Version != 4 || reviewed.Status != MemoryTrusted {
+		t.Fatalf("review revised memory: %+v %v", reviewed, err)
+	}
+	if got, err := m.Reuse(ctx, admin, MemoryInsightFeature, in.Text, 5); err != nil || len(got.Trusted) != 1 ||
+		got.Trusted[0].Version != reviewed.Version || got.Trusted[0].Text != in.Text {
+		t.Fatalf("reuse returned old or unreviewed revision: %+v %v", got, err)
+	}
+	if err := m.Withdraw(ctx, admin, candidate.ID, reviewed.Version); err != nil {
 		t.Fatal(err)
 	}
 	data, err := m.read()
@@ -265,8 +276,39 @@ func TestMemoryRejectsUnverifiedSensitiveAndUntrackedContent(t *testing.T) {
 		}
 	}
 	s.ConfigureMemory(knowledgetest.SearchFunc(g.search), nil)
-	if _, err := s.Memory().SavePersonal(ctx, admin, "", PersonalMemoryInput{Kind: MemoryDraft, Text: "Unclassified draft."}); !errors.Is(err, ErrMemorySensitive) {
+	if _, err := s.Memory().SavePersonal(ctx, admin, "", PersonalMemoryInput{Kind: MemoryDraft, Text: "Unclassified draft."}); !errors.Is(err, ErrMemoryUnavailable) {
 		t.Fatalf("unclassified content was retained: %v", err)
+	}
+}
+
+func TestMemoryReuseDiscardsEarlierProofDuringRevocation(t *testing.T) {
+	ctx := context.Background()
+	s, admin, member := memoryTestService(t, true)
+	g := memoryTestGateway(s)
+	revoking := false
+	docChecks := 0
+	s.ConfigureMemory(knowledgetest.SearchFunc(func(ctx context.Context, project, openID string, scope knowledge.Scope, query knowledge.Query) (knowledge.Result, error) {
+		if revoking && slices.Contains(scope.SourceIDs, testMemoryDoc.SourceID) {
+			docChecks++
+			if docChecks == 2 {
+				return knowledge.Result{}, knowledge.ErrAccessDenied
+			}
+		}
+		return g.search(ctx, project, openID, scope, query)
+	}), memoryTestScreen)
+	m := s.Memory()
+	candidate, err := m.Propose(ctx, admin, "", MemoryProposal{Kind: MemoryDecision, Sources: []MemorySourceRef{testMemoryDoc}})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := m.Review(ctx, admin, candidate.ID, candidate.Version); err != nil {
+		t.Fatal(err)
+	}
+	revoking = true
+	got, err := m.Reuse(ctx, member, MemoryInsightFeature, "Resolution", 5)
+	if err != nil || docChecks != 2 || !got.Partial || len(got.Trusted) != 0 || len(got.Knowledge) != 1 ||
+		got.Knowledge[0].MemorySourceRef != testMemoryList {
+		t.Fatalf("final proof must remove both the raw and derived content: %+v, doc checks=%d, err=%v", got, docChecks, err)
 	}
 }
 

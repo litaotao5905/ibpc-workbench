@@ -5,6 +5,8 @@ import (
 	"encoding/json"
 	"net/url"
 	"path/filepath"
+	"slices"
+	"strconv"
 	"strings"
 
 	"ibpc-workbench/feishu"
@@ -12,12 +14,57 @@ import (
 	"ibpc-workbench/model"
 )
 
+// MemorySourceCatalog exposes registered source references to A's authority.
+// The results only describe project bindings. ReadMemorySource must still
+// verify the viewer's source access before a snapshot or citation is returned.
+func (s *WorkbenchService) MemorySourceCatalog(ctx context.Context, who Actor, feature MemoryFeature) ([]MemorySourceRef, error) {
+	mem := s.Memory()
+	project := s.GetProject(mem.projectID)
+	if ctx.Err() != nil || project == nil || mem.screen == nil || mem.authorize(who, feature, false) != nil {
+		return nil, ErrMemoryUnverified
+	}
+	refs := make([]MemorySourceRef, 0)
+	for _, file := range project.BackgroundFiles {
+		if validMemoryBackground(file) {
+			refs = append(refs, MemorySourceRef{Kind: MemoryBackground, SourceID: file.ID})
+		}
+	}
+	for _, link := range project.GlobalLinks {
+		if kind := memoryWorkspaceKind(link); kind != "" {
+			refs = append(refs, MemorySourceRef{Kind: kind, SourceID: link.Token})
+		}
+	}
+	// Use only the locally registered identity of the root. Cached message
+	// contents and participant lists are never evidence for the gateway.
+	if chat, _ := s.ProjectChat(project); chat != "" {
+		for _, conv := range s.store.GetAllConversations() {
+			ref := MemorySourceRef{Kind: MemoryConversation, SourceID: conv.ID, RecordID: conv.RootMessageID}
+			if conv.ChatID == chat && validMemoryRef(ref) && feishu.ValidLinkToken(conv.RootMessageID) {
+				refs = append(refs, ref)
+			}
+		}
+	}
+	slices.SortFunc(refs, func(a, b MemorySourceRef) int {
+		if a.Kind != b.Kind {
+			return strings.Compare(string(a.Kind), string(b.Kind))
+		}
+		if a.SourceID != b.SourceID {
+			return strings.Compare(a.SourceID, b.SourceID)
+		}
+		return strings.Compare(a.RecordID, b.RecordID)
+	})
+	if ctx.Err() != nil || mem.authorize(who, feature, false) != nil {
+		return nil, ErrMemoryUnverified
+	}
+	return slices.Compact(refs), nil
+}
+
 // ReadMemorySource is a live adapter for A's source authority. A must invoke it
 // only after authorizing the calling feature and use its gateway to return
 // evidence. The adapter rechecks the workbench grant and never indexes data.
 func (s *WorkbenchService) ReadMemorySource(ctx context.Context, who Actor, feature MemoryFeature, ref MemorySourceRef) (knowledge.Chunk, error) {
 	mem := s.Memory()
-	if ctx.Err() != nil || !validMemoryRef(ref) || mem.authorize(who, feature, false) != nil {
+	if ctx.Err() != nil || mem.screen == nil || !validMemoryRef(ref) || mem.authorize(who, feature, false) != nil {
 		return knowledge.Chunk{}, ErrMemoryUnverified
 	}
 	project := s.GetProject(mem.projectID)
@@ -32,8 +79,8 @@ func (s *WorkbenchService) ReadMemorySource(ctx context.Context, who Actor, feat
 	} else {
 		text, citation, revision, err = s.memoryRemote(ctx, who, project, ref)
 	}
-	current := s.GetProject(mem.projectID)
-	if err != nil || !memorySourceRegistered(current, ref) || mem.authorize(who, feature, false) != nil || !mem.contentSafe(ctx, who, text) {
+	if err != nil || !mem.contentSafe(ctx, who, text) ||
+		!memorySourceRegistered(s.GetProject(mem.projectID), ref) || mem.authorize(who, feature, false) != nil {
 		return knowledge.Chunk{}, ErrMemoryUnverified
 	}
 	record := ref.RecordID
@@ -57,7 +104,7 @@ func memorySourceRegistered(p *model.Project, ref MemorySourceRef) bool {
 	switch ref.Kind {
 	case MemoryBackground:
 		for _, file := range p.BackgroundFiles {
-			if file.ID == ref.SourceID {
+			if file.ID == ref.SourceID && validMemoryBackground(file) {
 				return true
 			}
 		}
@@ -65,14 +112,34 @@ func memorySourceRegistered(p *model.Project, ref MemorySourceRef) bool {
 		return true // Actual conversation and chat are resolved in this project's service.
 	case MemoryDocx, MemoryWiki:
 		for _, link := range p.GlobalLinks {
-			if link.Token != ref.SourceID || !link.IsGlobal {
-				continue
-			}
-			if ref.Kind == MemoryDocx && link.Source == "drive" && link.Kind == "file" && link.ObjType == "docx" ||
-				ref.Kind == MemoryWiki && link.Source == "wiki" && link.Kind == "node" {
+			if link.Token == ref.SourceID && memoryWorkspaceKind(link) == ref.Kind {
 				return true
 			}
 		}
+	}
+	return false
+}
+
+func memoryWorkspaceKind(link model.WorkspaceLink) MemorySourceKind {
+	if !link.IsGlobal || !feishu.ValidLinkToken(link.Token) {
+		return ""
+	}
+	if link.Source == "drive" && link.Kind == "file" && link.ObjType == "docx" {
+		return MemoryDocx
+	}
+	if link.Source == "wiki" && link.Kind == "node" && (link.ObjType == "" || link.ObjType == "docx") {
+		return MemoryWiki
+	}
+	return ""
+}
+
+func validMemoryBackground(file model.ProjectBackground) bool {
+	if !safeMemoryID(file.ID) {
+		return false
+	}
+	switch strings.ToLower(filepath.Ext(file.Name)) {
+	case ".pdf", ".docx", ".md", ".markdown":
+		return true
 	}
 	return false
 }
@@ -116,20 +183,23 @@ func (s *WorkbenchService) memoryRemote(ctx context.Context, who Actor, project 
 	var err error
 	switch ref.Kind {
 	case MemoryDocx:
-		text, err = memoryDocText(get, ref.SourceID)
+		text, version, err = memoryDocText(get, ref.SourceID)
 		citation = "https://www.feishu.cn/docx/" + ref.SourceID
 	case MemoryWiki:
 		node, e := im.GetWikiNode(ref.SourceID)
 		if e != nil || node.ObjType != "docx" || !feishu.ValidLinkToken(node.ObjToken) {
 			return "", "", "", ErrMemoryUnverified
 		}
-		text, err = memoryDocText(get, node.ObjToken)
+		text, version, err = memoryDocText(get, node.ObjToken)
+		if err != nil {
+			return "", "", "", ErrMemoryUnverified
+		}
 		current, e := im.GetWikiNode(ref.SourceID)
 		if e != nil || current != node {
 			return "", "", "", ErrMemoryUnverified
 		}
 		citation = "https://www.feishu.cn/wiki/" + ref.SourceID
-		version = node.SpaceID + "\x00" + node.ObjToken
+		version = node.SpaceID + "\x00" + node.ObjToken + "\x00" + version
 	case MemoryConversation:
 		chat, _ := s.ProjectChat(project)
 		conv := s.GetConversation(ref.SourceID)
@@ -172,15 +242,39 @@ func memoryReadFeishu(get memoryUserGet, path string, data any) error {
 	return nil
 }
 
-func memoryDocText(get memoryUserGet, token string) (string, error) {
+func memoryDocText(get memoryUserGet, token string) (string, string, error) {
 	if !feishu.ValidLinkToken(token) {
-		return "", ErrMemoryUnverified
+		return "", "", ErrMemoryUnverified
+	}
+	path := "/open-apis/docx/v1/documents/" + url.PathEscape(token)
+	before, err := memoryDocRevision(get, path, token)
+	if err != nil {
+		return "", "", err
 	}
 	var data struct {
 		Content string `json:"content"`
 	}
-	err := memoryReadFeishu(get, "/open-apis/docx/v1/documents/"+url.PathEscape(token)+"/raw_content", &data)
-	return data.Content, err
+	if err := memoryReadFeishu(get, path+"/raw_content", &data); err != nil {
+		return "", "", err
+	}
+	after, err := memoryDocRevision(get, path, token)
+	if err != nil || before != after {
+		return "", "", ErrMemoryUnverified
+	}
+	return data.Content, strconv.FormatInt(before, 10), nil
+}
+
+func memoryDocRevision(get memoryUserGet, path, token string) (int64, error) {
+	var data struct {
+		Document struct {
+			ID       string `json:"document_id"`
+			Revision int64  `json:"revision_id"`
+		} `json:"document"`
+	}
+	if err := memoryReadFeishu(get, path, &data); err != nil || data.Document.ID != token || data.Document.Revision <= 0 {
+		return 0, ErrMemoryUnverified
+	}
+	return data.Document.Revision, nil
 }
 
 type memoryMessage struct {

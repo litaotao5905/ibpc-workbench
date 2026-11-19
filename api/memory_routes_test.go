@@ -33,11 +33,6 @@ func TestMemoryRoutesUseAuthenticatedActorAndProject(t *testing.T) {
 	}
 	passedActor := ""
 	passedProject := ""
-	h.svc.ConfigureMemory(knowledgetest.SearchFunc(func(_ context.Context, project, user string, _ knowledge.Scope, _ knowledge.Query) (knowledge.Result, error) {
-		passedActor, passedProject = user, project
-		return knowledge.Result{Coverage: knowledge.CoverageComplete}, nil
-	}), func(context.Context, string, string, string) (bool, error) { return true, nil })
-
 	request := func(user *model.WorkbenchUser, project, method, path, body string, want int) *httptest.ResponseRecorder {
 		t.Helper()
 		h.assumeUser = user
@@ -56,6 +51,39 @@ func TestMemoryRoutesUseAuthenticatedActorAndProject(t *testing.T) {
 	}
 
 	request(nil, "", http.MethodGet, "/api/memory/personal", "", http.StatusUnauthorized)
+	request(member, "default", http.MethodGet, "/api/memory/project", "", http.StatusServiceUnavailable)
+	request(member, "default", http.MethodGet, "/api/memory/personal", "", http.StatusServiceUnavailable)
+	request(member, "default", http.MethodPost, "/api/memory/personal", `{"kind":"draft","text":"Sample private draft"}`, http.StatusServiceUnavailable)
+	request(member, "default", http.MethodPost, "/api/memory/reuse/config-center", `{}`, http.StatusServiceUnavailable)
+	screen := func(context.Context, string, string, string) (bool, error) { return true, nil }
+	h.svc.ConfigureMemory(nil, screen)
+	request(member, "default", http.MethodGet, "/api/memory/personal", "", http.StatusServiceUnavailable)
+	bound := map[*service.WorkbenchService]int{}
+	secondService, _, err := h.svc.ProjectService(second.ID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	factory := func(svc *service.WorkbenchService) knowledge.Searcher {
+		bound[svc]++
+		wantProject := "default"
+		if svc == secondService {
+			wantProject = second.ID
+		}
+		return knowledgetest.SearchFunc(func(_ context.Context, project, user string, _ knowledge.Scope, _ knowledge.Query) (knowledge.Result, error) {
+			if project != wantProject {
+				t.Errorf("gateway for %q received project %q", wantProject, project)
+				return knowledge.Result{}, knowledge.ErrAccessDenied
+			}
+			passedActor, passedProject = user, project
+			return knowledge.Result{Coverage: knowledge.CoverageComplete}, nil
+		})
+	}
+	h.svc.ConfigureProjectMemory(factory, nil)
+	request(member, "default", http.MethodGet, "/api/memory/personal", "", http.StatusServiceUnavailable)
+	if len(bound) != 0 {
+		t.Fatalf("gateway initialized with no content classifier: %+v", bound)
+	}
+	h.svc.ConfigureProjectMemory(factory, screen)
 	w := request(member, "default", http.MethodPost, "/api/memory/personal", `{"kind":"draft","text":"Sample private draft"}`, http.StatusOK)
 	var result struct {
 		Data service.PersonalMemory `json:"data"`
@@ -79,6 +107,10 @@ func TestMemoryRoutesUseAuthenticatedActorAndProject(t *testing.T) {
 	request(member, second.ID, http.MethodPost, "/api/memory/reuse/config-center", `{"query":"resolution"}`, http.StatusOK)
 	if passedActor != member.OpenID || passedProject != second.ID {
 		t.Fatalf("gateway identity mismatch: %q %q", passedActor, passedProject)
+	}
+	request(member, "default", http.MethodPost, "/api/memory/reuse/config-center", `{"query":"resolution"}`, http.StatusOK)
+	if passedProject != "default" || len(bound) != 2 || bound[h.svc] != 1 || bound[secondService] != 1 {
+		t.Fatalf("expected one gateway per project: %+v, last project %q", bound, passedProject)
 	}
 	request(member, "default", http.MethodGet, "/api/memory/audit", "", http.StatusForbidden)
 	request(admin, "default", http.MethodPut, "/api/memory/reuse/insights", `{}`, http.StatusMethodNotAllowed)

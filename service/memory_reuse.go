@@ -22,8 +22,9 @@ func (s *MemoryService) Reuse(ctx context.Context, who Actor, feature MemoryFeat
 	if err := s.authorize(who, feature, false); err != nil {
 		return MemoryReuseResult{}, err
 	}
-	if s.gateway == nil || s.screen == nil {
-		return MemoryReuseResult{}, ErrMemoryUnavailable
+	gateway, err := s.authorizedGateway()
+	if err != nil {
+		return MemoryReuseResult{}, err
 	}
 	if limit == 0 {
 		limit = 10
@@ -31,7 +32,7 @@ func (s *MemoryService) Reuse(ctx context.Context, who Actor, feature MemoryFeat
 	query = strings.TrimSpace(query)
 	out := MemoryReuseResult{Knowledge: []MemoryEvidence{}, Trusted: []TrustedMemory{}}
 	var hits []MemoryEvidence
-	result, err := s.gateway.AuthorizedSearch(ctx, s.projectID, who.OpenID, knowledge.Scope{Feature: string(feature)}, knowledge.Query{Text: query, Limit: limit})
+	result, err := gateway.AuthorizedSearch(ctx, s.projectID, who.OpenID, knowledge.Scope{Feature: string(feature)}, knowledge.Query{Text: query, Limit: limit})
 	if err != nil {
 		out.Partial = true
 	} else {
@@ -64,11 +65,34 @@ func (s *MemoryService) Reuse(ctx context.Context, who Actor, feature MemoryFeat
 			break
 		}
 	}
-	var missing bool
-	out.Knowledge, missing = s.recheckHits(ctx, who, feature, hits, limit)
-	out.Partial = out.Partial || missing
+	hitRefs, hitVersions, partial := s.selectHits(hits, limit)
+	out.Partial = out.Partial || partial
+	refs := append([]MemorySourceRef(nil), hitRefs...)
+	for _, item := range matched {
+		for _, dep := range item.Dependencies {
+			refs = append(refs, dep.MemorySourceRef)
+		}
+	}
+	// Raw hits and derived text from the same source must use the same final
+	// proof. A denial here also invalidates items verified earlier in this call.
+	proved, err := s.exactSources(ctx, who, feature, refs)
+	if err != nil {
+		return MemoryReuseResult{}, err
+	}
+	for _, ref := range hitRefs {
+		evidence, ok := proved[ref]
+		if !ok || evidence.Version != hitVersions[ref] {
+			out.Partial = true
+			continue
+		}
+		out.Knowledge = append(out.Knowledge, evidence)
+	}
 	err = s.update(ctx, who, feature, false, func(data *memoryDiskState) error {
 		for _, item := range currentProjectItems(*data, matched) {
+			if !memoryDependenciesMatch(item.Dependencies, proved) {
+				out.Partial = true
+				continue
+			}
 			out.Trusted = append(out.Trusted, TrustedMemory{
 				ID: item.ID, Version: item.Version, Kind: item.Kind, Text: item.Text, Dependencies: item.Dependencies,
 			})
@@ -82,8 +106,7 @@ func (s *MemoryService) Reuse(ctx context.Context, who Actor, feature MemoryFeat
 	return out, nil
 }
 
-func (s *MemoryService) recheckHits(ctx context.Context, who Actor, feature MemoryFeature, hits []MemoryEvidence, limit int) ([]MemoryEvidence, bool) {
-	out := make([]MemoryEvidence, 0)
+func (s *MemoryService) selectHits(hits []MemoryEvidence, limit int) ([]MemorySourceRef, map[MemorySourceRef]string, bool) {
 	refs := make([]MemorySourceRef, 0)
 	versions := make(map[MemorySourceRef]string)
 	partial := false
@@ -106,20 +129,5 @@ func (s *MemoryService) recheckHits(ctx context.Context, who Actor, feature Memo
 			break
 		}
 	}
-	if len(refs) == 0 {
-		return out, partial
-	}
-	proved, err := s.exactSources(ctx, who, feature, refs)
-	if err != nil {
-		return out, true
-	}
-	for _, ref := range refs {
-		evidence, ok := proved[ref]
-		if !ok || evidence.Version != versions[ref] {
-			partial = true
-			continue
-		}
-		out = append(out, evidence)
-	}
-	return out, partial
+	return refs, versions, partial
 }

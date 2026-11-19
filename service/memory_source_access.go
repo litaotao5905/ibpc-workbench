@@ -106,32 +106,56 @@ func memoryCitation(raw string, ref MemorySourceRef) string {
 }
 
 func (s *MemoryService) exactSources(ctx context.Context, who Actor, feature MemoryFeature, refs []MemorySourceRef) (map[MemorySourceRef]MemoryEvidence, error) {
-	if s.gateway == nil {
-		return nil, ErrMemoryUnavailable
+	gateway, err := s.authorizedGateway()
+	if err != nil {
+		return nil, err
+	}
+	requested := make(map[MemorySourceRef]bool, len(refs))
+	seenSources := make(map[MemorySourceRef]bool, len(refs))
+	sources := make([]MemorySourceRef, 0, len(refs))
+	for _, ref := range refs {
+		if !validMemoryRef(ref) {
+			return nil, ErrMemoryUnverified
+		}
+		requested[ref] = true
+		source := MemorySourceRef{Kind: ref.Kind, SourceID: ref.SourceID}
+		if !seenSources[source] {
+			sources = append(sources, source)
+			seenSources[source] = true
+		}
 	}
 	verified := make(map[MemorySourceRef]MemoryEvidence, len(refs))
-	for _, ref := range refs {
+	for _, source := range sources {
 		if ctx.Err() != nil {
 			return nil, ErrMemoryUnverified
 		}
-		result, err := s.gateway.AuthorizedSearch(ctx, s.projectID, who.OpenID,
-			knowledge.Scope{Feature: string(feature), SourceIDs: []string{ref.SourceID}, SourceTypes: []knowledge.SourceType{knowledge.SourceType(ref.Kind)}},
+		result, err := gateway.AuthorizedSearch(ctx, s.projectID, who.OpenID,
+			knowledge.Scope{Feature: string(feature), SourceIDs: []string{source.SourceID}, SourceTypes: []knowledge.SourceType{knowledge.SourceType(source.Kind)}},
 			knowledge.Query{Limit: 100})
 		if err != nil {
 			continue
 		}
-		var got MemoryEvidence
-		matches := 0
+		found := make(map[MemorySourceRef]MemoryEvidence)
+		duplicates := make(map[MemorySourceRef]bool)
 		for _, hit := range result.Hits {
 			evidence, ok := s.mapEvidence(who, hit)
-			if ok && evidence.MemorySourceRef == ref {
-				got = evidence
-				matches++
+			ref := evidence.MemorySourceRef
+			if !ok || ref.Kind != source.Kind || ref.SourceID != source.SourceID || !requested[ref] {
+				continue
+			}
+			if _, ok := found[ref]; ok {
+				duplicates[ref] = true
+			}
+			found[ref] = evidence
+		}
+		for ref, evidence := range found {
+			if !duplicates[ref] && s.contentSafe(ctx, who, evidence.Text) {
+				verified[ref] = evidence
 			}
 		}
-		if matches == 1 && s.contentSafe(ctx, who, got.Text) {
-			verified[ref] = got
-		}
+	}
+	if ctx.Err() != nil {
+		return nil, ErrMemoryUnverified
 	}
 	return verified, nil
 }
@@ -148,7 +172,11 @@ func (s *MemoryService) verifyDependencies(ctx context.Context, who Actor, featu
 		refs = append(refs, dep.MemorySourceRef)
 	}
 	verified, err := s.exactSources(ctx, who, feature, refs)
-	if err != nil {
+	return err == nil && memoryDependenciesMatch(deps, verified)
+}
+
+func memoryDependenciesMatch(deps []MemoryDependency, verified map[MemorySourceRef]MemoryEvidence) bool {
+	if len(deps) == 0 || len(deps) > memoryMaxDependencies {
 		return false
 	}
 	for _, dep := range deps {
@@ -157,5 +185,5 @@ func (s *MemoryService) verifyDependencies(ctx context.Context, who Actor, featu
 			return false
 		}
 	}
-	return ctx.Err() == nil
+	return true
 }

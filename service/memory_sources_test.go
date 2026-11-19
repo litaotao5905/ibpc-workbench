@@ -7,10 +7,13 @@ import (
 	"fmt"
 	"io"
 	"net/http"
+	"slices"
 	"strings"
 	"testing"
 	"time"
 
+	"ibpc-workbench/knowledge"
+	"ibpc-workbench/knowledge/knowledgetest"
 	"ibpc-workbench/model"
 )
 
@@ -43,10 +46,11 @@ func TestMemorySourceAdaptersVerifyCurrentIdentity(t *testing.T) {
 	old := http.DefaultTransport
 	t.Cleanup(func() { http.DefaultTransport = old })
 	memberInChat, docAllowed, wikiAllowed, deleted := true, true, true, false
+	docRevision, changeAfterRead := 1, false
 	remoteCalls := 0
 	http.DefaultTransport = memoryTransport(func(r *http.Request) (*http.Response, error) {
 		remoteCalls++
-		if r.Header.Get("Authorization") != "Bearer member-fixture" {
+		if header := r.Header.Get("Authorization"); header != "Bearer member-fixture" && header != "Bearer admin-fixture" {
 			t.Errorf("unexpected identity sent to test transport")
 			return nil, errors.New("unexpected identity")
 		}
@@ -60,6 +64,11 @@ func TestMemorySourceAdaptersVerifyCurrentIdentity(t *testing.T) {
 			} else {
 				response = `{"code":1770032,"data":{"content":"Must never consume unauthorized bodies"}}`
 			}
+			if changeAfterRead {
+				docRevision++
+			}
+		case strings.HasSuffix(r.URL.Path, "/documents/"+doc.SourceID):
+			response = fmt.Sprintf(`{"code":0,"data":{"document":{"document_id":%q,"revision_id":%d}}}`, doc.SourceID, docRevision)
 		case strings.HasSuffix(r.URL.Path, "/get_node"):
 			if wikiAllowed {
 				response = fmt.Sprintf(`{"code":0,"data":{"node":{"space_id":"space1","node_token":%q,"obj_token":%q,"obj_type":"docx"}}}`, wiki.SourceID, doc.SourceID)
@@ -85,18 +94,48 @@ func TestMemorySourceAdaptersVerifyCurrentIdentity(t *testing.T) {
 			t.Fatalf("adapter %s: %+v %v", ref.Kind, chunk, err)
 		}
 	}
+	changeAfterRead = true
+	if chunk, err := s.ReadMemorySource(ctx, member, MemoryManageFeature, doc); !errors.Is(err, ErrMemoryUnverified) || chunk.Fields != nil {
+		t.Fatalf("unstable document version returned content: %+v %v", chunk, err)
+	}
+	changeAfterRead = false
+	if err := s.accountStore.SaveUserAuth(&model.FeishuUserAuth{OpenID: admin.OpenID, AccessToken: "admin-fixture", AuthorizedAt: time.Now()}); err != nil {
+		t.Fatal(err)
+	}
+	root := conv
+	root.RecordID = "om_memory_root"
+	catalog, err := s.MemorySourceCatalog(ctx, member, MemoryInsightFeature)
+	if err != nil || !slices.Equal(catalog, []MemorySourceRef{root, doc, wiki}) {
+		t.Fatalf("source catalog: %+v %v", catalog, err)
+	}
+	installMemoryCatalogFixture(s)
+	docMemory := confirmSourceMemory(t, s, admin, member, doc)
+	wikiMemory := confirmSourceMemory(t, s, admin, member, wiki)
+	convMemory := confirmSourceMemory(t, s, admin, member, root)
+	docRevision++ // A metadata revision must invalidate memory even when plain text is unchanged.
+	assertSourceMemoryGone(t, s, member, docMemory)
+	assertSourceMemoryGone(t, s, member, wikiMemory)
+
+	docMemory = confirmSourceMemory(t, s, admin, member, doc)
+	wikiMemory = confirmSourceMemory(t, s, admin, member, wiki)
 	wikiAllowed = false
 	if _, err := s.ReadMemorySource(ctx, member, MemoryManageFeature, wiki); !errors.Is(err, ErrMemoryUnverified) {
 		t.Fatalf("wiki access inferred from backing document: %v", err)
+	}
+	assertSourceMemoryGone(t, s, member, wikiMemory)
+	if _, err := s.Memory().ProjectItem(ctx, member, docMemory.ID); err != nil {
+		t.Fatalf("wiki ACL affected accessible document: %v", err)
 	}
 	docAllowed = false
 	if chunk, err := s.ReadMemorySource(ctx, member, MemoryManageFeature, doc); !errors.Is(err, ErrMemoryUnverified) || chunk.Fields != nil {
 		t.Fatalf("document denial was ignored: %+v %v", chunk, err)
 	}
+	assertSourceMemoryGone(t, s, member, docMemory)
 	memberInChat = false
 	if _, err := s.ReadMemorySource(ctx, member, MemoryManageFeature, conv); !errors.Is(err, ErrMemoryUnverified) {
 		t.Fatalf("chat membership was cached: %v", err)
 	}
+	assertSourceMemoryGone(t, s, member, convMemory)
 	memberInChat, deleted = true, true
 	if _, err := s.ReadMemorySource(ctx, member, MemoryManageFeature, conv); !errors.Is(err, ErrMemoryUnverified) {
 		t.Fatalf("deleted root did not invalidate reply: %v", err)
@@ -140,10 +179,78 @@ func TestMemoryProjectBackgroundRequiresRegistrationAndContentScreen(t *testing.
 	if _, err := child.ReadMemorySource(ctx, member, MemoryManageFeature, good); !errors.Is(err, ErrMemoryUnverified) {
 		t.Fatalf("background ignored project registration: %v", err)
 	}
+	if refs, err := child.MemorySourceCatalog(ctx, member, MemoryManageFeature); err != nil || len(refs) != 0 {
+		t.Fatalf("source catalog leaked another project: %+v %v", refs, err)
+	}
+	installMemoryCatalogFixture(s)
+	item := confirmSourceMemory(t, s, admin, member, good)
 	if err := s.SaveProjectBackground(admin, p, nil, []string{good.SourceID}); err != nil {
 		t.Fatal(err)
 	}
 	if _, err := s.ReadMemorySource(ctx, member, MemoryManageFeature, good); !errors.Is(err, ErrMemoryUnverified) {
 		t.Fatalf("deleted background remained accessible: %v", err)
+	}
+	assertSourceMemoryGone(t, s, member, item)
+}
+
+// The test searcher wires D's discovery and live adapters together. The
+// production authority and index are supplied by A during integration.
+func installMemoryCatalogFixture(s *WorkbenchService) {
+	s.ConfigureProjectMemory(func(project *WorkbenchService) knowledge.Searcher {
+		return knowledgetest.SearchFunc(func(ctx context.Context, projectID, openID string, scope knowledge.Scope, query knowledge.Query) (knowledge.Result, error) {
+			if projectID != project.Memory().projectID {
+				return knowledge.Result{}, knowledge.ErrAccessDenied
+			}
+			who := Actor{OpenID: openID}
+			feature := MemoryFeature(scope.Feature)
+			refs, err := project.MemorySourceCatalog(ctx, who, feature)
+			if err != nil {
+				return knowledge.Result{}, err
+			}
+			result := knowledge.Result{Coverage: knowledge.CoverageComplete}
+			for _, ref := range refs {
+				if len(scope.SourceIDs) > 0 && !slices.Contains(scope.SourceIDs, ref.SourceID) {
+					continue
+				}
+				if len(scope.SourceTypes) > 0 && !slices.Contains(scope.SourceTypes, knowledge.SourceType(ref.Kind)) {
+					continue
+				}
+				hit, err := project.ReadMemorySource(ctx, who, feature, ref)
+				if err == nil && strings.Contains(hit.Fields["text"], query.Text) {
+					result.Hits = append(result.Hits, hit)
+				}
+			}
+			return result, nil
+		})
+	}, memoryTestScreen)
+}
+
+func confirmSourceMemory(t *testing.T, s *WorkbenchService, admin, member Actor, ref MemorySourceRef) ProjectMemory {
+	t.Helper()
+	ctx := context.Background()
+	item, err := s.Memory().Propose(ctx, member, "", MemoryProposal{Kind: MemoryDecision, Sources: []MemorySourceRef{ref}})
+	if err != nil {
+		t.Fatalf("propose from %v: %v", ref, err)
+	}
+	item, err = s.Memory().Review(ctx, admin, item.ID, item.Version)
+	if err != nil {
+		t.Fatalf("review from %v: %v", ref, err)
+	}
+	out, err := s.Memory().Reuse(ctx, member, MemoryInsightFeature, item.Text, 20)
+	if err != nil || !slices.ContainsFunc(out.Trusted, func(hit TrustedMemory) bool { return hit.ID == item.ID }) {
+		t.Fatalf("expected trusted memory from %v: %+v %v", ref, out, err)
+	}
+	return item
+}
+
+func assertSourceMemoryGone(t *testing.T, s *WorkbenchService, actor Actor, item ProjectMemory) {
+	t.Helper()
+	ctx := context.Background()
+	if _, err := s.Memory().ProjectItem(ctx, actor, item.ID); !errors.Is(err, ErrMemoryMissing) {
+		t.Fatalf("invalidated source memory remained available: %v", err)
+	}
+	out, err := s.Memory().Reuse(ctx, actor, MemoryInsightFeature, item.Text, 20)
+	if err != nil || slices.ContainsFunc(out.Trusted, func(hit TrustedMemory) bool { return hit.ID == item.ID }) {
+		t.Fatalf("invalidated source was still reused: %+v %v", out, err)
 	}
 }
