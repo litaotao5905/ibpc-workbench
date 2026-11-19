@@ -1,0 +1,161 @@
+package service
+
+import (
+	"context"
+	"crypto/sha256"
+	"encoding/hex"
+	"encoding/json"
+	"net/url"
+	"sort"
+	"strings"
+
+	"ibpc-workbench/knowledge"
+)
+
+func memoryDigest(data []byte) string {
+	sum := sha256.Sum256(data)
+	return hex.EncodeToString(sum[:])
+}
+
+func (s *MemoryService) mapEvidence(who Actor, hit knowledge.Chunk) (MemoryEvidence, bool) {
+	kind := MemorySourceKind(hit.Type)
+	ref := MemorySourceRef{Kind: kind, SourceID: hit.SourceID, RecordID: hit.RecordID}
+	switch kind {
+	case MemoryDocx, MemoryWiki, MemoryBackground:
+		if hit.RecordID != hit.SourceID {
+			return MemoryEvidence{}, false
+		}
+		ref.RecordID = ""
+	}
+	if hit.ProjectID != s.projectID || hit.OpenID != who.OpenID || hit.Invalid || !validMemoryRef(ref) || hit.Version.Digest == "" {
+		return MemoryEvidence{}, false
+	}
+
+	// Bind the dependency to exactly the field projection this actor can see.
+	// A user missing any field of the original evidence cannot read its summary.
+	data, err := json.Marshal(struct {
+		Version knowledge.Version
+		Fields  map[string]string
+	}{Version: hit.Version, Fields: hit.Fields})
+	if err != nil {
+		return MemoryEvidence{}, false
+	}
+	text := hit.Fields["text"]
+	if kind == MemoryList {
+		names := make([]string, 0, len(hit.Fields))
+		for name := range hit.Fields {
+			names = append(names, name)
+		}
+		sort.Strings(names)
+		var fields []string
+		for _, name := range names {
+			if value := strings.TrimSpace(hit.Fields[name]); value != "" {
+				fields = append(fields, name+"："+value)
+			}
+		}
+		text = strings.Join(fields, "\n")
+	}
+	return MemoryEvidence{
+		ProjectID: hit.ProjectID, Text: text, URL: memoryCitation(hit.URL, ref),
+		MemoryDependency: MemoryDependency{MemorySourceRef: ref, Version: memoryDigest(data)},
+	}, true
+}
+
+func memoryCitation(raw string, ref MemorySourceRef) string {
+	u, err := url.Parse(raw)
+	if err != nil || u.User != nil || u.Opaque != "" || u.Fragment != "" {
+		return ""
+	}
+	if ref.Kind == MemoryBackground && u.Scheme == "" && u.Host == "" && u.Path == "/api/project-background/"+ref.SourceID {
+		return u.Path
+	}
+	host := u.Hostname()
+	if u.Scheme != "https" || u.Port() != "" || !(host == "feishu.cn" || strings.HasSuffix(host, ".feishu.cn") ||
+		host == "larksuite.com" || strings.HasSuffix(host, ".larksuite.com")) {
+		return ""
+	}
+	q, err := url.ParseQuery(u.RawQuery)
+	if err != nil {
+		return ""
+	}
+	for key, values := range q {
+		if (key != "table" && key != "view" && key != "record" && key != "chatId") || len(values) != 1 || !safeMemoryID(values[0]) {
+			return ""
+		}
+	}
+	if u.EscapedPath() != u.Path {
+		return ""
+	}
+	switch ref.Kind {
+	case MemoryList:
+		if token, ok := strings.CutPrefix(u.Path, "/base/"); !ok || !safeMemoryID(token) || q.Get("record") != ref.RecordID {
+			return ""
+		}
+	case MemoryDocx, MemoryWiki:
+		if u.Path != "/"+string(ref.Kind)+"/"+ref.SourceID || len(q) != 0 {
+			return ""
+		}
+	case MemoryConversation:
+		if u.Path != "/client/chat/open" || q.Get("chatId") == "" {
+			return ""
+		}
+	default:
+		return ""
+	}
+	return u.String()
+}
+
+func (s *MemoryService) exactSources(ctx context.Context, who Actor, feature MemoryFeature, refs []MemorySourceRef) (map[MemorySourceRef]MemoryEvidence, error) {
+	if s.gateway == nil {
+		return nil, ErrMemoryUnavailable
+	}
+	verified := make(map[MemorySourceRef]MemoryEvidence, len(refs))
+	for _, ref := range refs {
+		if ctx.Err() != nil {
+			return nil, ErrMemoryUnverified
+		}
+		result, err := s.gateway.AuthorizedSearch(ctx, s.projectID, who.OpenID,
+			knowledge.Scope{Feature: string(feature), SourceIDs: []string{ref.SourceID}, SourceTypes: []knowledge.SourceType{knowledge.SourceType(ref.Kind)}},
+			knowledge.Query{Limit: 100})
+		if err != nil {
+			continue
+		}
+		var got MemoryEvidence
+		matches := 0
+		for _, hit := range result.Hits {
+			evidence, ok := s.mapEvidence(who, hit)
+			if ok && evidence.MemorySourceRef == ref {
+				got = evidence
+				matches++
+			}
+		}
+		if matches == 1 && s.contentSafe(ctx, who, got.Text) {
+			verified[ref] = got
+		}
+	}
+	return verified, nil
+}
+
+func (s *MemoryService) verifyDependencies(ctx context.Context, who Actor, feature MemoryFeature, deps []MemoryDependency) bool {
+	if len(deps) == 0 || len(deps) > memoryMaxDependencies {
+		return false
+	}
+	refs := make([]MemorySourceRef, 0, len(deps))
+	for _, dep := range deps {
+		if !validMemoryRef(dep.MemorySourceRef) {
+			return false
+		}
+		refs = append(refs, dep.MemorySourceRef)
+	}
+	verified, err := s.exactSources(ctx, who, feature, refs)
+	if err != nil {
+		return false
+	}
+	for _, dep := range deps {
+		got, ok := verified[dep.MemorySourceRef]
+		if !ok || got.Version != dep.Version {
+			return false
+		}
+	}
+	return ctx.Err() == nil
+}
