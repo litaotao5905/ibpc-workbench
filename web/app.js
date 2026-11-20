@@ -9381,25 +9381,12 @@ function glRenderTicketReview(draft) {
   const pending = [...draft.fields.values()].filter(field => field.status === 'pending').length;
   const corrections = [...draft.fields.values()].filter(field => field.suggestion).length;
   const summary = [
-    pending ? pending + ' 个字段待确认' : '',
+    pending ? pending + ' 个字段由 AI 生成' : '',
     corrections ? corrections + ' 个更正建议未采用' : '',
   ].filter(Boolean);
   document.getElementById('glTicketReview').textContent = summary.length
-    ? summary.join(' · ') + '。保存前请核对表单。'
+    ? summary.join(' · ') + '，请核对后保存。'
     : '可直接编辑字段，核对后确认保存。';
-  const confirmAllBtn = document.getElementById('glTicketConfirmAll');
-  if (confirmAllBtn) confirmAllBtn.hidden = pending === 0 || glEditState.saving;
-}
-
-function glConfirmAllTicketFields() {
-  const draft = glEditState.draft;
-  if (!glTicketInScope(draft) || glEditState.saving) return;
-  for (const input of glTicketFields()) {
-    const field = draft.fields.get(input.dataset.gleditName);
-    if (field && field.status === 'pending') {
-      glConfirmTicketField(input, true);
-    }
-  }
 }
 
 function glRenderTicketField(input, field) {
@@ -9410,11 +9397,8 @@ function glRenderTicketField(input, field) {
   if (field.status) {
     const status = document.createElement('span');
     status.className = 'ticket-flag ' + field.status;
-    status.textContent = field.status === 'confirmed' ? '已确认' : '待确认';
+    status.textContent = field.status === 'confirmed' ? '已确认' : 'AI 生成';
     children.push(status);
-  }
-  if (field.status === 'pending') {
-    children.push(glTicketButton('确认字段', () => glConfirmTicketField(input, true)));
   }
   if (field.note) {
     const note = document.createElement('p');
@@ -10210,7 +10194,6 @@ function bindGenericLists() {
     } catch (err) { showToast(err.message, 'error'); }
   });
   document.getElementById('glAssistRun')?.addEventListener('click', () => void glAssistEdit());
-  document.getElementById('glTicketConfirmAll')?.addEventListener('click', glConfirmAllTicketFields);
   const editBody = document.getElementById('glEditBody');
   for (const type of ['input', 'change']) {
     editBody?.addEventListener(type, event => glConfirmTicketField(event.target.closest('[data-gledit-name]')));

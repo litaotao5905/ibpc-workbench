@@ -171,7 +171,7 @@ test('three V2 turns, selectable candidate, version handoff and evidence', async
     list_id: 'demo-list', message: 'HR2.0 登录异常', draft_revision: 0,
     current_fields: {}, client_turn_id: undefined,
   });
-  assert.match(h.fields.get('产品').meta.textContent, /待确认/);
+  assert.match(h.fields.get('产品').meta.textContent, /AI 生成/);
   assert.match(h.node('glTicketEvidence').textContent, /历史登录问题待核实错误提示相同/);
   assert.match(h.node('glTicketValidation').textContent, /部分历史/);
   h.node('glAssistChat').descendants().find(el => el.textContent === '测试' && el.click).click();
@@ -273,7 +273,7 @@ test('reopening restores a validated GET snapshot without overwriting a concurre
   await tick();
   assert.equal(product.value, '');
   assert.equal(h.fields.get('问题描述').value, '服务端草稿里的描述');
-  assert.match(h.fields.get('问题描述').meta.textContent, /待确认/);
+  assert.match(h.fields.get('问题描述').meta.textContent, /AI 生成/);
   assert.match(h.fields.get('环境').meta.textContent, /已确认/);
   assert.equal(h.node('glTicketEvidence').hidden, true, 'GET does not restore evidence');
   assert.equal(h.node('glTicketValidation').textContent.includes('已通过'), false);
