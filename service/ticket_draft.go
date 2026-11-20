@@ -61,6 +61,7 @@ type TicketAgentResponse struct {
 	DraftID       string                 `json:"draft_id"`
 	DraftRevision int64                  `json:"draft_revision"`
 	Reply         string                 `json:"reply"`
+	Thinking      string                 `json:"thinking,omitempty"`
 	FieldChanges  map[string]string      `json:"field_changes"`
 	Fields        map[string]TicketField `json:"fields"`
 	Questions     []TicketQuestion       `json:"questions"`

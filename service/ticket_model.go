@@ -29,6 +29,7 @@ var ticketSingleCorrection = regexp.MustCompile(`^(?:不是|并非)\s*([^，,。
 type ticketProposal struct {
 	InScope   bool                       `json:"in_scope"`
 	Reply     string                     `json:"reply"`
+	Thinking  string                     `json:"thinking,omitempty"`
 	Changes   map[string]json.RawMessage `json:"field_changes"`
 	Questions []TicketQuestion           `json:"questions"`
 }
@@ -59,10 +60,14 @@ func runTicketModel(ctx context.Context, run func(context.Context, PiAgentReques
 	if err != nil {
 		return ticketProposal{}, err
 	}
-	return runTicketJSON(ctx, run, PiAgentRequest{
+	proposal, thinking, err := runTicketJSONWithThinking(ctx, run, PiAgentRequest{
 		SystemPrompt: ticketTurnPrompt, Messages: append(slices.Clone(draft.History), input),
-		Tools: scope.tools(), MaxTurns: 6, Options: AIChatOptions{MaxTokens: 2048, NoThinking: true},
+		Tools: scope.tools(), MaxTurns: 6, Options: AIChatOptions{MaxTokens: 2048},
 	}, decodeTicketProposal)
+	if err == nil && proposal.Thinking == "" {
+		proposal.Thinking = thinking
+	}
+	return proposal, err
 }
 
 func (scope ticketScope) applyProposal(draft *ticketDraft, proposal ticketProposal, message string) (map[string]string, []TicketWarning) {

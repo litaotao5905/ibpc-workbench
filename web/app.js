@@ -9089,6 +9089,7 @@ function glOpenEdit(recordId = '', definition = glDef(gl.id), data = gl.data) {
   glRenderTicketResult({}, []);
   document.getElementById('glTicketCoverage').textContent = ticketAssistant.coverage(data);
   document.getElementById('glAssistChat').replaceChildren();
+  glTicketWelcome(true);
   glResetAttachments();
   document.getElementById('glAssistDrop').hidden = !!recordId;
   document.getElementById('glAttachmentField').replaceChildren(...attachmentFields.map(f => new Option(f.name, f.name)));
@@ -9135,6 +9136,7 @@ function glCloseEdit({discard = false, scopeChanged = false} = {}) {
   glEditState.recordId = '';
   glEditState.draft = null;
   document.getElementById('glAssistChat').replaceChildren();
+  glTicketWelcome(true);
   document.getElementById('glAssistText').value = '';
   document.getElementById('glEditBody').replaceChildren();
   document.getElementById('glTicketReview').textContent = '';
@@ -9568,7 +9570,11 @@ async function glRestoreTicket(draft, turn = null) {
     draft.restorePending = false;
     glTicketRenderSnapshot(draft, request, response);
     if (reopen || (response.reply && response.reply !== draft.lastReply)) {
-      const row = glTicketChat('assistant', response.reply || '已恢复服务端草稿。');
+      const row = glTicketChat('assistant', response.reply || '已恢复服务端草稿。', {
+        thinking: response.thinking,
+        response,
+        evidence: Array.isArray(response.evidence) ? response.evidence : [],
+      });
       glTicketShowQuestions(row, Array.isArray(response.questions) ? response.questions : [], draft, request);
       draft.lastReply = response.reply || '';
     }
@@ -9611,16 +9617,182 @@ function glRenderTicketResult(response, evidence) {
   sources.hidden = !matches.length;
 }
 
-function glTicketChat(role, text) {
+function glTicketWelcome(show = true) {
+  const welcome = document.getElementById('glAssistWelcome');
+  const chat = document.getElementById('glAssistChat');
+  if (welcome) welcome.hidden = !show;
+  if (chat) chat.hidden = !!show;
+}
+
+function glTicketAvatarNode(role) {
+  const wrap = document.createElement('div');
+  wrap.className = 'ai-msg-avatar ' + (role === 'user' ? 'user' : 'bot');
+  if (role === 'user') {
+    const avatar = state.userAuth?.avatar_url || '';
+    if (avatar && typeof isSafeUrl === 'function' && isSafeUrl(avatar)) {
+      const img = document.createElement('img');
+      img.src = avatar;
+      img.alt = '';
+      wrap.append(img);
+      return wrap;
+    }
+    const name = String(state.sessionUser?.name || '我').trim();
+    wrap.textContent = name.slice(0, 1) || '我';
+    return wrap;
+  }
+  wrap.textContent = '提';
+  return wrap;
+}
+
+function glTicketAttachmentNodes(entries) {
+  if (!Array.isArray(entries) || !entries.length) return null;
+  const wrap = document.createElement('div');
+  wrap.className = 'ai-msg-attachments';
+  for (const entry of entries) {
+    const file = entry?.file;
+    if (!file) continue;
+    const card = document.createElement('div');
+    card.className = 'ai-msg-att-card';
+    if (entry.preview) {
+      const open = document.createElement('button');
+      open.type = 'button';
+      open.className = 'ticket-image-preview';
+      open.setAttribute('aria-label', '预览 ' + file.name);
+      open.dataset.imgUrl = entry.preview;
+      open.dataset.imgName = file.name;
+      const img = document.createElement('img');
+      img.src = entry.preview;
+      img.alt = '';
+      open.append(img);
+      card.append(open);
+    }
+    const meta = document.createElement('div');
+    meta.className = 'ai-msg-att-meta';
+    const nm = document.createElement('span');
+    nm.className = 'ai-msg-att-name';
+    nm.textContent = file.name + ' · ' + formatTicketFileSize(file.size);
+    meta.append(nm);
+    if (entry.preview) {
+      const btn = document.createElement('button');
+      btn.type = 'button';
+      btn.className = 'ai-msg-att-link ticket-image-preview';
+      btn.dataset.imgUrl = entry.preview;
+      btn.dataset.imgName = file.name;
+      btn.textContent = '查看大图';
+      meta.append(btn);
+    } else if (file.type?.startsWith('text/') || /\.(txt|log|md|csv|json)$/i.test(file.name)) {
+      const btn = document.createElement('button');
+      btn.type = 'button';
+      btn.className = 'ai-msg-att-link';
+      btn.textContent = '查看内容';
+      btn.addEventListener('click', () => void glPreviewTicketText(file));
+      meta.append(btn);
+    } else if (typeof URL?.createObjectURL === 'function') {
+      const a = document.createElement('a');
+      a.className = 'ai-msg-att-link';
+      a.href = URL.createObjectURL(file);
+      a.download = file.name;
+      a.textContent = '下载附件';
+      meta.append(a);
+    }
+    card.append(meta);
+    wrap.append(card);
+  }
+  return wrap.children.length ? wrap : null;
+}
+
+function glTicketSummaryNode(opts) {
+  const updated = Array.isArray(opts?.updated) ? opts.updated : [];
+  const response = opts?.response;
+  const evidence = Array.isArray(opts?.evidence) ? opts.evidence.filter(item => typeof item?.title === 'string' && item.title.trim()) : [];
+  const warnings = Array.isArray(response?.warnings)
+    ? response.warnings.map(w => w?.message).filter(m => typeof m === 'string' && m.trim())
+    : [];
+  const hasReady = response && (response.ready_to_submit === true || response.ready_to_submit === false);
+  if (!updated.length && !warnings.length && !hasReady && !evidence.length) return null;
+
+  const box = document.createElement('div');
+  box.className = 'ticket-chat-summary';
+  if (updated.length) {
+    const row = document.createElement('div');
+    row.className = 'ticket-chat-changes';
+    const lbl = document.createElement('span');
+    lbl.textContent = '已更新字段：';
+    row.append(lbl);
+    for (const name of updated) {
+      const chip = document.createElement('span');
+      chip.className = 'ticket-chat-chip';
+      chip.textContent = name;
+      row.append(chip);
+    }
+    box.append(row);
+  }
+  if (hasReady || warnings.length) {
+    const status = document.createElement('div');
+    status.className = 'ticket-chat-status' + (response?.ready_to_submit === true ? ' is-ready' : (warnings.length || response?.ready_to_submit === false ? ' is-warn' : ''));
+    const lines = [...warnings];
+    if (response?.ready_to_submit === true) lines.push('AI 校验已通过，请核对右侧草稿后确认保存。');
+    else if (response?.ready_to_submit === false) lines.unshift('AI 校验提示仍需补充或确认。');
+    for (const line of lines) {
+      const p = document.createElement('div');
+      p.textContent = line;
+      status.append(p);
+    }
+    box.append(status);
+  }
+  if (evidence.length) {
+    const ev = document.createElement('div');
+    ev.className = 'ticket-chat-evidence';
+    const title = document.createElement('div');
+    title.className = 'ticket-chat-evidence-title';
+    title.textContent = '相似记录依据';
+    ev.append(title, ...evidence.map(glTicketSource));
+    box.append(ev);
+  }
+  return box;
+}
+
+function glTicketChat(role, text, opts = {}) {
   const box = document.getElementById('glAssistChat');
+  glTicketWelcome(false);
+
   const row = document.createElement('div');
   row.className = 'ai-form-message ' + role;
+  const avatar = glTicketAvatarNode(role);
+  const main = document.createElement('div');
+  main.className = 'ai-msg-main';
   const who = document.createElement('span');
   who.className = 'ai-msg-role';
-  who.textContent = role === 'user' ? '我' : 'AI';
+  who.textContent = role === 'user' ? (state.sessionUser?.name || '我') : '提单助手';
+  const bubble = document.createElement('div');
+  bubble.className = 'ai-msg-bubble';
+
+  if (role !== 'user' && typeof opts?.thinking === 'string' && opts.thinking.trim()) {
+    const details = document.createElement('details');
+    details.className = 'ticket-thinking';
+    details.open = true;
+    const sum = document.createElement('summary');
+    sum.textContent = '提单助手思考过程';
+    const body = document.createElement('div');
+    body.className = 'ticket-thinking-body';
+    body.textContent = opts.thinking.trim();
+    details.append(sum, body);
+    bubble.append(details);
+  }
+
   const message = document.createElement('div');
-  message.textContent = text;
-  row.append(who, message);
+  message.className = 'ai-msg-text';
+  message.textContent = text || '';
+  bubble.append(message);
+
+  const attNodes = glTicketAttachmentNodes(opts?.attachments);
+  if (attNodes) bubble.append(attNodes);
+
+  const summaryNode = glTicketSummaryNode(opts);
+  if (summaryNode) bubble.append(summaryNode);
+
+  main.append(who, bubble);
+  row.append(avatar, main);
   box.append(row);
   box.scrollTop = box.scrollHeight;
   return row;
@@ -9628,6 +9800,7 @@ function glTicketChat(role, text) {
 
 function glTicketShowQuestions(row, questions, draft, request) {
   const inputs = new Map(glTicketFields().map(input => [input.dataset.gleditName, input]));
+  const target = row.querySelector?.('.ai-msg-bubble') || row;
   for (const question of questions) {
     if (typeof question?.message !== 'string' || !question.message.trim()) continue;
     const field = draft.fields.get(question.field);
@@ -9652,7 +9825,7 @@ function glTicketShowQuestions(row, questions, draft, request) {
         block.append(button);
       }
     }
-    row.append(block);
+    target.append(block);
   }
   row.parentElement.scrollTop = row.parentElement.scrollHeight;
 }
@@ -9739,7 +9912,8 @@ async function glAssistEdit({message = '', retry = false} = {}) {
   draft.failedTurn?.retryButton?.remove();
   draft.failedTurn = null;
   if (!retry) {
-    turn.row = glTicketChat('user', turn.message);
+    const sentEntries = pending.length ? pending : (!draft.lastReply && glEditState.files.length ? [...glEditState.files] : []);
+    turn.row = glTicketChat('user', text, {attachments: sentEntries});
     if (!message) composer.value = '';
   }
   turn.error?.remove();
@@ -9752,7 +9926,8 @@ async function glAssistEdit({message = '', retry = false} = {}) {
   draft.request = request;
   glTicketControls(draft);
   glRenderTicketResult({}, []);
-  setStatusMessage('glAssistStatus', '正在整理草稿…');
+  setStatusMessage('glAssistStatus', '提单助手正在思考…');
+  const thinkingRow = glTicketChat('assistant', '正在结合描述、附件与历史记录思考并整理表单…');
   try {
     let result;
     try {
@@ -9763,6 +9938,7 @@ async function glAssistEdit({message = '', retry = false} = {}) {
     }
     const {response, historyContent, conflict} = result;
     if (!glTicketInScope(draft) || draft.request !== request) return;
+    if (thinkingRow.parentElement) thinkingRow.remove();
     turn.deliveryUnknown = !draft.legacy;
     if (!response || (!draft.legacy && (
         (response.client_turn_id && response.client_turn_id !== request.clientTurnID) ||
@@ -9799,19 +9975,26 @@ async function glAssistEdit({message = '', retry = false} = {}) {
       const changes = response.field_changes;
       const updated = glTicketApplyChanges(draft, request, changes && typeof changes === 'object' ? changes : {});
       const reply = typeof response.reply === 'string' && response.reply.trim() ? response.reply : '已分析本轮补充。';
-      const row = glTicketChat('assistant', reply);
+      const evidence = Array.isArray(response.evidence) ? response.evidence : [];
+      const summaryResp = draft.manualFields.size ? {...response, ready_to_submit: null} : response;
+      const row = glTicketChat('assistant', reply, {
+        thinking: response.thinking,
+        updated,
+        response: summaryResp,
+        evidence,
+      });
       draft.lastReply = reply;
       glTicketShowQuestions(row, Array.isArray(response.questions) ? response.questions : [], draft, request);
-      const evidence = Array.isArray(response.evidence) ? response.evidence : [];
-      glRenderTicketResult(draft.manualFields.size ? {...response, ready_to_submit: null} : response, evidence);
+      glRenderTicketResult(summaryResp, evidence);
       glTicketMoveAttachments(pending);
-      setStatusMessage('glAssistStatus', updated.length ? '已更新 ' + updated.length + ' 个字段，请核对。' : '');
+      setStatusMessage('glAssistStatus', updated.length ? '已更新 ' + updated.length + ' 个字段，请核对右侧草稿。' : '');
     }
     if (draft.legacy) {
       draft.history.push({role: 'user', content: turn.message}, {role: 'assistant', content: historyContent});
       draft.history = draft.history.slice(-18);
     }
   } catch (error) {
+    if (thinkingRow.parentElement) thinkingRow.remove();
     if (!glTicketInScope(draft) || draft.request !== request) return;
     const checkServer = turn.deliveryUnknown && !!(draft.id || turn.retryRequest?.clientTurnID);
     const message = (error.message || '发送失败') + (turn.deliveryUnknown
@@ -9819,6 +10002,7 @@ async function glAssistEdit({message = '', retry = false} = {}) {
     glTicketShowTurnError(draft, turn, message, checkServer);
     setStatusMessage('glAssistStatus', '');
   } finally {
+    if (thinkingRow.parentElement) thinkingRow.remove();
     if (glTicketInScope(draft) && draft.request === request) {
       draft.request = null;
       glTicketControls(draft);
@@ -10016,7 +10200,7 @@ function bindGenericLists() {
     editBody?.addEventListener(type, event => glConfirmTicketField(event.target.closest('[data-gledit-name]')));
   }
   document.getElementById('glAssistText')?.addEventListener('keydown', event => {
-    if (event.key === 'Enter' && (event.metaKey || event.ctrlKey) && !event.isComposing) {
+    if (event.key === 'Enter' && !event.shiftKey && !event.isComposing) {
       event.preventDefault();
       void glAssistEdit();
     }

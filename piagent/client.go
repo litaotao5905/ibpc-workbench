@@ -75,6 +75,7 @@ type RunRequest struct {
 // RunResult is returned when Pi Agent completes.
 type RunResult struct {
 	Text           string
+	Thinking       string
 	FinishReason   string
 	ToolCallsCount int
 }
@@ -412,6 +413,7 @@ func (r *Runner) Run(ctx context.Context, req RunRequest) (RunResult, error) {
 	var out struct {
 		OK             bool   `json:"ok"`
 		Text           string `json:"text"`
+		Thinking       string `json:"thinking"`
 		FinishReason   string `json:"finish_reason"`
 		ToolCallsCount int    `json:"tool_calls_count"`
 		Error          string `json:"error"`
@@ -431,6 +433,7 @@ func (r *Runner) Run(ctx context.Context, req RunRequest) (RunResult, error) {
 	}
 	return RunResult{
 		Text:           out.Text,
+		Thinking:       out.Thinking,
 		FinishReason:   out.FinishReason,
 		ToolCallsCount: out.ToolCallsCount,
 	}, nil

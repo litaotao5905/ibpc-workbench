@@ -16,21 +16,26 @@ var errTicketModelOutput = errors.New("提单助手未返回有效的 JSON 对�
 
 // Keep a single format retry inside the reserved turn and its existing deadline.
 func runTicketJSON[T any](ctx context.Context, run func(context.Context, PiAgentRequest) (piagent.RunResult, error), req PiAgentRequest, decode func(string) (T, error)) (T, error) {
+	val, _, err := runTicketJSONWithThinking(ctx, run, req, decode)
+	return val, err
+}
+
+func runTicketJSONWithThinking[T any](ctx context.Context, run func(context.Context, PiAgentRequest) (piagent.RunResult, error), req PiAgentRequest, decode func(string) (T, error)) (T, string, error) {
 	var zero T
 	for attempt := 0; attempt < 2; attempt++ {
 		if err := ctx.Err(); err != nil {
-			return zero, err
+			return zero, "", err
 		}
 		result, err := run(ctx, req)
 		if err != nil {
-			return zero, err
+			return zero, "", err
 		}
 		if value, err := decode(result.Text); err == nil {
-			return value, nil
+			return value, strings.TrimSpace(result.Thinking), nil
 		}
 		req.SystemPrompt += ticketJSONRetryPrompt
 	}
-	return zero, errTicketModelOutput
+	return zero, "", errTicketModelOutput
 }
 
 func decodeTicketIntent(text string) (string, error) {

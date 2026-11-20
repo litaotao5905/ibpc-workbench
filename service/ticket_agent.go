@@ -487,6 +487,54 @@ func (s *WorkbenchService) runTicketTurn(ctx context.Context, user *model.Workbe
 		if searchWarning != nil {
 			res.Warnings = append(res.Warnings, *searchWarning)
 		}
+		res.Thinking = buildTicketThinking(fresh, proposal, req.Message, len(files), changes, res.Questions, res.Warnings, res.Evidence, res.ReadyToSubmit)
 		return withTicketTurn(res, turnID, draft.completeTurn(turnID, TicketTurnApplied, warnings...)), true, nil
 	})
+}
+
+func buildTicketThinking(scope ticketScope, proposal ticketProposal, message string, fileCount int, changes map[string]string, questions []TicketQuestion, warnings []TicketWarning, evidence []TicketEvidence, ready bool) string {
+	if t := strings.TrimSpace(proposal.Thinking); t != "" {
+		return t
+	}
+	var steps []string
+	var inputs []string
+	if strings.TrimSpace(message) != "" {
+		inputs = append(inputs, "问题描述")
+	}
+	if fileCount > 0 {
+		inputs = append(inputs, fmt.Sprintf("%d 个附件", fileCount))
+	}
+	if len(inputs) == 0 {
+		inputs = append(inputs, "当前表单上下文")
+	}
+	steps = append(steps, fmt.Sprintf("1. 理解输入：已结合%s解析「%s」共 %d 个可编辑字段的填报要求。", strings.Join(inputs, "与"), scope.list.Name, len(scope.orderedFields)))
+	if len(evidence) > 0 {
+		steps = append(steps, fmt.Sprintf("2. 检索相似记录：命中 %d 条可参考的历史记录，用于辅助字段归类与核对。", len(evidence)))
+	} else {
+		steps = append(steps, "2. 检索相似记录：当前无强匹配历史记录，直接按清单字段定义整理。")
+	}
+	if len(changes) > 0 {
+		names := make([]string, 0, len(changes))
+		for k := range changes {
+			names = append(names, k)
+		}
+		slices.Sort(names)
+		steps = append(steps, fmt.Sprintf("3. 字段填充与校验：已更新「%s」等 %d 个字段；%s", strings.Join(names, "、"), len(changes), ticketThinkingOutcome(questions, warnings, ready)))
+	} else {
+		steps = append(steps, fmt.Sprintf("3. 字段填充与校验：本轮未新增自动改写字段；%s", ticketThinkingOutcome(questions, warnings, ready)))
+	}
+	return strings.Join(steps, "\n")
+}
+
+func ticketThinkingOutcome(questions []TicketQuestion, warnings []TicketWarning, ready bool) string {
+	if len(warnings) > 0 {
+		return fmt.Sprintf("发现 %d 条校验提示需核对。", len(warnings))
+	}
+	if len(questions) > 0 {
+		return fmt.Sprintf("仍有 %d 项信息待补充或确认。", len(questions))
+	}
+	if ready {
+		return "必填及格式校验已通过，可核对后保存。"
+	}
+	return "可继续补充或直接手动微调后保存。"
 }

@@ -289,7 +289,22 @@ function seedHistoryMessages(history, modelId) {
 }
 
 function extractAssistantResult(messages) {
-  if (!Array.isArray(messages)) return { text: "", finishReason: "", error: "" };
+  if (!Array.isArray(messages)) return { text: "", thinking: "", finishReason: "", error: "" };
+  const thinkingParts = [];
+  for (const m of messages) {
+    if (m?.role !== "assistant") continue;
+    if (typeof m.reasoning_content === "string" && m.reasoning_content.trim()) {
+      thinkingParts.push(m.reasoning_content.trim());
+    }
+    if (Array.isArray(m.content)) {
+      for (const b of m.content) {
+        if (b?.type === "thinking") {
+          const t = typeof b.thinking === "string" ? b.thinking : (typeof b.text === "string" ? b.text : "");
+          if (t.trim()) thinkingParts.push(t.trim());
+        }
+      }
+    }
+  }
   for (let i = messages.length - 1; i >= 0; i--) {
     const m = messages[i];
     if (m?.role === "assistant") {
@@ -297,12 +312,13 @@ function extractAssistantResult(messages) {
         ? m.content.filter((b) => b?.type === "text" && typeof b.text === "string").map((b) => b.text)
         : [];
       const text = textParts.join("").trim();
+      const thinking = thinkingParts.join("\n\n").trim();
       const finishReason = m.stopReason || "";
       const error = m.stopReason === "error" ? (m.errorMessage || "model request failed") : "";
-      return { text, finishReason, error };
+      return { text, thinking, finishReason, error };
     }
   }
-  return { text: "", finishReason: "", error: "" };
+  return { text: "", thinking: "", finishReason: "", error: "" };
 }
 
 async function handleRun(req, res, body) {
@@ -428,7 +444,7 @@ async function handleRun(req, res, body) {
   const { session } = await createAgentSession({
     cwd: process.cwd(),
     model,
-    thinkingLevel: "off",
+    thinkingLevel: body.no_thinking ? "off" : "low",
     modelRuntime,
     resourceLoader,
     noTools: "builtin",
@@ -475,6 +491,7 @@ async function handleRun(req, res, body) {
     res.end(JSON.stringify({
       ok: true,
       text: out.text,
+      thinking: out.thinking,
       finish_reason: out.finishReason,
       tool_calls_count: toolCallsCount,
     }));

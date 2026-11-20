@@ -6,7 +6,7 @@
   <meta name="format-detection" content="telephone=no">
   <meta name="theme-color" content="#F3F4F6">
   <title>iBPC 开发工作台 - 百胜集团人才发展与蓝筹数字化系统</title>
-  <link rel="stylesheet" href="/style.css?v=20261120r4">
+  <link rel="stylesheet" href="/style.css?v=20261120r5">
   <link rel="stylesheet" href="/mobile.css?v=20261115q78b">
   <link rel="stylesheet" href="/project-memory.css?v=1">
   <link rel="stylesheet" href="/insights.css?v=20261115compact2">
@@ -1178,12 +1178,17 @@
       </header>
       <div class="ai-form-layout">
         <section class="ai-form-conversation" aria-label="AI 填单对话">
-          <h4>AI 智能填单</h4>
+          <h4>提单助手</h4>
           <div id="glAssistBox" class="ai-assist-box">
-            <div id="glAssistChat" class="ai-form-chat" role="log" aria-live="polite" data-empty-hint="描述要提交的事项，或粘贴、拖入截图。可以继续补充信息和纠正草稿。"></div>
+            <div id="glAssistWelcome" class="ai-ticket-welcome">
+              <div class="ai-ticket-welcome-badge">提</div>
+              <div class="ai-ticket-welcome-title">提单助手</div>
+              <div>在下方输入问题描述或粘贴/拖入截图，我来帮你提取字段、检索相似记录并整理草稿。</div>
+            </div>
+            <div id="glAssistChat" class="ai-form-chat" role="log" aria-live="polite" hidden></div>
             <div class="ai-assist-composer">
               <div id="glAssistPendingPreviews" class="gl-attachment-previews gl-pending-previews" hidden></div>
-              <textarea id="glAssistText" rows="3" maxlength="8000" aria-label="描述事项或继续补充" placeholder="描述事项、补充或纠正，可粘贴截图（⌘/Ctrl + Enter 发送）"></textarea>
+              <textarea id="glAssistText" rows="3" maxlength="8000" aria-label="描述事项或继续补充" placeholder="描述事项、补充或纠正，可粘贴或拖入截图（Enter 发送，Shift + Enter 换行）"></textarea>
               <p id="glAssistStatus" role="status"></p>
               <div class="ai-assist-toolbar">
                 <div id="glAssistDrop" class="ai-assist-attach">
@@ -1197,9 +1202,11 @@
           </div>
         </section>
         <section class="ai-form-fields" aria-label="提单草稿">
-          <h4>提单草稿</h4>
+          <div class="ai-fields-head">
+            <h4>提单草稿</h4>
+            <p id="glTicketReview" role="status"></p>
+          </div>
           <p id="glTicketCoverage" class="text-weak"></p>
-          <p id="glTicketReview" role="status"></p>
           <section id="glTicketValidation" aria-label="校验结果" hidden></section>
           <section id="glTicketEvidence" aria-label="依据引用" hidden></section>
           <div id="glEditBody"></div>
@@ -1351,7 +1358,7 @@
   </div>
   <script src="/ticket-assistant.js?v=20261119ticket2"></script>
   <script src="/project-memory.js?v=1"></script>
-  <script src="/app.js?v=20261120r4"></script>
+  <script src="/app.js?v=20261120r5"></script>
   <script src="/insights.js?v=20261115compact2"></script>
   <script src="/mobile.js?v=20261115q78b"></script>
   <dialog id="convSnapshotDialog" class="snap-dialog" aria-labelledby="convSnapshotTitle">
