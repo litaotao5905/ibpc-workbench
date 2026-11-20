@@ -6,7 +6,7 @@
   <meta name="format-detection" content="telephone=no">
   <meta name="theme-color" content="#F3F4F6">
   <title>iBPC 开发工作台 - 百胜集团人才发展与蓝筹数字化系统</title>
-  <link rel="stylesheet" href="/style.css?v=20261120r5">
+  <link rel="stylesheet" href="/style.css?v=20261120r6">
   <link rel="stylesheet" href="/mobile.css?v=20261115q78b">
   <link rel="stylesheet" href="/project-memory.css?v=1">
   <link rel="stylesheet" href="/insights.css?v=20261115compact2">
@@ -1193,10 +1193,16 @@
               <div class="ai-assist-toolbar">
                 <div id="glAssistDrop" class="ai-assist-attach">
                   <input type="file" id="glAssistFiles" multiple hidden>
-                  <button type="button" class="btn btn-secondary btn-sm" id="glAssistBrowse">添加附件</button>
-                  <span class="ai-assist-hint">最多 5 个，共 20 MB</span>
+                  <button type="button" class="ai-pill-attach" id="glAssistBrowse" title="添加附件（支持粘贴或拖拽）">
+                    <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="m21.44 11.05-9.19 9.19a6 6 0 0 1-8.49-8.49l8.57-8.57A4 4 0 1 1 18 8.84l-8.59 8.57a2 2 0 0 1-2.83-2.83l8.49-8.48"/></svg>
+                    <span>添加附件</span>
+                  </button>
+                  <span class="ai-assist-hint">最多 5 个 · 20 MB</span>
                 </div>
-                <button type="button" class="btn btn-primary btn-sm" id="glAssistRun">发送</button>
+                <button type="button" class="ai-pill-send" id="glAssistRun">
+                  <span>发送</span>
+                  <svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M12 19V5"/><path d="m5 12 7-7 7 7"/></svg>
+                </button>
               </div>
             </div>
           </div>
@@ -1204,7 +1210,10 @@
         <section class="ai-form-fields" aria-label="提单草稿">
           <div class="ai-fields-head">
             <h4>提单草稿</h4>
-            <p id="glTicketReview" role="status"></p>
+            <div class="ai-fields-head-actions">
+              <p id="glTicketReview" role="status"></p>
+              <button type="button" id="glTicketConfirmAll" class="btn-link gl-confirm-all" hidden>一键确认</button>
+            </div>
           </div>
           <p id="glTicketCoverage" class="text-weak"></p>
           <section id="glTicketValidation" aria-label="校验结果" hidden></section>
@@ -1358,7 +1367,7 @@
   </div>
   <script src="/ticket-assistant.js?v=20261119ticket2"></script>
   <script src="/project-memory.js?v=1"></script>
-  <script src="/app.js?v=20261120r5"></script>
+  <script src="/app.js?v=20261120r6"></script>
   <script src="/insights.js?v=20261115compact2"></script>
   <script src="/mobile.js?v=20261115q78b"></script>
   <dialog id="convSnapshotDialog" class="snap-dialog" aria-labelledby="convSnapshotTitle">

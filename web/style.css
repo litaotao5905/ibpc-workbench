@@ -3210,11 +3210,11 @@ body:not(.is-project-mgr) .project-mgr-only { display: none !important; }
 .ai-form-message.user { background: #e8efff; margin-left: 24px; }
 .ai-form-message.assistant { margin-right: 24px; }
 #glAssistStatus { min-height: 1.5em; }
-/* AI 智能填单：对话区浅灰展示 + 下方纯白输入区明确分层，按正常对话呈现 */
-#glEditDrawer .ai-form-conversation { gap: 10px; }
-.ai-assist-box { flex: 1; min-height: 0; display: flex; flex-direction: column; border: 1px solid #dce3ee; border-radius: 12px; background: #f3f6fb; overflow: hidden; transition: border-color .15s, box-shadow .15s; }
-.ai-assist-box.is-dragover { border-color: var(--primary, #2563eb); background: #eef4ff; box-shadow: 0 0 0 3px rgba(37, 99, 235, .12); }
-.ai-assist-box .ai-form-chat { padding: 14px; min-height: 140px; display: flex; flex-direction: column; gap: 12px; background: #f3f6fb; }
+/* AI 智能填单：Apple 风格浅灰对话区 + 悬浮圆角纯白输入胶囊 */
+#glEditDrawer .ai-form-conversation { gap: 10px; background: #f5f5f7; }
+.ai-assist-box { flex: 1; min-height: 0; display: flex; flex-direction: column; border: 1px solid rgba(15, 23, 42, .08); border-radius: 16px; background: #f5f5f7; overflow: hidden; transition: border-color .18s ease, box-shadow .18s ease; }
+.ai-assist-box.is-dragover { border-color: rgba(0, 122, 255, .55); background: #eef4ff; box-shadow: 0 0 0 3px rgba(0, 122, 255, .12); }
+.ai-assist-box .ai-form-chat { padding: 14px 14px 8px; min-height: 140px; display: flex; flex-direction: column; gap: 12px; background: transparent; }
 .ai-ticket-welcome { margin: auto; max-width: 340px; text-align: center; padding: 18px 16px; border-radius: 12px; background: rgba(255, 255, 255, .75); border: 1px dashed #d6dfec; color: var(--text-2, #475569); font-size: 13px; line-height: 1.65; pointer-events: none; user-select: none; }
 .ai-ticket-welcome[hidden], .ai-assist-box .ai-form-chat[hidden] { display: none; }
 .ai-ticket-welcome-badge { display: inline-flex; align-items: center; justify-content: center; width: 34px; height: 34px; border-radius: 10px; background: linear-gradient(135deg, #2563eb, #6366f1); color: #fff; font-weight: 700; font-size: 14px; margin-bottom: 8px; }
@@ -3253,16 +3253,27 @@ body:not(.is-project-mgr) .project-mgr-only { display: none !important; }
 .ticket-chat-status.is-warn { background: #fffbeb; border-color: #fde68a; color: #92400e; }
 .ticket-chat-evidence { padding: 6px 8px; border-radius: 7px; background: #f8fafc; border: 1px solid #e2e8f0; }
 .ticket-chat-evidence-title { font-weight: 600; color: #334155; margin-bottom: 4px; }
-.ai-assist-composer { border-top: 1px solid #dce3ee; background: #fff; padding: 10px 12px; display: flex; flex-direction: column; gap: 6px; box-shadow: 0 -2px 8px rgba(15, 23, 42, .03); }
-.ai-assist-composer:focus-within { box-shadow: inset 0 0 0 1.5px var(--primary, #2563eb); }
+.ai-assist-composer { margin: 4px 10px 10px; border: 1px solid rgba(15, 23, 42, .10); border-radius: 16px; background: #fff; padding: 10px 12px 9px; display: flex; flex-direction: column; gap: 6px; box-shadow: 0 2px 10px rgba(15, 23, 42, .05); transition: border-color .18s ease, box-shadow .18s ease; }
+.ai-assist-composer:focus-within { border-color: rgba(0, 122, 255, .55); box-shadow: 0 4px 14px rgba(0, 122, 255, .10), 0 0 0 3px rgba(0, 122, 255, .12); }
 .ai-assist-composer .gl-pending-previews:not([hidden]) { margin: 0; }
-.ai-form-layout .ai-assist-composer textarea { border: 0; outline: 0; box-shadow: none; resize: none; padding: 4px 2px; min-height: 60px; max-height: 180px; background: transparent; font: inherit; line-height: 1.6; color: var(--text, #0f172a); }
-.ai-assist-toolbar { display: flex; flex-wrap: wrap; align-items: center; justify-content: space-between; gap: 8px; }
+.ai-form-layout .ai-assist-composer textarea { border: 0; outline: 0; box-shadow: none; resize: none; padding: 2px 2px 4px; min-height: 54px; max-height: 170px; background: transparent; font: inherit; font-size: 13.5px; line-height: 1.55; color: var(--text, #0f172a); }
+.ai-form-layout .ai-assist-composer textarea::placeholder { color: #94a3b8; }
+.ai-assist-toolbar { display: flex; flex-wrap: wrap; align-items: center; justify-content: space-between; gap: 8px; padding-top: 4px; border-top: 1px solid rgba(15, 23, 42, .05); }
 .ai-assist-attach { display: flex; flex-wrap: wrap; align-items: center; gap: 8px; }
 .ai-assist-attach[hidden] { display: none; }
-.ai-assist-hint { font-size: 12px; color: var(--text-3, #8b95a5); }
-#glAssistBox #glAssistStatus { min-height: 0; margin: 0; font-size: 12px; overflow-wrap: anywhere; }
+.ai-pill-attach { display: inline-flex; align-items: center; gap: 5px; height: 28px; padding: 0 10px; border-radius: 999px; border: 1px solid rgba(15, 23, 42, .08); background: #f8fafc; color: #334155; font-size: 12px; font-weight: 500; cursor: pointer; transition: background .15s ease, border-color .15s ease; }
+.ai-pill-attach:hover { background: #eff6ff; border-color: rgba(0, 122, 255, .28); color: #007aff; }
+.ai-pill-send { display: inline-flex; align-items: center; justify-content: center; gap: 4px; height: 28px; padding: 0 13px; border-radius: 999px; border: 0; background: #007aff; color: #fff; font-size: 12px; font-weight: 600; cursor: pointer; box-shadow: 0 1px 3px rgba(0, 122, 255, .28); transition: background .15s ease, opacity .15s ease, transform .1s ease; }
+.ai-pill-send:hover:not(:disabled) { background: #0066d6; }
+.ai-pill-send:active:not(:disabled) { transform: scale(.97); }
+.ai-pill-send:disabled { opacity: .45; cursor: not-allowed; box-shadow: none; }
+.ai-assist-hint { font-size: 11px; color: #94a3b8; }
+#glAssistBox #glAssistStatus { min-height: 0; margin: 0; font-size: 12px; overflow-wrap: anywhere; color: #64748b; }
 .ai-assist-toolbar #glAssistRun { flex: 0 0 auto; }
+.ai-fields-head-actions { display: flex; align-items: center; gap: 8px; flex-wrap: wrap; }
+.gl-confirm-all { font-size: 12px; font-weight: 600; color: #007aff; }
+.gl-confirm-all[hidden] { display: none; }
+#glEditBody .form-group.is-pending { border-color: #fcd34d; background: #fffdf7; }
 .ticket-question, .ticket-turn-error { margin-top: 8px; font-size: 13px; }
 .ticket-question button, .ticket-turn-error button { margin: 4px 6px 0 0; white-space: normal; text-align: left; }
 .ticket-turn-error { color: var(--danger-text, #b91c1c); }

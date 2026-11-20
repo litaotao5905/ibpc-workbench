@@ -268,16 +268,17 @@ test('20261119089: New conversation dispatch activates waiting card across 0-mes
 });
 
 test('HTML & CSS wiring and cache-bust version tags', () => {
-  assert.match(html, /\/style\.css\?v=20261120r5/);
-  assert.match(html, /\/app\.js\?v=20261120r5/);
+  assert.match(html, /\/style\.css\?v=20261120r6/);
+  assert.match(html, /\/app\.js\?v=20261120r6/);
   for (const id of ['glStatusTabs', 'glBtnFilter', 'glFilterBadge', 'glFilterPop', 'glActiveFilters', 'glAssistWelcome']) {
     assert.ok(html.includes(`id="${id}"`), `missing #${id} in web/index.html`);
   }
   assert.match(css, /\.gl-filter-pop\s*\{/);
   assert.match(css, /@media\s*\(max-width:\s*768px\)[\s\S]*\.gl-filter-pop\s*\{/);
-  // 20261120111: Enter shortcut & 提单助手 branding/thinking/attachments wiring
+  // 20261120111: Enter shortcut & 提单助手 branding/collapsed thinking/attachments wiring
   assert.match(app, /who\.textContent = role === 'user' \? .* : '提单助手'/);
   assert.match(app, /sum\.textContent = '提单助手思考过程'/);
+  assert.match(app, /details\.open = false/);
   assert.match(app, /if \(event\.key === 'Enter' && !event\.shiftKey && !event\.isComposing\)/);
   assert.equal(html.includes('data-empty-hint='), false);
 });

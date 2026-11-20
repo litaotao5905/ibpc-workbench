@@ -9387,10 +9387,25 @@ function glRenderTicketReview(draft) {
   document.getElementById('glTicketReview').textContent = summary.length
     ? summary.join(' · ') + '。保存前请核对表单。'
     : '可直接编辑字段，核对后确认保存。';
+  const confirmAllBtn = document.getElementById('glTicketConfirmAll');
+  if (confirmAllBtn) confirmAllBtn.hidden = pending === 0 || glEditState.saving;
+}
+
+function glConfirmAllTicketFields() {
+  const draft = glEditState.draft;
+  if (!glTicketInScope(draft) || glEditState.saving) return;
+  for (const input of glTicketFields()) {
+    const field = draft.fields.get(input.dataset.gleditName);
+    if (field && field.status === 'pending') {
+      glConfirmTicketField(input, true);
+    }
+  }
 }
 
 function glRenderTicketField(input, field) {
-  const meta = input.closest('.form-group').querySelector('.ticket-field-meta');
+  const group = input.closest('.form-group');
+  group?.classList?.toggle?.('is-pending', field.status === 'pending');
+  const meta = group.querySelector('.ticket-field-meta');
   const children = [];
   if (field.status) {
     const status = document.createElement('span');
@@ -9770,7 +9785,7 @@ function glTicketChat(role, text, opts = {}) {
   if (role !== 'user' && typeof opts?.thinking === 'string' && opts.thinking.trim()) {
     const details = document.createElement('details');
     details.className = 'ticket-thinking';
-    details.open = true;
+    details.open = false;
     const sum = document.createElement('summary');
     sum.textContent = '提单助手思考过程';
     const body = document.createElement('div');
@@ -10195,6 +10210,7 @@ function bindGenericLists() {
     } catch (err) { showToast(err.message, 'error'); }
   });
   document.getElementById('glAssistRun')?.addEventListener('click', () => void glAssistEdit());
+  document.getElementById('glTicketConfirmAll')?.addEventListener('click', glConfirmAllTicketFields);
   const editBody = document.getElementById('glEditBody');
   for (const type of ['input', 'change']) {
     editBody?.addEventListener(type, event => glConfirmTicketField(event.target.closest('[data-gledit-name]')));
