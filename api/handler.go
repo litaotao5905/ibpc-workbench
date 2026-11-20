@@ -544,7 +544,7 @@ func (h *Handler) serviceError(w http.ResponseWriter, status int, prefix string,
 	if feishu.IsMissingScopeError(err) {
 		msg := "当前飞书个人授权缺少所需权限，请点击重新授权后再试"
 		if strings.Contains(err.Error(), "im:resource") || strings.Contains(err.Error(), "上传图片") {
-			msg = "当前飞书个人授权缺少图片上传权限（im:resource:upload），请点击重新授权后再试"
+			msg = "当前飞书个人授权缺少图片上传权限（im:resource），请点击重新授权后再试"
 		}
 		h.json(w, http.StatusUnauthorized, map[string]interface{}{
 			"code":      codeNeedAuth,
