@@ -22,6 +22,7 @@ body.has-no-project .sidebar-menu [data-view="project-memory"] { display: none; 
 }
 
 .memory-toolbar { justify-content: space-between; gap: 12px; margin-bottom: 16px; }
+.memory-policy { margin: 0 0 12px; color: var(--text-2); font-size: 13px; line-height: 1.5; }
 .memory-tabs {
   padding: 3px;
   border-radius: 999px;

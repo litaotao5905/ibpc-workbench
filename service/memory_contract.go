@@ -145,39 +145,72 @@ func memoryProjectGate(p *model.Project, u *model.WorkbenchUser, feature MemoryF
 type MemoryKind string
 
 const (
-	MemoryResolution  MemoryKind = "resolution"
-	MemoryDecision    MemoryKind = "decision"
-	MemoryAcceptance  MemoryKind = "acceptance"
-	MemoryTerminology MemoryKind = "terminology"
-	MemoryCommonField MemoryKind = "common_field"
-	MemoryDraft       MemoryKind = "draft"
+	MemoryResolution         MemoryKind = "resolution"
+	MemoryDecision           MemoryKind = "decision"
+	MemoryAcceptance         MemoryKind = "acceptance"
+	MemoryStandard           MemoryKind = "standard"
+	MemoryArchitecture       MemoryKind = "architecture"
+	MemoryRule               MemoryKind = "rule"
+	MemoryLesson             MemoryKind = "lesson"
+	MemoryTerminology        MemoryKind = "terminology"
+	MemoryCommonField        MemoryKind = "common_field"
+	MemoryDraft              MemoryKind = "draft"
+	MemoryPreference         MemoryKind = "preference"
+	MemoryHabit              MemoryKind = "habit"
+	MemoryOutputFormat       MemoryKind = "output_format"
+	MemoryPersonalBackground MemoryKind = "background"
 )
 
 type MemoryStatus string
 
 const (
-	MemoryCandidate MemoryStatus = "candidate"
-	MemoryTrusted   MemoryStatus = "trusted"
-	MemoryWithdrawn MemoryStatus = "withdrawn"
+	MemoryCandidate   MemoryStatus = "candidate"
+	MemoryTrusted     MemoryStatus = "trusted"
+	MemoryWithdrawn   MemoryStatus = "withdrawn"
+	MemoryReturned    MemoryStatus = "returned"
+	MemoryNeedsReview MemoryStatus = "needs_review"
+	MemoryInvalid     MemoryStatus = "invalid"
 )
 
 type ProjectMemory struct {
-	ID           string             `json:"id"`
-	Version      uint64             `json:"version"`
-	Kind         MemoryKind         `json:"kind"`
-	Status       MemoryStatus       `json:"status"`
-	Text         string             `json:"text"`
-	Dependencies []MemoryDependency `json:"dependencies"`
-	ProposedBy   string             `json:"proposed_by"`
-	ReviewedBy   string             `json:"reviewed_by,omitempty"`
-	UpdatedAt    time.Time          `json:"updated_at"`
+	ID             string             `json:"id"`
+	Version        uint64             `json:"version"`
+	Kind           MemoryKind         `json:"kind"`
+	Status         MemoryStatus       `json:"status"`
+	Text           string             `json:"text"`
+	Dependencies   []MemoryDependency `json:"dependencies"`
+	ProposedBy     string             `json:"proposed_by"`
+	ReviewedBy     string             `json:"reviewed_by,omitempty"`
+	UpdatedAt      time.Time          `json:"updated_at"`
+	IdempotencyKey string             `json:"idempotency_key,omitempty"`
+	Trigger        string             `json:"trigger,omitempty"`
 }
 
 type MemoryProposal struct {
-	Kind    MemoryKind        `json:"kind"`
-	Text    string            `json:"text"`
-	Sources []MemorySourceRef `json:"sources"`
-	Version uint64            `json:"version,omitempty"`
+	Kind           MemoryKind        `json:"kind"`
+	Text           string            `json:"text"`
+	Sources        []MemorySourceRef `json:"sources"`
+	Version        uint64            `json:"version,omitempty"`
+	IdempotencyKey string            `json:"idempotency_key,omitempty"`
+	Trigger        string            `json:"trigger,omitempty"`
+}
+
+type MemoryCandidateRequest struct {
+	Trigger        string            `json:"trigger"`
+	Kind           MemoryKind        `json:"kind"`
+	Text           string            `json:"text"`
+	Sources        []MemorySourceRef `json:"sources"`
+	IdempotencyKey string            `json:"idempotency_key"`
+}
+
+type MemoryCandidateResult struct {
+	ProjectMemory
+	Deduplicated bool `json:"deduplicated"`
+}
+
+type PersonalMemoryPolicy struct {
+	AutoSuggest   bool         `json:"auto_suggest"`
+	AutoSaveKinds []MemoryKind `json:"auto_save_kinds"`
 }
 
 type PersonalMemory struct {
@@ -212,6 +245,7 @@ type MemoryReuseResult struct {
 	Partial           bool               `json:"partial"`
 	KnowledgeCoverage knowledge.Coverage `json:"knowledge_coverage"`
 	SourcesUnverified bool               `json:"sources_unverified"`
+	Failure           string             `json:"failure,omitempty"`
 }
 
 type MemoryTokenUsage struct {

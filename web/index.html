@@ -8,7 +8,7 @@
   <title>iBPC 开发工作台 - 百胜集团人才发展与蓝筹数字化系统</title>
   <link rel="stylesheet" href="/style.css?v=20261120r7">
   <link rel="stylesheet" href="/mobile.css?v=20261115q78b">
-  <link rel="stylesheet" href="/project-memory.css?v=20261120r8">
+  <link rel="stylesheet" href="/project-memory.css?v=20261120r9">
   <link rel="stylesheet" href="/insights.css?v=20261115compact2">
   <link rel="icon" type="image/png" sizes="32x32" href="/favicon-yumchina.png?v=20261102yum">
   <link rel="icon" type="image/png" sizes="64x64" href="/icons/icon-64.png?v=20261102yum">
@@ -639,12 +639,16 @@
               <label class="memory-filter">状态<select data-memory-filter>
                 <option value="all">全部</option>
                 <option value="candidate">待审核</option>
+                <option value="returned">已退回</option>
                 <option value="trusted">已确认</option>
+                <option value="needs_review">需复核</option>
+                <option value="invalid">已失效</option>
               </select></label>
               <button class="btn btn-secondary" type="button" data-memory-action="refresh" disabled>刷新</button>
               <button class="btn btn-primary" type="button" data-memory-action="new" disabled>提交候选记忆</button>
             </div>
           </div>
+          <p class="memory-policy" data-memory-policy hidden>个人记忆默认先给出建议，确认后才保存。低风险类型可以单独开启自动保存，不会进入项目共享记忆。</p>
           <p class="memory-status" data-memory-status role="status" aria-live="polite"></p>
           <div class="memory-list" data-memory-list></div>
         </div>
@@ -1363,7 +1367,7 @@
     </button>
   </div>
   <script src="/ticket-assistant.js?v=20261119ticket2"></script>
-  <script src="/project-memory.js?v=1"></script>
+  <script src="/project-memory.js?v=202611209"></script>
   <script src="/app.js?v=20261120r7"></script>
   <script src="/insights.js?v=20261115compact2"></script>
   <script src="/mobile.js?v=20261115q78b"></script>

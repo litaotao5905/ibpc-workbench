@@ -58,7 +58,7 @@ func (s *MemoryService) Reuse(ctx context.Context, who Actor, feature MemoryFeat
 		Knowledge: []MemoryEvidence{}, Trusted: []TrustedMemory{}, KnowledgeCoverage: knowledge.CoveragePartial,
 	}
 	candidates := s.trustedReuseCandidates(work, who, data, query)
-	matched, proved, unverified, err := s.verifyTrustedReuse(work, who, feature, gateway, candidates, limit)
+	matched, proved, unverified, stale, err := s.verifyTrustedReuse(work, who, feature, gateway, candidates, limit)
 	if err != nil {
 		return MemoryReuseResult{}, err
 	}
@@ -115,6 +115,16 @@ func (s *MemoryService) Reuse(ctx context.Context, who Actor, feature MemoryFeat
 				return ErrMemoryDenied
 			}
 		}
+		for _, item := range stale {
+			prev, ok := data.Project[item.ID]
+			if !ok || prev.Version != item.Version || prev.Status != MemoryTrusted {
+				continue
+			}
+			prev.Status, prev.UpdatedAt = MemoryNeedsReview, s.now()
+			data.Project[item.ID] = prev
+			out.Failure = QueryVersionChanged
+			s.audit(data, who, feature, MemoryAuditEvent{Action: "needs_review", MemoryID: prev.ID, Version: prev.Version})
+		}
 		for _, item := range currentProjectItems(*data, matched) {
 			if !memoryDependenciesMatch(item.Dependencies, proved) {
 				out.SourcesUnverified = true
@@ -169,12 +179,13 @@ func (s *MemoryService) trustedReuseCandidates(ctx context.Context, who Actor, d
 
 // Check another batch only when an unavailable dependency leaves room in the
 // result. Each attempt is scoped to the current reuse request.
-func (s *MemoryService) verifyTrustedReuse(ctx context.Context, who Actor, feature MemoryFeature, gateway knowledge.Searcher, candidates []ProjectMemory, limit int) ([]ProjectMemory, map[MemorySourceRef]MemoryEvidence, bool, error) {
+func (s *MemoryService) verifyTrustedReuse(ctx context.Context, who Actor, feature MemoryFeature, gateway knowledge.Searcher, candidates []ProjectMemory, limit int) ([]ProjectMemory, map[MemorySourceRef]MemoryEvidence, bool, []ProjectMemory, error) {
 	_, live := gateway.(memoryKnowledgeGateway)
 	budget := memoryReuseSourceLimit
 	matched := make([]ProjectMemory, 0, limit)
 	proved := make(map[MemorySourceRef]MemoryEvidence)
 	attempted := make(map[MemorySourceRef]bool)
+	var stale []ProjectMemory
 	unverified := false
 	for len(candidates) > 0 && len(matched) < limit {
 		count := min(len(candidates), limit-len(matched))
@@ -191,7 +202,7 @@ func (s *MemoryService) verifyTrustedReuse(ctx context.Context, who Actor, featu
 		}
 		fresh, err := s.proveSources(ctx, who, feature, gateway, refs, live, &budget)
 		if err != nil && !errors.Is(err, context.DeadlineExceeded) {
-			return nil, nil, false, err
+			return nil, nil, false, nil, err
 		}
 		for ref, evidence := range fresh {
 			proved[ref] = evidence
@@ -201,10 +212,42 @@ func (s *MemoryService) verifyTrustedReuse(ctx context.Context, who Actor, featu
 				matched = append(matched, item)
 			} else {
 				unverified = true
+				if memoryVersionChanged(item, proved) && memoryStillCovers(item.Text, item.Dependencies, proved) {
+					stale = append(stale, item)
+				}
 			}
 		}
 	}
-	return matched, proved, unverified, nil
+	return matched, proved, unverified, stale, nil
+}
+
+func memoryStillCovers(text string, deps []MemoryDependency, proved map[MemorySourceRef]MemoryEvidence) bool {
+	excerpts := make([]string, 0, len(deps))
+	for _, dep := range deps {
+		got, ok := proved[dep.MemorySourceRef]
+		if !ok {
+			return false
+		}
+		excerpts = append(excerpts, strings.TrimSpace(got.Text))
+	}
+	return memoryExcerptsMatch(text, excerpts)
+}
+
+func memoryVersionChanged(item ProjectMemory, proved map[MemorySourceRef]MemoryEvidence) bool {
+	if len(item.Dependencies) == 0 {
+		return false
+	}
+	changed := false
+	for _, dep := range item.Dependencies {
+		got, ok := proved[dep.MemorySourceRef]
+		if !ok {
+			return false
+		}
+		if got.Version != dep.Version {
+			changed = true
+		}
+	}
+	return changed
 }
 
 func (s *MemoryService) discoverReuse(ctx context.Context, who Actor, feature MemoryFeature, gateway knowledge.Searcher, query string, limit int, liveGateway bool) ([]MemoryEvidence, knowledge.Coverage, bool) {

@@ -16,9 +16,7 @@ func (s *MemoryService) SavePersonal(ctx context.Context, who Actor, id string, 
 	if _, err := s.authorizedGateway(); err != nil {
 		return PersonalMemory{}, err
 	}
-	switch in.Kind {
-	case MemoryTerminology, MemoryCommonField, MemoryDraft:
-	default:
+	if !validPersonalKind(in.Kind) {
 		return PersonalMemory{}, ErrMemoryInvalid
 	}
 	if in.TTLSeconds < 0 || in.TTLSeconds > maxPersonalMemoryTTLSeconds ||

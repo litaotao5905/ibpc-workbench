@@ -1,11 +1,19 @@
 'use strict';
 
 const projectMemory = (() => {
-  const projectKinds = {resolution: '解决方案', decision: '项目决策', acceptance: '验收标准'};
-  const personalKinds = {draft: '草稿', terminology: '术语', common_field: '常用字段'};
+  const projectKinds = {
+    resolution: '解决方案', decision: '项目决策', acceptance: '验收标准', standard: '项目规范',
+    architecture: '技术架构', rule: '业务规则', lesson: '经验教训',
+  };
+  const personalKinds = {
+    preference: '个人偏好', habit: '工作习惯', output_format: '输出格式', terminology: '常用术语',
+    common_field: '常用字段', background: '个人背景', draft: '草稿',
+  };
   const sourceKinds = {list: '飞书清单', docx: '飞书云文档', wiki: '飞书 Wiki 节点', project_background: '项目背景文件', conversation: '群会话消息'};
   const recordKinds = new Set(['list', 'conversation']);
-  const statusLabels = {candidate: '待审核', trusted: '已确认'};
+  const statusLabels = {
+    candidate: '待审核', trusted: '已确认', returned: '已退回', needs_review: '需复核', invalid: '已失效',
+  };
   const timeout = 30000;
 
   function validID(value) {
@@ -81,7 +89,9 @@ const projectMemory = (() => {
   function canAct(scope, mode, action, item) {
     if (mode === 'personal') return ['create', 'edit', 'delete'].includes(action);
     return action === 'create' || (scope.canManage === true && !!item && (
-      action === 'edit' || action === 'delete' || (action === 'confirm' && item.status === 'candidate')
+      action === 'edit' || action === 'delete' || (action === 'confirm' && item.status === 'candidate') ||
+      (action === 'return' && item.status === 'candidate') ||
+      (action === 'invalidate' && ['trusted', 'needs_review', 'returned'].includes(item.status))
     ));
   }
 
@@ -212,6 +222,8 @@ const projectMemory = (() => {
           if (session.isCurrent(scope)) renderList();
         }, Math.min(next - now, 2147483647));
       }
+      const policy = root.querySelector('[data-memory-policy]');
+      if (policy) policy.hidden = !personal;
       const visible = personal ? rows : rows.filter(item => want === 'all' || item.status === want);
       add.textContent = personal ? '新建个人记忆' : '提交候选记忆';
       if (loaded && !visible.length) list.textContent = personal ? '当前项目还没有个人记忆。' : '当前筛选下没有可访问的记忆。';
@@ -293,7 +305,9 @@ const projectMemory = (() => {
       editor = null;
       const buttons = [];
       if (canAct(scope, mode, 'confirm', item)) buttons.push(action('确认候选', 'approve'));
+      if (canAct(scope, mode, 'return', item)) buttons.push(action('退回', 'return'));
       if (canAct(scope, mode, 'edit', item)) buttons.push(action('修改', 'edit'));
+      if (canAct(scope, mode, 'invalidate', item)) buttons.push(action('标记失效', 'invalidate'));
       if (canAct(scope, mode, 'delete', item)) buttons.push(action('撤销记忆', 'remove', 'memory-danger'));
       openPanel('项目记忆', '<p class="memory-detail-meta">' + projectKinds[item.kind] + ' · ' + statusLabels[item.status] +
         ' · 版本 ' + item.version + '</p><p class="memory-detail-text">' + escapeHTML(item.text) + '</p>' +
@@ -402,22 +416,25 @@ const projectMemory = (() => {
       const create = verb === 'create';
       const remove = verb === 'delete';
       const confirmItem = verb === 'confirm';
-      const path = create ? '' : '/' + encodeURIComponent(item.id) + (confirmItem ? '/confirm' : '');
+      const suffix = confirmItem ? '/confirm' : verb === 'return' ? '/return' : verb === 'invalidate' ? '/invalidate' : '';
+      const path = create ? '' : '/' + encodeURIComponent(item.id) + suffix;
       controls();
       showStatus('正在提交并核实权限…');
       try {
         const saved = await session.call(scope, mode, remove ? 'DELETE' : verb === 'edit' ? 'PUT' : 'POST', path, body);
         if (!active(job)) return;
+        const expected = confirmItem ? 'trusted' : verb === 'return' ? 'returned' : verb === 'invalidate' ? 'invalid' : 'candidate';
         if (!remove && (!validItem(mode, saved) ||
             (!create && (saved.id !== item.id || saved.version <= item.version)) ||
-            (mode === 'project' && saved.status !== (confirmItem ? 'trusted' : 'candidate')))) throw apiError();
+            (mode === 'project' && saved.status !== expected))) throw apiError();
         rows = rows.filter(row => row.id !== (remove ? item.id : saved.id));
         if (!remove) rows.unshift(saved);
         filter.value = 'all';
         clearPanel();
         renderList();
         showStatus(remove ? (mode === 'project' ? '记忆已撤销。' : '个人记忆已删除。')
-          : confirmItem ? '候选记忆已确认。' : mode === 'project' ? '候选已提交，等待审核。' : '个人记忆已保存。');
+          : confirmItem ? '候选记忆已确认。' : verb === 'return' ? '候选已退回。' : verb === 'invalidate' ? '记忆已失效，不再复用。'
+          : mode === 'project' ? '候选已提交，等待审核。' : '个人记忆已保存。');
       } catch (error) {
         if (!active(job)) return;
         const formError = panel.querySelector('[data-memory-form-error]');
@@ -454,6 +471,14 @@ const projectMemory = (() => {
         case 'refresh': void load(); break;
         case 'edit': if (canAct(scope, mode, 'edit', selected)) edit(selected); break;
         case 'approve': if (selected) void mutate('confirm', {version: selected.version}); break;
+        case 'return':
+          if (selected && canAct(scope, mode, 'return', selected)) void mutate('return', {version: selected.version});
+          break;
+        case 'invalidate':
+          if (selected && canAct(scope, mode, 'invalidate', selected) && confirm('标记这条记忆失效？失效后不能再作为有效规则复用。')) {
+            void mutate('invalidate', {version: selected.version});
+          }
+          break;
         case 'remove':
           if (selected && canAct(scope, mode, 'delete', selected) &&
               confirm(mode === 'personal' ? '删除这条个人记忆？' : '撤销这条项目记忆并清除正文？')) {

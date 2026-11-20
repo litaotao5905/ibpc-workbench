@@ -284,6 +284,18 @@ func (s *Store) TouchListSynced(id string, revision int64, at time.Time) error {
 	return s.saveListCacheLocked(id, &next)
 }
 
+// SetListCachePartial records whether the saved snapshot covers the whole list.
+func (s *Store) SetListCachePartial(id string, partial bool) error {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	if s.data.ListDefs[id] == nil || s.data.ListCaches[id] == nil {
+		return ErrListNotFound
+	}
+	next := *s.data.ListCaches[id]
+	next.Partial = partial
+	return s.saveListCacheLocked(id, &next)
+}
+
 func (s *Store) saveListCacheLocked(id string, next *model.ListCache) error {
 	if s.data.ListCaches == nil {
 		s.data.ListCaches = make(map[string]*model.ListCache)

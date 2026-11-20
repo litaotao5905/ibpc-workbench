@@ -30,6 +30,7 @@ type MemoryService struct {
 type memoryDiskState struct {
 	Project  map[string]ProjectMemory             `json:"project"`
 	Personal map[string]map[string]PersonalMemory `json:"personal"`
+	Policy   map[string]PersonalMemoryPolicy      `json:"policy,omitempty"`
 	Audit    MemoryAudit                          `json:"audit"`
 }
 

@@ -47,6 +47,8 @@ func (h *Handler) handleMemory(w http.ResponseWriter, r *http.Request) {
 		value, err = memoryProjectRequest(r, mem, who, parts[1:])
 	case "personal":
 		value, err = memoryPersonalRequest(r, mem, who, parts[1:])
+	case "candidates":
+		value, err = memoryCandidateRequest(r, mem, who, parts[1:])
 	case "audit":
 		if len(parts) != 1 {
 			err = service.ErrMemoryMissing
@@ -119,23 +121,31 @@ func memoryProjectRequest(r *http.Request, mem *service.MemoryService, who servi
 	}
 	id := path[0]
 	if len(path) == 2 {
-		if path[1] == "sources" {
+		switch path[1] {
+		case "sources":
 			if r.Method != http.MethodGet {
 				return nil, errMemoryMethod
 			}
 			return mem.ProjectItemSources(ctx, who, id)
-		}
-		if path[1] != "confirm" {
+		case "confirm", "return", "invalidate":
+			if r.Method != http.MethodPost {
+				return nil, errMemoryMethod
+			}
+			var in memoryVersionInput
+			if err := memoryDecode(r, &in); err != nil {
+				return nil, err
+			}
+			switch path[1] {
+			case "return":
+				return mem.ReturnCandidate(ctx, who, id, in.Version)
+			case "invalidate":
+				return mem.InvalidateMemory(ctx, who, id, in.Version)
+			default:
+				return mem.Review(ctx, who, id, in.Version)
+			}
+		default:
 			return nil, service.ErrMemoryMissing
 		}
-		if r.Method != http.MethodPost {
-			return nil, errMemoryMethod
-		}
-		var in memoryVersionInput
-		if err := memoryDecode(r, &in); err != nil {
-			return nil, err
-		}
-		return mem.Review(ctx, who, id, in.Version)
 	}
 
 	switch r.Method {
@@ -160,6 +170,20 @@ func memoryProjectRequest(r *http.Request, mem *service.MemoryService, who servi
 
 func memoryPersonalRequest(r *http.Request, mem *service.MemoryService, who service.Actor, path []string) (any, error) {
 	ctx := r.Context()
+	if len(path) == 1 && path[0] == "policy" {
+		switch r.Method {
+		case http.MethodGet:
+			return mem.PersonalPolicy(ctx, who)
+		case http.MethodPut:
+			var in service.PersonalMemoryPolicy
+			if err := memoryDecode(r, &in); err != nil {
+				return nil, err
+			}
+			return mem.SavePersonalPolicy(ctx, who, in)
+		default:
+			return nil, errMemoryMethod
+		}
+	}
 	if len(path) > 1 || (len(path) == 1 && path[0] == "") {
 		return nil, service.ErrMemoryMissing
 	}
@@ -185,6 +209,20 @@ func memoryPersonalRequest(r *http.Request, mem *service.MemoryService, who serv
 	default:
 		return nil, errMemoryMethod
 	}
+}
+
+func memoryCandidateRequest(r *http.Request, mem *service.MemoryService, who service.Actor, path []string) (any, error) {
+	if len(path) != 1 || path[0] != "generate" {
+		return nil, service.ErrMemoryMissing
+	}
+	if r.Method != http.MethodPost {
+		return nil, errMemoryMethod
+	}
+	var in service.MemoryCandidateRequest
+	if err := memoryDecode(r, &in); err != nil {
+		return nil, err
+	}
+	return mem.GenerateCandidate(r.Context(), who, in)
 }
 
 func memoryReuseRequest(r *http.Request, mem *service.MemoryService, who service.Actor, path []string) (any, error) {

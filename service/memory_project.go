@@ -12,9 +12,7 @@ func (s *MemoryService) Propose(ctx context.Context, who Actor, id string, in Me
 	if err := s.authorize(who, MemoryManageFeature, id != ""); err != nil {
 		return ProjectMemory{}, err
 	}
-	switch in.Kind {
-	case MemoryResolution, MemoryDecision, MemoryAcceptance:
-	default:
+	if !validProjectKind(in.Kind) || !validMemoryTrigger(in.Trigger) || (in.IdempotencyKey != "" && !safeMemoryID(in.IdempotencyKey)) {
 		return ProjectMemory{}, ErrMemoryInvalid
 	}
 	if len(in.Sources) == 0 || len(in.Sources) > memoryMaxDependencies || (id != "" && (!safeMemoryID(id) || in.Version == 0)) {
@@ -40,7 +38,7 @@ func (s *MemoryService) Propose(ctx context.Context, who Actor, id string, in Me
 		return ProjectMemory{}, ErrMemoryUnverified
 	}
 
-	next := ProjectMemory{ID: id, Kind: in.Kind, Status: MemoryCandidate, ProposedBy: who.OpenID, UpdatedAt: s.now()}
+	next := ProjectMemory{ID: id, Kind: in.Kind, Status: MemoryCandidate, ProposedBy: who.OpenID, UpdatedAt: s.now(), IdempotencyKey: in.IdempotencyKey, Trigger: in.Trigger}
 	var excerpts []string
 	for _, ref := range in.Sources {
 		evidence := sources[ref]
@@ -71,14 +69,27 @@ func (s *MemoryService) Propose(ctx context.Context, who Actor, id string, in Me
 		if creating && len(data.Project) >= memoryMaxItems {
 			return ErrMemoryCapacity
 		}
-		if (!creating && (!exists || prev.Version != in.Version || prev.Status == MemoryWithdrawn)) || (creating && exists) {
+		if (!creating && (!exists || prev.Version != in.Version || prev.Status == MemoryWithdrawn || prev.Status == MemoryInvalid)) || (creating && exists) {
 			return ErrMemoryConflict
+		}
+		if creating && in.IdempotencyKey != "" {
+			for _, item := range data.Project {
+				if item.IdempotencyKey == in.IdempotencyKey && item.Status != MemoryWithdrawn && item.Status != MemoryInvalid {
+					return ErrMemoryConflict
+				}
+			}
 		}
 		// A correction may add sources, but must retain every original
 		// dependency. Dropping an old dependency requires a new proposal.
 		for _, dep := range prev.Dependencies {
 			if !seen[dep.MemorySourceRef] {
 				return ErrMemoryInvalid
+			}
+		}
+		if !creating {
+			next.IdempotencyKey = prev.IdempotencyKey
+			if next.Trigger == "" {
+				next.Trigger = prev.Trigger
 			}
 		}
 		next.Version = prev.Version + 1
@@ -168,15 +179,37 @@ func (s *MemoryService) projectItem(ctx context.Context, who Actor, id string) (
 }
 
 func (s *MemoryService) canReadProjectItem(who Actor, item ProjectMemory) bool {
-	return item.Status == MemoryTrusted || (item.Status == MemoryCandidate &&
-		(item.ProposedBy == who.OpenID || s.authorize(who, MemoryManageFeature, true) == nil))
+	switch item.Status {
+	case MemoryTrusted:
+		return true
+	case MemoryCandidate, MemoryReturned, MemoryNeedsReview:
+		return item.ProposedBy == who.OpenID || s.authorize(who, MemoryManageFeature, true) == nil
+	default:
+		return false
+	}
 }
 
 func (s *MemoryService) projectItemProof(ctx context.Context, who Actor, item ProjectMemory) map[MemorySourceRef]MemoryEvidence {
 	if !s.canReadProjectItem(who, item) || !s.contentSafe(ctx, who, item.Text) {
 		return nil
 	}
-	return s.memoryDependencyProof(ctx, who, MemoryManageFeature, item.Dependencies)
+	if proof := s.memoryDependencyProof(ctx, who, MemoryManageFeature, item.Dependencies); proof != nil {
+		return proof
+	}
+	// A manager may open a review item after the source version changed, but
+	// reuse still refuses the old text until it is revised and confirmed.
+	if item.Status != MemoryNeedsReview || s.authorize(who, MemoryManageFeature, true) != nil {
+		return nil
+	}
+	refs := make([]MemorySourceRef, 0, len(item.Dependencies))
+	for _, dep := range item.Dependencies {
+		refs = append(refs, dep.MemorySourceRef)
+	}
+	verified, err := s.exactSources(ctx, who, MemoryManageFeature, refs)
+	if err != nil || len(verified) != len(item.Dependencies) {
+		return nil
+	}
+	return verified
 }
 
 func (s *MemoryService) projectItems(data memoryDiskState) []ProjectMemory {
@@ -280,7 +313,7 @@ func (s *MemoryService) Withdraw(ctx context.Context, who Actor, id string, vers
 		if !ok {
 			return ErrMemoryMissing
 		}
-		if item.Version != version || item.Status == MemoryWithdrawn {
+		if item.Version != version || item.Status == MemoryWithdrawn || item.Status == MemoryInvalid {
 			return ErrMemoryConflict
 		}
 		item.Status, item.Text, item.UpdatedAt = MemoryWithdrawn, "", s.now()
