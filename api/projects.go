@@ -2,11 +2,13 @@ package api
 
 import (
 	"encoding/json"
+	"errors"
 	"net/http"
 	"strings"
 
 	"ibpc-workbench/model"
 	"ibpc-workbench/service"
+	"ibpc-workbench/storage"
 )
 
 // handleProjects GET /api/projects 获取项目列表；POST /api/projects 新增或保存项目
@@ -28,6 +30,7 @@ func (h *Handler) handleProjects(w http.ResponseWriter, r *http.Request) {
 			project.GroupChatID, project.GroupName = h.svc.ProjectChat(project)
 			if !admin {
 				project.MemberIDs, project.AdminIDs, project.InsightMemberIDs = nil, nil, nil
+				project.MemberRoles = nil
 				project.AppToken, project.TableID, project.GroupChatID = "", "", ""
 				project.BitableSettings = nil
 			}
@@ -56,12 +59,17 @@ func (h *Handler) handleProjects(w http.ResponseWriter, r *http.Request) {
 		}
 		p := req.Project
 		user := userFrom(r)
+		var old *model.Project
+		if p.ID != "" {
+			old = h.svc.GetProject(p.ID)
+		}
 		if user == nil || (p.ID == "" && user.Role != model.RoleAdmin) ||
-			(p.ID != "" && !service.CanManageProject(h.svc.GetProject(p.ID), user)) {
+			(p.ID != "" && !service.CanManageProject(old, user)) {
 			h.error(w, http.StatusForbidden, "需要项目管理员权限")
 			return
 		}
-		if old := h.svc.GetProject(p.ID); p.ID != "" && old != nil {
+		if old != nil {
+			p.UpdatedAt = old.UpdatedAt
 			// Data-source edits use /api/project-config so role and source changes remain independent.
 			// 协同群首次关联后不可修改；尚未关联的项目允许补关联一次（由 SaveProject 校验）。
 			p.AppToken, p.TableID = old.AppToken, old.TableID
@@ -75,10 +83,18 @@ func (h *Handler) handleProjects(w http.ResponseWriter, r *http.Request) {
 			if p.AdminIDs == nil || user.Role != model.RoleAdmin {
 				p.AdminIDs = old.AdminIDs
 			}
+			if p.MemberRoles == nil {
+				p.MemberRoles = old.MemberRoles
+			}
 			// Dashboard access grants are managed only by the dedicated insight permission endpoint.
 			p.InsightMemberIDs = old.InsightMemberIDs
 		}
+		p.MemberRoles = sanitizeProjectMemberRoles(&p)
 		if err := h.svc.SaveProjectBackground(actor, &p, uploads, req.RemoveBackgroundIDs); err != nil {
+			if errors.Is(err, storage.ErrProjectChanged) {
+				h.error(w, http.StatusConflict, err.Error())
+				return
+			}
 			h.error(w, http.StatusBadRequest, err.Error())
 			return
 		}
@@ -86,6 +102,30 @@ func (h *Handler) handleProjects(w http.ResponseWriter, r *http.Request) {
 	default:
 		h.error(w, http.StatusMethodNotAllowed, "Method not allowed")
 	}
+}
+
+func sanitizeProjectMemberRoles(p *model.Project) map[string]string {
+	if len(p.MemberRoles) == 0 {
+		return nil
+	}
+	roles := make(map[string]string)
+	for _, id := range p.MemberIDs {
+		if id == "" {
+			continue
+		}
+		switch role := p.MemberRoles[id]; role {
+		case "member", "dev", "qa", "pm", "executive":
+			roles[id] = role
+		}
+	}
+	for _, id := range p.AdminIDs {
+		if id != "" && p.MemberRoles[id] == "admin" {
+			roles[id] = "admin"
+		} else {
+			delete(roles, id)
+		}
+	}
+	return roles
 }
 
 // handleProjectGlobalLinkAdd POST /api/projects/global-links (添加)

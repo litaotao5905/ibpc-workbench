@@ -2,6 +2,7 @@ package storage
 
 import (
 	"encoding/json"
+	"errors"
 	"fmt"
 	"log"
 	"maps"
@@ -20,6 +21,8 @@ type ProjectStore struct {
 	filePath string
 	projects map[string]*model.Project
 }
+
+var ErrProjectChanged = errors.New("项目已更新，请刷新后重试")
 
 func NewProjectStore(dataDir string) *ProjectStore {
 	ps := &ProjectStore{
@@ -79,6 +82,7 @@ func cloneProject(p *model.Project) *model.Project {
 	cp.GlobalLinks = slices.Clone(p.GlobalLinks)
 	cp.BackgroundFiles = slices.Clone(p.BackgroundFiles)
 	cp.MemberIDs = slices.Clone(p.MemberIDs)
+	cp.MemberRoles = maps.Clone(p.MemberRoles)
 	cp.AdminIDs = slices.Clone(p.AdminIDs)
 	cp.InsightMemberIDs = slices.Clone(p.InsightMemberIDs)
 	if p.BitableSettings != nil {
@@ -141,6 +145,10 @@ func (ps *ProjectStore) SaveProjectWithBackground(p *model.Project, edit Project
 		p.CreatedAt = now
 	}
 	prior := ps.projects[p.ID]
+	// Full-project writes based on a loaded project must not restore stale membership or grants.
+	if prior != nil && !p.UpdatedAt.IsZero() && !p.UpdatedAt.Equal(prior.UpdatedAt) {
+		return ErrProjectChanged
+	}
 	p.BackgroundFiles = nil
 	if prior != nil {
 		p.CreatedAt = prior.CreatedAt

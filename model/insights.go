@@ -24,9 +24,22 @@ type InsightCard struct {
 	EvidenceIDs []string  `json:"evidence_ids,omitempty"`
 }
 
+type InsightAction struct {
+	Tag         string   `json:"tag,omitempty"`
+	Tone        string   `json:"tone,omitempty"`
+	Title       string   `json:"title"`
+	Desc        string   `json:"desc,omitempty"`
+	Prompt      string   `json:"prompt,omitempty"`
+	EvidenceIDs []string `json:"evidence_ids,omitempty"`
+}
+
 type InsightAnswer struct {
 	Title       string            `json:"title"`
 	Summary     string            `json:"summary"`
+	HealthScore int               `json:"health_score,omitempty"`
+	HealthLevel string            `json:"health_level,omitempty"`
+	Headline    string            `json:"headline,omitempty"`
+	Actions     []InsightAction   `json:"actions,omitempty"`
 	Cards       []InsightCard     `json:"cards"`
 	FollowUps   []string          `json:"follow_ups,omitempty"`
 	Evidence    []InsightEvidence `json:"evidence,omitempty"`

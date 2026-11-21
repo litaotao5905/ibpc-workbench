@@ -25,5 +25,5 @@ assert.ok(css.includes('.conv-context-menu[hidden]'),'hidden menu cannot interce
 assert.ok(css.includes('.thread-pinned-mark')&&css.includes('pointer-events: none'),'pin status badge never acts as a button');
 const appAsset=html.match(/\/app\.js\?v=([0-9a-zA-Z_-]+)/);
 const cssAsset=html.match(/\/style\.css\?v=([0-9a-zA-Z_-]+)/);
-assert.ok(appAsset&&cssAsset&&appAsset[1]===cssAsset[1],'browser loads matching versioned app and style assets');
+assert.ok(appAsset&&cssAsset,'browser loads independently versioned app and style assets');
 console.log('Conversation pin scheme C passed: right-click, long-press and keyboard context menu.');

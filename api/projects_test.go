@@ -3,6 +3,7 @@ package api
 import (
 	"bytes"
 	"encoding/json"
+	"errors"
 	"net/http"
 	"net/http/httptest"
 	"testing"
@@ -289,5 +290,87 @@ func TestDefaultProject_UniformRulesAndMigration(t *testing.T) {
 	migrated := svc2.GetProject("default")
 	if !migrated.MembersManaged || len(migrated.MemberIDs) == 0 || migrated.Description != "面向百胜 iBPC 实施工程" || migrated.GroupChatID != "oc_test" {
 		t.Fatalf("启动迁移结果异常: %+v", migrated)
+	}
+}
+
+func TestProjectMemberRolesPersistenceAndACL(t *testing.T) {
+	h, mux, cfg, _ := newAuthStack(t, true)
+	systemAdmin := mockAdminCookie(t, mux)
+	manager := memberCookie(t, h, testMemberOne, "项目管理员")
+	member := memberCookie(t, h, testMemberTwo, "研发成员")
+	const outsider = "ou_unassigned"
+
+	save := func(cookie *http.Cookie, body map[string]any, wantStatus int) *httptest.ResponseRecorder {
+		t.Helper()
+		raw, err := json.Marshal(body)
+		if err != nil {
+			t.Fatal(err)
+		}
+		w := do(mux, http.MethodPost, "/api/projects", string(raw), cookie)
+		if w.Code != wantStatus {
+			t.Fatalf("save project: got %d, want %d: %s", w.Code, wantStatus, w.Body)
+		}
+		return w
+	}
+	save(systemAdmin, map[string]any{
+		"id": "default", "name": "百胜 iBPC",
+		"admin_ids": []string{testMemberOne}, "member_ids": []string{testMemberTwo},
+		"member_roles": map[string]string{testMemberOne: "admin", testMemberTwo: "dev", outsider: "qa"},
+	}, http.StatusOK)
+
+	save(manager, map[string]any{"id": "default", "name": "改名保留角色"}, http.StatusOK)
+	reloaded := storage.NewProjectStore(cfg.Snapshot().Server.DataDir).GetProject("default")
+	if len(reloaded.MemberRoles) != 2 || reloaded.MemberRoles[testMemberOne] != "admin" || reloaded.MemberRoles[testMemberTwo] != "dev" {
+		t.Fatalf("roles after an omitted update and disk reload: %+v", reloaded.MemberRoles)
+	}
+	projects := do(mux, http.MethodGet, "/api/projects", "", member)
+	if projects.Code != http.StatusOK || bytes.Contains(projects.Body.Bytes(), []byte("member_roles")) {
+		t.Fatalf("ordinary members must not receive the project role roster: %d %s", projects.Code, projects.Body)
+	}
+	save(member, map[string]any{"id": "default", "name": "未授权修改", "member_roles": map[string]string{testMemberTwo: "pm"}}, http.StatusForbidden)
+
+	for _, role := range []string{"qa", "pm", "executive", "member", "dev"} {
+		save(manager, map[string]any{
+			"id": "default", "name": "百胜 iBPC",
+			"admin_ids":    []string{testMemberTwo},
+			"member_roles": map[string]string{testMemberOne: "admin", testMemberTwo: role},
+		}, http.StatusOK)
+		p := h.svc.GetProject("default")
+		if service.ProjectMemberRole(p, testMemberTwo) != role || len(p.AdminIDs) != 1 || p.AdminIDs[0] != testMemberOne {
+			t.Fatalf("project manager must be able to assign %q without changing admins: %+v", role, p)
+		}
+	}
+	save(manager, map[string]any{
+		"id": "default", "name": "百胜 iBPC",
+		"member_ids":   []string{testMemberTwo, outsider},
+		"member_roles": map[string]string{testMemberOne: "admin", testMemberTwo: "admin", outsider: "superuser"},
+	}, http.StatusOK)
+	p := h.svc.GetProject("default")
+	if len(p.MemberRoles) != 1 || service.ProjectMemberRole(p, testMemberTwo) != "member" ||
+		service.CanManageProject(p, &model.WorkbenchUser{OpenID: testMemberTwo, Role: model.RoleMember}) {
+		t.Fatalf("invalid elevation or role survived: %+v", p)
+	}
+
+	save(systemAdmin, map[string]any{
+		"id": "default", "name": "百胜 iBPC",
+		"admin_ids": []string{testMemberTwo}, "member_ids": []string{testMemberOne},
+		"member_roles": map[string]string{testMemberOne: "qa", testMemberTwo: "admin"},
+	}, http.StatusOK)
+	if err := h.svc.SaveProject(service.Actor{OpenID: testMemberOne}, p); !errors.Is(err, storage.ErrProjectChanged) {
+		t.Fatalf("stale project write should not restore the previous admin roster: %v", err)
+	}
+	p = h.svc.GetProject("default")
+	if service.ProjectMemberRole(p, testMemberTwo) != "admin" || service.ProjectMemberRole(p, testMemberOne) != "qa" {
+		t.Fatalf("system admin's changes were lost: %+v", p)
+	}
+
+	save(systemAdmin, map[string]any{"id": "default", "name": "移除成员", "member_ids": []string{}}, http.StatusOK)
+	if p := h.svc.GetProject("default"); len(p.MemberRoles) != 1 || p.MemberRoles[testMemberTwo] != "admin" {
+		t.Fatalf("removed member's role should be discarded when the map is omitted: %+v", p.MemberRoles)
+	}
+	save(systemAdmin, map[string]any{"id": "default", "name": "清空角色映射", "member_roles": map[string]string{}}, http.StatusOK)
+	p = h.svc.GetProject("default")
+	if len(p.MemberRoles) != 0 || service.ProjectMemberRole(p, testMemberTwo) != "admin" {
+		t.Fatalf("empty role map must retain legacy admin ownership: %+v", p)
 	}
 }

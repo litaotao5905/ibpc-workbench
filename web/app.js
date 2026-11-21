@@ -1414,6 +1414,7 @@ function switchView(viewName, opts = {}) {
   if (viewName === 'system-settings' && state.sessionUser?.role !== 'admin') viewName = hasProjects ? 'tasks' : 'no-project';
   if (glEditState.listId && viewName !== 'list:' + glEditState.listId) glCloseEdit({scopeChanged: true});
   if (viewName !== 'project-memory') memoryWorkspace?.leave();
+  if (state.currentView === 'insights' && viewName !== 'insights' && typeof insightLeave === 'function') insightLeave();
   state.currentView = viewName;
   document.querySelectorAll('.sidebar-menu .nav-item').forEach(item => {
     item.classList.toggle('active', item.dataset.view === viewName);
@@ -11170,8 +11171,9 @@ async function pmRenderMembers() {
   intro.textContent = admin ? '只有工作台已开通的账号可以加入项目。项目管理员可维护本项目的成员、菜单与默认工作区。'
     : '只有工作台已开通的账号可以加入项目。设置项目管理员需系统管理员操作。';
   form.hidden = false;
-  document.getElementById('projMemberRole').disabled = !admin;
-  if (!admin) document.getElementById('projMemberRole').value = 'member';
+  const roleSelect = document.getElementById('projMemberRole');
+  roleSelect.querySelector('option[value="admin"]').disabled = !admin;
+  if (!admin && roleSelect.value === 'admin') roleSelect.value = 'member';
   const admins = p.admin_ids || [];
   const ids = [...admins, ...(p.member_ids || []).filter(id => !admins.includes(id))];
   pmRenderMemberOptions();
@@ -11179,19 +11181,29 @@ async function pmRenderMembers() {
   box.innerHTML = `<table class="member-table"><thead><tr><th>姓名</th><th>Open ID</th><th>角色</th><th>操作</th></tr></thead><tbody>
     ${ids.map(id => {
       const isAdmin = admins.includes(id);
+      const role = isAdmin ? 'admin' : p.member_roles?.[id] || 'member';
+      const options = [...roleSelect.options].map(option =>
+        `<option value="${escapeHTML(option.value)}"${option.value === role ? ' selected' : ''}${option.disabled ? ' disabled' : ''}>${escapeHTML(option.textContent)}</option>`).join('');
       return `<tr data-pm-member="${escapeHTML(id)}"><td>${escapeHTML(pmUserName(id) || '（未开通账号）')}</td><td><code>${escapeHTML(id)}</code></td>
-        <td><select class="form-select" data-pm-role${admin ? '' : ' disabled'}><option value="member"${isAdmin ? '' : ' selected'}>成员</option><option value="admin"${isAdmin ? ' selected' : ''}>项目管理员</option></select></td>
+        <td><select class="form-select" data-pm-role${!admin && isAdmin ? ' disabled' : ''}>${options}</select></td>
         <td><button type="button" class="btn btn-secondary btn-sm" data-pm-remove${!admin && isAdmin ? ' disabled title="项目管理员只能由系统管理员移除"' : ''}>移除</button></td></tr>`;
     }).join('')}
   </tbody></table>`;
 }
 
 function pmMemberLists(p, openId, role) {
-  const members = (p.member_ids || []).filter(id => id !== openId);
-  const admins = (p.admin_ids || []).filter(id => id !== openId);
-  if (role === 'admin') admins.push(openId);
-  else if (role === 'member') members.push(openId);
-  return { member_ids: members, admin_ids: admins };
+  const members = [...(p.member_ids || [])];
+  const admins = [...(p.admin_ids || [])];
+  const memberRoles = { ...p.member_roles };
+  const next = { member_ids: members, admin_ids: admins, member_roles: memberRoles };
+  if (!pmIsSystemAdmin() && (role === 'admin' || admins.includes(openId))) return next;
+  if (role === 'admin' || !role) next.member_ids = members.filter(id => id !== openId);
+  if (role !== 'admin') next.admin_ids = admins.filter(id => id !== openId);
+  if (role === 'admin' && !admins.includes(openId)) admins.push(openId);
+  if (role && role !== 'admin' && !members.includes(openId)) members.push(openId);
+  if (role) next.member_roles = { ...memberRoles, [openId]: role };
+  else delete memberRoles[openId];
+  return next;
 }
 
 async function pmAddMember(e) {
@@ -11225,7 +11237,9 @@ async function pmMemberTableAction(e) {
   if (!row || !p) return;
   const id = row.dataset.pmMember;
   if (e.type === 'change' && e.target.matches('[data-pm-role]')) {
-    await pmSaveProject(pmMemberLists(p, id, e.target.value), '角色已更新');
+    if (!await pmSaveProject(pmMemberLists(p, id, e.target.value), '角色已更新') && pmProject() === p) {
+      await pmRenderMembers();
+    }
     return;
   }
   if (e.type === 'click' && e.target.closest('[data-pm-remove]')) {

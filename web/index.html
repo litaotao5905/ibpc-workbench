@@ -9,7 +9,7 @@
   <link rel="stylesheet" href="/style.css?v=20261120r7">
   <link rel="stylesheet" href="/mobile.css?v=20261115q78b">
   <link rel="stylesheet" href="/project-memory.css?v=20261120r9">
-  <link rel="stylesheet" href="/insights.css?v=20261121fix110">
+  <link rel="stylesheet" href="/insights.css?v=20261121v2">
   <link rel="icon" type="image/png" sizes="32x32" href="/favicon-yumchina.png?v=20261102yum">
   <link rel="icon" type="image/png" sizes="64x64" href="/icons/icon-64.png?v=20261102yum">
   <link rel="icon" type="image/png" sizes="192x192" href="/icons/icon-192.png?v=20261102yum">
@@ -171,9 +171,13 @@
           <div class="ins-stage">
             <header class="ins-stage-header">
               <div class="ins-stage-heading">
-                <div class="ins-section-label">PROJECT INTELLIGENCE <span>· AI 洞察</span></div>
                 <h2>AI 项目洞察</h2>
                 <p id="insProjectName">当前项目</p>
+              </div>
+              <div id="insLensSwitcher" class="ins-lens-switcher" role="group" aria-label="分析视角">
+                <button type="button" data-ins-lens="exec" aria-pressed="false">👔 老板 / 高管</button>
+                <button type="button" data-ins-lens="pm" aria-pressed="false">📋 项目经理</button>
+                <button type="button" data-ins-lens="dev" aria-pressed="false">🛠 研发成员</button>
               </div>
               <div class="ins-stage-actions">
                 <span id="insUpdatedAt" class="ins-updated" aria-live="polite"></span>
@@ -184,34 +188,37 @@
             </header>
 
             <main id="insPrintable" class="ins-insights-main">
-              <div class="ins-report-intro">
-                <div>
-                  <span class="ins-eyebrow"><span class="ins-live-dot"></span> 根据本人数据权限实时生成</span>
-                  <h3 id="insReportTitle">项目概览与关键风险</h3>
-                  <p id="insReportLead">从项目清单与可访问资料生成动态看板，AI 按实际数据识别进度、风险及值得关注的问题。</p>
-                </div>
-                <span id="insReportTime" class="ins-report-time"></span>
-              </div>
               <div id="insDashboardLoading" class="ins-loading" role="status">
                 <span class="ins-loading-symbol" aria-hidden="true">✦</span>
                 <div><strong>正在读取项目数据</strong><p>仅会使用当前登录账号已获授权的内容</p></div>
               </div>
               <div id="insDashboard" class="ins-dashboard" hidden>
+                <section class="ins-hero ins-section" aria-labelledby="insReportTitle">
+                  <div class="ins-hero-meta">
+                    <span id="insReportLens"></span>
+                    <time id="insReportTime"></time>
+                  </div>
+                  <div id="insReportHealth" class="ins-hero-health" hidden></div>
+                  <h3 id="insReportTitle">项目概览</h3>
+                  <div id="insAISummary" class="ins-analysis-summary" hidden></div>
+                  <div id="insAIProgress" class="ins-ai-progress" role="status" hidden></div>
+                </section>
                 <section class="ins-section" aria-label="项目数据指标">
-                  <div class="ins-section-head"><h3>实时数据概览</h3><span>基于已授权清单的实际数据</span></div>
                   <div id="insOverviewMetrics" class="ins-metrics"></div>
                 </section>
-                <section class="ins-section" aria-label="项目清单分布">
-                  <div class="ins-section-head"><h3>项目数据分布</h3><span>各清单的可见记录规模与状态</span></div>
-                  <div id="insOverviewCharts" class="ins-overview-panels"></div>
-                </section>
-                <section class="ins-section" aria-label="AI 专项洞察">
-                  <div class="ins-section-head"><h3>AI 深度洞察</h3><span id="insAnalysisHint">自动识别值得关注的维度</span></div>
-                  <div id="insAIProgress" class="ins-ai-progress" role="status">✦ AI 正在结合当前数据分析趋势与风险…</div>
-                  <div id="insAISummary" class="ins-analysis-summary" hidden></div>
-                  <div id="insAICards" class="ins-cards"></div>
-                  <button id="insCardsExpand" type="button" class="ins-cards-toggle" aria-expanded="false" hidden>展开更多分析</button>
-                </section>
+                <div class="ins-bento">
+                  <div class="ins-bento-main">
+                    <section id="insOverviewCharts" class="ins-overview-panel" aria-label="当前视角的项目数据"></section>
+                    <section aria-label="AI 专项洞察">
+                      <div class="ins-section-head" id="insAnalysisHeading" hidden><h3>分析依据</h3></div>
+                      <div id="insAICards" class="ins-cards"></div>
+                    </section>
+                  </div>
+                  <aside class="ins-action-rail" aria-labelledby="insActionTitle">
+                    <h3 id="insActionTitle">优先行动</h3>
+                    <div id="insActions"></div>
+                  </aside>
+                </div>
                 <footer class="ins-report-footer">
                   <span>数据范围由登录账号及飞书源权限决定；AI 推断应结合原始记录复核。</span>
                   <span id="insDataNote">本页分析不保存历史记录</span>
@@ -1095,7 +1102,11 @@
                     </div>
                     <select id="projMemberRole" class="form-select">
                       <option value="member">成员</option>
-                      <option value="admin">项目管理员</option>
+                      <option value="dev">研发成员</option>
+                      <option value="qa">测试成员</option>
+                      <option value="pm">项目经理</option>
+                      <option value="executive">高管 / 老板</option>
+                      <option value="admin" disabled>项目管理员</option>
                     </select>
                     <button type="submit" class="btn btn-primary btn-sm">添加</button>
                   </form>
@@ -1368,8 +1379,8 @@
   </div>
   <script src="/ticket-assistant.js?v=20261119ticket2"></script>
   <script src="/project-memory.js?v=202611209"></script>
-  <script src="/app.js?v=20261120r7"></script>
-  <script src="/insights.js?v=20261121fix110"></script>
+  <script src="/app.js?v=20261121v2"></script>
+  <script src="/insights.js?v=20261121v2"></script>
   <script src="/mobile.js?v=20261115q78b"></script>
   <dialog id="convSnapshotDialog" class="snap-dialog" aria-labelledby="convSnapshotTitle">
     <div class="snap-dialog-head">
