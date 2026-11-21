@@ -271,8 +271,9 @@ function insRenderAICard(card,answer){
 }
 function insRenderAI(answer,question){
   INS.answer=answer;INS.question=question;
+  const cards=(Array.isArray(answer.cards)?answer.cards:[]).slice(0,8);
   insNode('insReportTitle').textContent=answer.title||'项目深度洞察';
-  insNode('insReportLead').textContent='AI 基于当前账号可见项目数据生成的分析卡片，可使用右下角入口改变分析焦点。';
+  insNode('insReportLead').textContent='AI 基于当前账号可见项目数据生成分析，可使用右下角入口改变分析焦点。';
   insNode('insAnalysisHint').textContent='当前关注：'+(question.length>64?question.slice(0,64)+'…':question);
   const summary=insNode('insAISummary');summary.replaceChildren();
   summary.classList.remove('ins-summary-collapsed');
@@ -291,7 +292,9 @@ function insRenderAI(answer,question){
   }
   summary.hidden=false;
   const host=insNode('insAICards');host.replaceChildren();
-  const cards=(Array.isArray(answer.cards)?answer.cards:[]).slice(0,8);
+  if(cards.length===0){
+    host.append(insEl('p','ins-cards-empty','AI 仅返回了分析摘要。可点击「刷新洞察」重试，或通过右下角「问 AI」提出具体问题。'));
+  }
   cards.forEach((card,i)=>{
     const tile=insRenderAICard(card,answer);
     if(i>=4)tile.classList.add('ins-card-extra');

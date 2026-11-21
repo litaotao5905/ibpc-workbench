@@ -28,6 +28,42 @@ func TestInsightEvidenceCannotBeInvented(t *testing.T){
  if len(ans.Evidence)!=1||len(ans.Cards[0].EvidenceIDs)!=1{t.Fatalf("unverified source survived: %+v",ans)}
  if ans.Evidence[0].RecordID!="record1"{t.Fatalf("wrong source: %+v",ans.Evidence[0])}
 }
+
+func TestInsightParseAnswer(t *testing.T) {
+	const structured = `{"title":"风险分析","summary":"发现 {待跟进} 事项","cards":[{"kind":"list","title":"风险","items":["可能延期"]}]}`
+	const fallback = "项目整体进展平稳，建议关注待办事项。"
+	cases := []struct {
+		name     string
+		raw      string
+		fallback bool
+	}{
+		{name: "plain JSON", raw: structured},
+		{name: "fenced JSON", raw: "```json\n" + structured + "\n```"},
+		{name: "JSON with surrounding prose", raw: "分析如下（参考 {草稿}）：\n" + structured + "\n以上为本轮分析。"},
+		{name: "fenced JSON with surrounding prose", raw: "输出格式示例：{}。分析结果如下：\n```json\n" + structured + "\n```\n以上为本轮分析。"},
+		{name: "fenced JSON followed by prose", raw: "~~~json\n" + structured + "\n~~~\n以上为本轮分析。"},
+		{name: "non-JSON fallback", raw: fallback, fallback: true},
+		{name: "malformed JSON fallback", raw: fallback + ` {"summary":`, fallback: true},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			answer, err := insightParseAnswer(tc.raw, nil)
+			if err != nil {
+				t.Fatal(err)
+			}
+			if tc.fallback {
+				if answer.Title != "AI 分析" || answer.Summary != tc.raw || answer.Cards == nil || len(answer.Cards) != 0 {
+					t.Fatalf("unexpected fallback: %+v", answer)
+				}
+				return
+			}
+			if answer.Title != "风险分析" || answer.Summary != "发现 {待跟进} 事项" || len(answer.Cards) != 1 || answer.Cards[0].Kind != "list" {
+				t.Fatalf("unexpected structured answer: %+v", answer)
+			}
+		})
+	}
+}
+
 func TestInsightToolSearchLimitedToProvidedSnapshot(t *testing.T){
  ds:=service.InsightDataset{ProjectID:"p1",Lists:[]service.InsightListSnapshot{
   {ID:"dev",Records:[]service.InsightRecord{{EvidenceID:"r:dev:1",Title:"任务一",Fields:map[string]string{"状态":"进行中"}}}},

@@ -136,11 +136,32 @@ func insightParseAnswer(raw string,allowed map[string]model.InsightEvidence)(mod
  raw=strings.TrimSpace(raw)
  if strings.HasPrefix(raw,"```") || strings.HasPrefix(raw,"~~~"){
   lines:=strings.Split(raw,"\n")
-  if len(lines)>2{raw=strings.Join(lines[1:len(lines)-1],"\n")}
+  if len(lines) > 2 && strings.TrimSpace(lines[len(lines)-1]) == raw[:3] {
+   raw = strings.TrimSpace(strings.Join(lines[1:len(lines)-1], "\n"))
+  }
  }
  var a model.InsightAnswer
- if err:=json.Unmarshal([]byte(raw),&a);err!=nil{
+ if !strings.HasPrefix(raw, "{") || json.Unmarshal([]byte(raw), &a) != nil {
   a=model.InsightAnswer{Title:"AI 分析",Summary:service.InsightTrimRunes(raw,3200),Cards:[]model.InsightCard{}}
+  // Decode one object at a time so prose and closing fences do not count as JSON.
+  for rest := raw; ; {
+   start := strings.IndexByte(rest, '{')
+   if start < 0 {
+    break
+   }
+   rest = rest[start:]
+   decoder := json.NewDecoder(strings.NewReader(rest))
+   var candidate model.InsightAnswer
+   if err := decoder.Decode(&candidate); err == nil {
+    if strings.TrimSpace(candidate.Summary) != "" {
+     a = candidate
+     break
+    }
+    rest = rest[int(decoder.InputOffset()):]
+   } else {
+    rest = rest[1:]
+   }
+  }
  }
  if strings.TrimSpace(a.Summary)==""{return a,errors.New("empty answer")}
  a.Title=service.InsightTrimRunes(a.Title,70)
