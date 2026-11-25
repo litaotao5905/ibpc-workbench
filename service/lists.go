@@ -35,18 +35,36 @@ type ListDefInput struct {
 	AllowDispatch  *bool   `json:"allow_dispatch"`
 }
 
-// listSyncState 清单同步单飞状态
+// listSyncState 清单同步单飞状态与失败退避冷却状态
 type listSyncState struct {
-	mu      sync.Mutex
-	running map[string]bool
-	done    map[string]chan struct{}
+	mu         sync.Mutex
+	running    map[string]bool
+	done       map[string]chan struct{}
+	failCount  map[string]int
+	nextAutoAt map[string]time.Time
 }
 
 func (s *WorkbenchService) listState() *listSyncState {
 	s.listInitOnce.Do(func() {
-		s.listSync = &listSyncState{running: map[string]bool{}, done: map[string]chan struct{}{}}
+		s.listSync = &listSyncState{
+			running:    map[string]bool{},
+			done:       map[string]chan struct{}{},
+			failCount:  map[string]int{},
+			nextAutoAt: map[string]time.Time{},
+		}
 	})
 	return s.listSync
+}
+
+func listSyncBackoff(fails int) time.Duration {
+	switch {
+	case fails <= 1:
+		return 2 * time.Minute
+	case fails == 2:
+		return 5 * time.Minute
+	default:
+		return 10 * time.Minute
+	}
 }
 
 // ListDefs 全部清单定义（按 order）
@@ -382,11 +400,20 @@ func (s *WorkbenchService) saveListSync(def model.ListDef, fields []model.ListFi
 
 func (s *WorkbenchService) saveListSyncIncremental(def model.ListDef, revision int64, changed bool, fields []model.ListField, records []model.ListRecord, err error) {
 	now := time.Now()
+	st := s.listState()
 	if err != nil {
+		st.mu.Lock()
+		st.failCount[def.ID]++
+		st.nextAutoAt[def.ID] = now.Add(listSyncBackoff(st.failCount[def.ID]))
+		st.mu.Unlock()
 		log.Printf("清单「%s」同步失败: %v", def.Name, err)
 		_ = s.store.SaveListError(def.ID, err.Error(), now)
 		return
 	}
+	st.mu.Lock()
+	delete(st.failCount, def.ID)
+	delete(st.nextAutoAt, def.ID)
+	st.mu.Unlock()
 	if !changed {
 		if err := s.store.TouchListSynced(def.ID, revision, now); err != nil {
 			log.Printf("清单「%s」刷新同步时间失败: %v", def.Name, err)
@@ -438,13 +465,21 @@ func (s *WorkbenchService) syncListRemote(def model.ListDef, openID string) {
 	})
 }
 
-// SyncAllLists 逐个触发全部清单同步（每个清单独立 goroutine，同一清单不并发）
+// SyncAllLists 逐个触发全部清单同步（每个清单独立 goroutine，同一清单不并发；连续失败清单进入退避冷却）
 func (s *WorkbenchService) SyncAllLists() {
 	if !s.cfg.Snapshot().Bitable.Enabled {
 		return
 	}
+	now := time.Now()
+	st := s.listState()
 	for _, d := range s.store.ListListDefs() {
 		if strings.TrimSpace(d.AppToken) == "" || strings.TrimSpace(d.TableID) == "" {
+			continue
+		}
+		st.mu.Lock()
+		nextAt := st.nextAutoAt[d.ID]
+		st.mu.Unlock()
+		if !nextAt.IsZero() && now.Before(nextAt) {
 			continue
 		}
 		s.TriggerListSync(d.ID, "")

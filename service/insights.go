@@ -23,7 +23,8 @@ import (
 const (
 	insightMaxSessions       = 30
 	insightMaxMessages       = 24
-	insightMaxRecordsPerList = 160
+	insightMaxRecordsPerList         = 160
+	insightMaxTemplateRecordsPerList = 2000
 	insightMaxConversations  = 60
 	insightMaxMessageExcerpt = 8
 )
@@ -31,8 +32,9 @@ const (
 var (
 	insightStoreMu        sync.Mutex
 	insightIDPattern      = regexp.MustCompile(`^ins_[a-f0-9]{24}$`)
-	insightCredentialLine = regexp.MustCompile(`(?i)(api[_ -]?key|access[_ -]?token|refresh[_ -]?token|password|secret|ssh[_ -]?key|私钥|密码|密钥|凭据)\s*[:=：]\s*\S+`)
-	insightRawToken       = regexp.MustCompile(`(?i)(gh[pousr]_[a-z0-9]{15,}|sk-[a-z0-9_-]{18,}|xox[baprs]-[a-z0-9-]{12,})`)
+	insightCredentialLine = regexp.MustCompile(`(?i)(api[_ -]?key|token|password|secret|ssh[_ -]?key|私钥|密码|密钥|凭据)["']?\s*[:=：]\s*(?:"(?:\\.|[^"\\\r\n])*"|'(?:\\.|[^'\\\r\n])*'|\S+)`)
+	insightRawToken       = regexp.MustCompile(`(?i)\b(?:gh[pousr]_[a-z0-9]{15,}|sk-[a-z0-9_-]{18,}|xox[baprs]-[a-z0-9-]{12,}|[ut]-[a-z0-9_-]{20,}|Bearer[ \t]+[a-z0-9._~+/-]+=*)`)
+	insightPrivateKey     = regexp.MustCompile(`(?s)-----BEGIN [A-Z0-9 ]*PRIVATE KEY-----.*?(?:-----END [A-Z0-9 ]*PRIVATE KEY-----|$)`)
 	insightSensitiveField = regexp.MustCompile(`(?i)(token|secret|password|credential|ssh|api.?key|密钥|密码|私钥|凭据|授权|账号|手机号|电话|邮箱|身份证|服务器|内网|host|connection|git|cookie|session|个人信息)`)
 	insightStatusField    = regexp.MustCompile(`(?i)(状态|进展|status|阶段)`)
 	insightDateField      = regexp.MustCompile(`(?i)(截止|计划完成|预计完成|开发完成时间|交付日期|deadline|due.?date)`)
@@ -48,6 +50,7 @@ type InsightBackgroundExcerpt struct {
 }
 type InsightRecord struct {
 	EvidenceID string            `json:"evidence_id"`
+	RecordID   string            `json:"record_id,omitempty"`
 	Title      string            `json:"title"`
 	Fields     map[string]string `json:"fields"`
 }
@@ -77,16 +80,18 @@ type InsightConversationSnapshot struct {
 	Excerpts   []string  `json:"recent_excerpts,omitempty"`
 }
 type InsightDataset struct {
-	ProjectID       string                        `json:"project_id"`
-	ProjectName     string                        `json:"project_name"`
-	ViewerName      string                        `json:"viewer_name"`
-	Description     string                        `json:"description"`
-	BackgroundFiles []string                      `json:"background_files"`
-	GeneratedAt     time.Time                     `json:"generated_at"`
-	Lists           []InsightListSnapshot         `json:"lists"`
-	Conversations   []InsightConversationSnapshot `json:"conversations"`
-	Evidence        []model.InsightEvidence       `json:"evidence"`
-	Warnings        []string                      `json:"warnings,omitempty"`
+	ProjectID           string                        `json:"project_id"`
+	ProjectName         string                        `json:"project_name"`
+	ViewerName          string                        `json:"viewer_name"`
+	Description         string                        `json:"description"`
+	BackgroundFiles     []string                      `json:"background_files"`
+	WorkspaceLinks      []InsightWorkspaceLinkSummary `json:"workspace_links"`
+	WorkspaceOAuthReady bool                          `json:"workspace_oauth_ready"`
+	GeneratedAt         time.Time                     `json:"generated_at"`
+	Lists               []InsightListSnapshot         `json:"lists"`
+	Conversations       []InsightConversationSnapshot `json:"conversations"`
+	Evidence            []model.InsightEvidence       `json:"evidence"`
+	Warnings            []string                      `json:"warnings,omitempty"`
 }
 
 func insightSafeText(raw string, maxRunes int) string {
@@ -94,8 +99,9 @@ func insightSafeText(raw string, maxRunes int) string {
 	if raw == "" {
 		return ""
 	}
-	raw = insightCredentialLine.ReplaceAllString(raw, "[敏感内容已隐藏]")
+	raw = insightPrivateKey.ReplaceAllString(raw, "[敏感内容已隐藏]")
 	raw = insightRawToken.ReplaceAllString(raw, "[敏感令牌已隐藏]")
+	raw = insightCredentialLine.ReplaceAllString(raw, "[敏感内容已隐藏]")
 	if maxRunes < 1 {
 		maxRunes = 180
 	}
@@ -209,12 +215,21 @@ func insightEvidenceKey(kind, listID, id string) string {
 
 // BuildInsightDatasetForViewer uses the viewer's authorized list view for the current project.
 func (s *WorkbenchService) BuildInsightDatasetForViewer(openID string, systemAdmin bool) (InsightDataset, error) {
+	return s.buildInsightDatasetForViewer(openID, systemAdmin, insightMaxRecordsPerList)
+}
+
+// BuildInsightTemplateDatasetForViewer returns the full authorized record set for sandbox templates (higher cap).
+func (s *WorkbenchService) BuildInsightTemplateDatasetForViewer(openID string, systemAdmin bool) (InsightDataset, error) {
+	return s.buildInsightDatasetForViewer(openID, systemAdmin, insightMaxTemplateRecordsPerList)
+}
+
+func (s *WorkbenchService) buildInsightDatasetForViewer(openID string, systemAdmin bool, maxRecordsPerList int) (InsightDataset, error) {
 	id := s.projectID
 	if id == "" {
 		id = "default"
 	}
 	project := s.GetProject(id)
-	d := InsightDataset{ProjectID: id, GeneratedAt: time.Now(), Lists: []InsightListSnapshot{}, Conversations: []InsightConversationSnapshot{}, Evidence: []model.InsightEvidence{}}
+	d := InsightDataset{ProjectID: id, GeneratedAt: time.Now(), Lists: []InsightListSnapshot{}, Conversations: []InsightConversationSnapshot{}, Evidence: []model.InsightEvidence{}, WorkspaceLinks: []InsightWorkspaceLinkSummary{}}
 	if project == nil {
 		return d, nil
 	}
@@ -227,6 +242,21 @@ func (s *WorkbenchService) BuildInsightDatasetForViewer(openID string, systemAdm
 	}
 	d.ProjectName = insightSafeText(project.Name, 90)
 	d.Description = insightSafeText(project.Description, 1700)
+	workspaceLinks := s.InsightWorkspaceLinksForViewer(openID)
+	if len(workspaceLinks) > 0 {
+		auth := s.accountStore.GetUserAuthByOpenID(openID)
+		for _, link := range workspaceLinks {
+			n := insightWorkspaceEntry(link)
+			d.WorkspaceLinks = append(d.WorkspaceLinks, InsightWorkspaceLinkSummary{
+				Source: insightSafeText(n.Source, 16), Kind: insightSafeText(n.Kind, 16), Token: n.Token, SpaceID: n.SpaceID,
+				ObjType: insightWorkspaceSafeText(n.ObjType, 32, auth), Name: insightWorkspaceSafeText(n.Name, 120, auth), Scope: n.Scope,
+			})
+		}
+		d.WorkspaceOAuthReady = s.insightWorkspaceAuthError(openID) == nil
+		if !d.WorkspaceOAuthReady {
+			d.Warnings = append(d.Warnings, fmt.Sprintf("全局/个人工作区已配置 %d 项资料，但当前账号飞书个人授权未完成或已过期，相关文件暂无法读取。请在个人设置中完成飞书授权。", len(workspaceLinks)))
+		}
+	}
 	devPriorityField := strings.TrimSpace(s.cfg.Snapshot().Bitable.FieldMapping.Priority)
 	if systemAdmin {
 		for _, f := range project.BackgroundFiles {
@@ -237,19 +267,33 @@ func (s *WorkbenchService) BuildInsightDatasetForViewer(openID string, systemAdm
 		d.Warnings = append(d.Warnings, "普通成员尚未验证飞书会话和背景附件的源权限，暂不纳入分析")
 	}
 	known := make(map[string]bool)
+	// The store returns definitions in display order, including stable tie-breakers.
 	defs := s.store.ListListDefs()
-	sort.Slice(defs, func(i, j int) bool { return defs[i].Order < defs[j].Order })
-	now := d.GeneratedAt.In(cellTZ)
-	today := time.Date(now.Year(), now.Month(), now.Day(), 0, 0, 0, 0, now.Location())
-	staleCutoff := now.Add(-72 * time.Hour)
-	for _, def := range defs {
+	caches := make([]*model.ListCache, len(defs))
+	errs := make([]error, len(defs))
+	var wg sync.WaitGroup
+	for i, def := range defs {
 		if def == nil {
 			continue
 		}
-		cache, scopeErr := s.ListDataForViewer(def.ID, openID, systemAdmin, false)
-		if scopeErr != nil {
-			return d, scopeErr
+		wg.Add(1)
+		go func(i int, listID string) {
+			defer wg.Done()
+			caches[i], errs[i] = s.ListDataForViewer(listID, openID, systemAdmin, false)
+		}(i, def.ID)
+	}
+	wg.Wait()
+	now := d.GeneratedAt.In(cellTZ)
+	today := time.Date(now.Year(), now.Month(), now.Day(), 0, 0, 0, 0, now.Location())
+	staleCutoff := now.Add(-72 * time.Hour)
+	for i, def := range defs {
+		if def == nil {
+			continue
 		}
+		if errs[i] != nil {
+			return d, errs[i]
+		}
+		cache := caches[i]
 		if cache == nil {
 			d.Warnings = append(d.Warnings, "清单「"+def.Name+"」尚未同步，无法分析")
 			continue
@@ -317,7 +361,7 @@ func (s *WorkbenchService) BuildInsightDatasetForViewer(openID string, systemAdm
 					item.StaleCount++
 				}
 			}
-			if len(item.Records) >= insightMaxRecordsPerList {
+			if len(item.Records) >= maxRecordsPerList {
 				continue
 			}
 			fields := map[string]string{}
@@ -339,7 +383,7 @@ func (s *WorkbenchService) BuildInsightDatasetForViewer(openID string, systemAdm
 				}
 			}
 			eid := insightEvidenceKey("record", def.ID, rec.RecordID)
-			item.Records = append(item.Records, InsightRecord{EvidenceID: eid, Title: insightRecordTitle(*def, rec), Fields: fields})
+			item.Records = append(item.Records, InsightRecord{EvidenceID: eid, RecordID: rec.RecordID, Title: insightRecordTitle(*def, rec), Fields: fields})
 			if !known[eid] {
 				d.Evidence = append(d.Evidence, model.InsightEvidence{ID: eid, Kind: "record", Title: insightRecordTitle(*def, rec), ListID: def.ID, RecordID: rec.RecordID})
 				known[eid] = true
@@ -348,7 +392,7 @@ func (s *WorkbenchService) BuildInsightDatasetForViewer(openID string, systemAdm
 		if statusKey != "" && item.Total > 0 {
 			item.CompletionRate = float64(int(float64(item.Completed)*1000/float64(item.Total)+0.5)) / 10
 		}
-		if len(cache.Records) > len(item.Records) {
+		if maxRecordsPerList == insightMaxRecordsPerList && len(cache.Records) > len(item.Records) {
 			d.Warnings = append(d.Warnings, fmt.Sprintf("清单「%s」共有 %d 条记录；明细采样前 %d 条，分布统计仍使用全量缓存", def.Name, len(cache.Records), len(item.Records)))
 		}
 		if cache.LastError != "" {

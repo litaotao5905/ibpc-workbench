@@ -5,16 +5,16 @@
   <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover, interactive-widget=resizes-content">
   <meta name="format-detection" content="telephone=no">
   <meta name="theme-color" content="#F3F4F6">
-  <title>iBPC 开发工作台 - 百胜集团人才发展与蓝筹数字化系统</title>
-  <link rel="stylesheet" href="/style.css?v=20261120r7">
-  <link rel="stylesheet" href="/mobile.css?v=20261115q78b">
+  <title>iBPC 开发工作台</title>
+  <link rel="stylesheet" href="/style.css?v=20261125s1">
+  <link rel="stylesheet" href="/mobile.css?v=20261123s2">
   <link rel="stylesheet" href="/project-memory.css?v=20261120r9">
-  <link rel="stylesheet" href="/insights.css?v=20261121v2">
-  <link rel="icon" type="image/png" sizes="32x32" href="/favicon-yumchina.png?v=20261102yum">
-  <link rel="icon" type="image/png" sizes="64x64" href="/icons/icon-64.png?v=20261102yum">
-  <link rel="icon" type="image/png" sizes="192x192" href="/icons/icon-192.png?v=20261102yum">
-  <link rel="apple-touch-icon" sizes="180x180" href="/apple-touch-icon.png?v=20261102yum">
-  <link rel="manifest" href="/manifest.webmanifest?v=20261102yum">
+  <link rel="stylesheet" href="/insights.css?v=20261125v6">
+  <link rel="icon" type="image/png" sizes="32x32" href="/favicon-workbench.png?v=20261123brand">
+  <link rel="icon" type="image/png" sizes="64x64" href="/icons/icon-64.png?v=20261123brand">
+  <link rel="icon" type="image/png" sizes="192x192" href="/icons/icon-192.png?v=20261123brand">
+  <link rel="apple-touch-icon" sizes="180x180" href="/apple-touch-icon.png?v=20261123brand">
+  <link rel="manifest" href="/manifest.webmanifest?v=20261123brand">
   <!-- Markdown parser -->
   <script src="/vendor/marked.min.js"></script>
 </head>
@@ -24,8 +24,8 @@
     <aside class="app-sidebar">
       <div class="sidebar-brand">
         <div class="brand-entry">
-          <div class="brand-logo" title="百胜集团 · iBPC 人才发展工作台">
-            <img class="brand-logo-img" src="/brand-yumchina.png?v=20261102yum" width="38" height="38" alt="百胜中国" decoding="async"/>
+          <div class="brand-logo" title="iBPC 开发工作台">
+            <img class="brand-logo-img" src="/brand-workbench.png?v=20261123brand" width="38" height="38" alt="开发工作台" decoding="async"/>
           </div>
           <div class="brand-title">
             <div class="brand-project-row">
@@ -91,7 +91,10 @@
           <span class="nav-label">知识记忆</span>
         </button>
         <button class="nav-item insight-only" data-view="insights" data-tooltip="AI 项目洞察" aria-label="AI 项目洞察">
-          <span class="nav-icon" aria-hidden="true">✦</span><span class="nav-label">AI 项目洞察</span>
+          <span class="nav-icon" aria-hidden="true">
+            <svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M12 3l1.8 4.8 4.7 1.7-4.7 1.7L12 16l-1.8-4.8-4.7-1.7 4.7-1.7L12 3zM19 14v6m-3-3h6"/></svg>
+          </span>
+          <span class="nav-label">AI 项目洞察</span>
         </button>
       </nav>
 
@@ -122,7 +125,7 @@
 
         <div class="user-profile" data-tooltip="个人中心" aria-label="个人中心" id="sbUserProfile" role="button" tabindex="0">
           <div class="avatar-wrap">
-            <div class="avatar" id="sbUserAvatar">涛</div>
+            <div class="avatar" id="sbUserAvatar"><span class="sb-user-avatar"><svg class="default-avatar-svg" viewBox="0 0 24 24" aria-hidden="true" focusable="false"><circle cx="12" cy="8" r="4"/><path d="M4 21v-2a8 6 0 0 1 16 0v2z"/></svg></span></div>
             <span class="auth-dot unauthed" id="sbAuthDot" aria-hidden="true"></span>
           </div>
           <div class="user-details">
@@ -147,7 +150,7 @@
     <div class="app-main">
       <header class="m-topbar">
         <button type="button" class="m-session" id="mSessionBtn" aria-label="查看个人配置与当前身份">
-          <img class="m-session-logo" src="/brand-yumchina.png?v=20261102yum" width="32" height="32" alt="百胜中国">
+          <img class="m-session-logo" src="/brand-workbench.png?v=20261123brand" width="32" height="32" alt="开发工作台">
           <span class="m-session-copy">
             <span class="m-session-name" id="mUserName">未登录</span>
             <span class="m-session-role" id="mUserRole">请先登录</span>
@@ -169,40 +172,108 @@
       <section id="viewInsights" class="view-page" aria-label="AI 项目洞察 Dashboard">
         <div class="insights-app">
           <div class="ins-stage">
-            <header class="ins-stage-header">
-              <div class="ins-stage-heading">
+            <header class="page-header ins-stage-header">
+              <div class="header-title-group">
                 <h2>AI 项目洞察</h2>
-                <p id="insProjectName">当前项目</p>
+                <span class="header-desc" id="insProjectName">当前项目</span>
               </div>
-              <div id="insLensSwitcher" class="ins-lens-switcher" role="group" aria-label="分析视角">
-                <button type="button" data-ins-lens="exec" aria-pressed="false">👔 老板 / 高管</button>
-                <button type="button" data-ins-lens="pm" aria-pressed="false">📋 项目经理</button>
-                <button type="button" data-ins-lens="dev" aria-pressed="false">🛠 研发成员</button>
-              </div>
-              <div class="ins-stage-actions">
-                <span id="insUpdatedAt" class="ins-updated" aria-live="polite"></span>
-                <button type="button" id="insRefresh" class="ins-tiny-button" title="重新获取当前权限范围内的项目数据">↻ 刷新洞察</button>
-                <button type="button" id="insExport" class="ins-tiny-button ins-export" disabled title="通过浏览器打印功能保存为 PDF">↓ 导出 PDF</button>
-                <button type="button" id="insManage" class="ins-tiny-button" hidden>授权管理</button>
+              <div class="header-right">
+                <div id="insLensSwitcher" class="scope-tabs ins-lens-switcher" role="group" aria-label="分析视角">
+                  <button type="button" class="scope-btn" data-ins-lens="exec" aria-pressed="false">老板 / 高管</button>
+                  <button type="button" class="scope-btn" data-ins-lens="pm" aria-pressed="false">项目经理</button>
+                  <button type="button" class="scope-btn" data-ins-lens="dev" aria-pressed="false">研发成员</button>
+                </div>
+                <button type="button" id="insBtnReviewTemplates" class="btn btn-secondary btn-sm" hidden>
+                  <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M12 22s8-4 8-10V5l-8-3-8 3v7c0 6 8 10 8 10z"/></svg>
+                  <span>模板审核</span><span id="insReviewBadge" class="ins-review-badge" hidden>0</span>
+                </button>
+                <button type="button" id="insManage" class="btn btn-secondary btn-sm" hidden>
+                  <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M16 21v-2a4 4 0 0 0-4-4H5a4 4 0 0 0-4 4v2M20 8v6m3-3h-6"/><circle cx="8.5" cy="7" r="4"/></svg>
+                  <span>授权管理</span>
+                </button>
               </div>
             </header>
 
-            <main id="insPrintable" class="ins-insights-main">
+            <div class="ins-tab-bar">
+              <div id="insTabList" class="ins-tab-list" role="tablist" aria-label="洞察页签">
+                <button type="button" id="insChatTab" role="tab" data-ins-tab="chat" aria-controls="insChatStage" aria-selected="true"><svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M12 3l1.8 4.8 4.7 1.7-4.7 1.7L12 16l-1.8-4.8-4.7-1.7 4.7-1.7L12 3zM19 14v6m-3-3h6"/></svg><span>对话</span></button>
+                <button type="button" id="insDashboardTab" role="tab" data-ins-tab="dashboard" aria-controls="insDashboard" aria-selected="false" tabindex="-1"><svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><rect x="3" y="12" width="4" height="8" rx="1"/><rect x="10" y="7" width="4" height="13" rx="1"/><rect x="17" y="4" width="4" height="16" rx="1"/></svg><span>标准看板</span></button>
+                <div id="insDynamicTabs" role="presentation"></div>
+              </div>
+              <details id="insTemplateMenu" class="ins-template-menu">
+                <summary class="btn btn-secondary btn-sm"><svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M12 5v14M5 12h14"/></svg><span>打开模板 / 新建</span></summary>
+                <div class="ins-template-popover">
+                  <div id="insTemplateMenuItems"></div>
+                  <button type="button" id="insBtnNewTemplate"><svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M12 5v14M5 12h14"/></svg><span>在模板工坊新建</span></button>
+                </div>
+              </details>
+            </div>
+
+            <main id="insPrintable" class="ins-insights-main ins-chat-active">
               <div id="insDashboardLoading" class="ins-loading" role="status">
-                <span class="ins-loading-symbol" aria-hidden="true">✦</span>
+                <span class="ins-loading-symbol" aria-hidden="true"><svg width="32" height="32" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M12 3l1.8 4.8 4.7 1.7-4.7 1.7L12 16l-1.8-4.8-4.7-1.7 4.7-1.7L12 3zM19 14v6m-3-3h6"/></svg></span>
                 <div><strong>正在读取项目数据</strong><p>仅会使用当前登录账号已获授权的内容</p></div>
               </div>
-              <div id="insDashboard" class="ins-dashboard" hidden>
-                <section class="ins-hero ins-section" aria-labelledby="insReportTitle">
-                  <div class="ins-hero-meta">
-                    <span id="insReportLens"></span>
-                    <time id="insReportTime"></time>
+              <section id="insChatStage" class="ins-chat-stage" role="tabpanel" aria-labelledby="insChatTab">
+                <div class="ins-chat-toolbar ins-chat-column">
+                  <button id="insClearChat" class="ins-quiet-button" type="button" disabled>清空对话</button>
+                </div>
+                <div id="insChatMessages" class="ins-chat-messages" role="log" aria-label="Agent 对话" tabindex="0">
+                  <div id="insChatThread" class="ins-chat-thread ins-chat-column">
+                    <article id="insDailyBrief" class="ins-chat-message ins-chat-assistant ins-daily-brief" aria-labelledby="insBriefTitle">
+                      <img class="ins-agent-avatar" src="/brand-workbench.png?v=20261123brand" alt="项目洞察 Agent">
+                      <div class="ins-chat-content">
+                        <div class="ins-brief-heading">
+                          <h3 id="insBriefTitle" class="ins-chat-author">项目洞察 Agent <span>· 今日简报</span></h3>
+                          <span id="insReportLens" class="ins-brief-lens"></span>
+                        </div>
+                        <div id="insBriefMetrics" class="ins-brief-metrics" aria-label="核心指标"></div>
+                        <div id="insAIProgress" class="ins-trace-host" hidden></div>
+                        <div id="insAISummary" class="ins-md" hidden></div>
+                        <p id="insBriefStatus" class="ins-brief-status" role="status">正在读取当前项目数据…</p>
+                        <footer class="ins-brief-footer">
+                          <time id="insReportTime" hidden></time>
+                          <button type="button" id="insRefresh" class="ins-quiet-button" disabled><svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M21 4v6h-6M21 10a9 9 0 1 0-2.6 8.4"/></svg><span>刷新简报</span></button>
+                        </footer>
+                      </div>
+                    </article>
                   </div>
-                  <div id="insReportHealth" class="ins-hero-health" hidden></div>
-                  <h3 id="insReportTitle">项目概览</h3>
-                  <div id="insAISummary" class="ins-analysis-summary" hidden></div>
-                  <div id="insAIProgress" class="ins-ai-progress" role="status" hidden></div>
-                </section>
+                </div>
+
+                <form id="insChatComposer" class="ins-chat-composer ins-chat-column">
+                  <div class="ins-composer-card">
+                    <div id="insReportContext" class="ins-report-context" hidden>
+                      <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="m16 4 4 4M4 20l4-1 12-12a2.8 2.8 0 0 0-4-4L4 15l-1 6z"/></svg>
+                      <span id="insReportContextText"></span>
+                      <button type="button" id="insCancelReportContext" class="ins-quiet-button" aria-label="取消微调">×</button>
+                    </div>
+                    <div id="insPendingFiles" class="ins-pending-files" aria-label="待发送的临时附件" hidden></div>
+                    <div class="ins-composer-row">
+                      <button type="button" id="insAttachBtn" class="ins-quiet-button ins-attach-button" title="上传临时附件（支持图片 / PDF / Word / Excel / 文本）" aria-label="上传临时附件" aria-describedby="insAttachmentHint" disabled><svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="m21.4 11.6-8.8 8.8a5.5 5.5 0 0 1-7.8-7.8l9.1-9.1a3.5 3.5 0 0 1 5 5l-9.1 9.1a1.5 1.5 0 0 1-2.1-2.1l8.5-8.5"/></svg></button>
+                      <input id="insFileInput" type="file" multiple accept=".png,.jpg,.jpeg,.gif,.webp,.pdf,.docx,.xlsx,.txt,.text,.md,.markdown,.csv,.tsv,.json,.xml,.yaml,.yml,.log" hidden>
+                      <input id="insQuestion" type="text" maxlength="1800" autocomplete="off" placeholder="询问项目进度、风险，或生成报告…" aria-label="向 Agent 提问" disabled>
+                      <button id="insSend" class="btn btn-primary ins-send" type="submit" disabled><span>发送</span><svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M12 19V5m-7 7 7-7 7 7"/></svg></button>
+                    </div>
+                  </div>
+                  <div class="ins-composer-foot">
+                    <div id="insSuggestions" class="ins-assistant-suggestions" inert>
+                      <button type="button" data-ins-suggestion="分析本项目的主要逾期与停滞风险并列出待跟进事项">逾期与停滞风险</button>
+                      <button type="button" data-ins-suggestion="按负责人梳理当前未完成负荷与瓶颈">负责人负荷</button>
+                      <button type="button" data-ins-suggestion="梳理当前待测试或待部署积压事项">待验证积压</button>
+                      <button type="button" class="ins-report-suggestion" data-ins-suggestion="生成待测试/待部署红黄灯 HTML 报告"><svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M12 3l1.8 4.8 4.7 1.7-4.7 1.7L12 16l-1.8-4.8-4.7-1.7 4.7-1.7L12 3zM19 14v6m-3-3h6"/></svg><span>生成待验证红黄灯报告</span></button>
+                      <button type="button" class="ins-report-suggestion" data-ins-suggestion="生成负责人负荷看板 HTML 报告"><svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M12 3l1.8 4.8 4.7 1.7-4.7 1.7L12 16l-1.8-4.8-4.7-1.7 4.7-1.7L12 3zM19 14v6m-3-3h6"/></svg><span>生成负责人负荷看板</span></button>
+                    </div>
+                    <span id="insStatus" class="ins-status" role="status"></span>
+                    <small id="insAttachmentHint" class="ins-attachment-hint">附件仅在当前对话临时使用，不在系统保存；长期共用资料请上传至「项目管理 → 项目背景」。对话和附件摘要可在最近一次对话后续接 24 小时。</small>
+                  </div>
+                </form>
+              </section>
+
+              <div id="insDashboard" class="ins-dashboard" role="tabpanel" aria-labelledby="insDashboardTab" hidden>
+                <div class="ins-dashboard-heading">
+                  <h3>项目概览</h3>
+                  <button type="button" id="insExport" class="btn btn-primary btn-sm"><svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M12 3v12m-5-5 5 5 5-5M4 16v4h16v-4"/></svg><span>导出 PDF</span></button>
+                </div>
                 <section class="ins-section" aria-label="项目数据指标">
                   <div id="insOverviewMetrics" class="ins-metrics"></div>
                 </section>
@@ -215,50 +286,208 @@
                     </section>
                   </div>
                   <aside class="ins-action-rail" aria-labelledby="insActionTitle">
-                    <h3 id="insActionTitle">优先行动</h3>
+                    <h3 id="insActionTitle">数据范围与快捷入口</h3>
                     <div id="insActions"></div>
                   </aside>
                 </div>
                 <footer class="ins-report-footer">
-                  <span>数据范围由登录账号及飞书源权限决定；AI 推断应结合原始记录复核。</span>
-                  <span id="insDataNote">本页分析不保存历史记录</span>
+                  <span>数据范围由登录账号及飞书源权限决定。</span>
+                  <span id="insDataNote">AI 分析仅围绕当前项目数据回答</span>
+                  <span id="insUpdatedAt" class="ins-updated" aria-live="polite"></span>
                 </footer>
               </div>
-              <div id="insDashboardError" class="ins-dashboard-error" hidden role="alert"></div>
+
+              <div id="insTemplateStage" class="ins-template-stage" role="tabpanel" hidden>
+                <div id="insTplHeader" class="ins-tpl-header">
+                  <div>
+                    <div class="ins-tpl-title-row">
+                      <h3 id="insTplTitle">自定义视图</h3>
+                      <div id="insTplBadges"></div>
+                    </div>
+                    <p id="insTplMeta" class="ins-tpl-meta"></p>
+                  </div>
+                  <div class="ins-tpl-actions">
+                    <button type="button" id="insTplRefreshBtn" class="btn btn-secondary btn-sm"><svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M21 4v6h-6M21 10a9 9 0 1 0-2.6 8.4"/></svg><span>刷新数据</span></button>
+                    <button type="button" id="insTplRefineBtn" class="btn btn-secondary btn-sm"><svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="m16 4 4 4M4 20l4-1 12-12a2.8 2.8 0 0 0-4-4L4 15l-1 6z"/></svg><span>对话微调</span></button>
+                    <button type="button" id="insTplSaveBtn" class="btn btn-primary btn-sm" hidden><svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M19 21H5a2 2 0 0 1-2-2V5a2 2 0 0 1 2-2h12l4 4v12a2 2 0 0 1-2 2zM7 21v-8h10v8M7 3v5h8"/></svg><span>保存为模板</span></button>
+                    <button type="button" id="insTplEditBtn" class="btn btn-secondary btn-sm" hidden><svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="m16 4 4 4M4 20l4-1 12-12a2.8 2.8 0 0 0-4-4L4 15l-1 6z"/></svg><span>编辑</span></button>
+                    <button type="button" id="insTplSubmitBtn" class="btn btn-primary btn-sm" hidden><svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="m22 2-7 20-4-9-9-4 20-7zM22 2 11 13"/></svg><span>提交发布</span></button>
+                    <button type="button" id="insTplDeleteBtn" class="btn btn-danger-outline btn-sm" hidden><svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M4 7h16M9 7V4h6v3M6 7l1 13h10l1-13M10 10v7m4-7v7"/></svg><span>删除</span></button>
+                    <button type="button" id="insTplExport" class="btn btn-primary btn-sm"><svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M12 3v12m-5-5 5 5 5-5M4 16v4h16v-4"/></svg><span>导出 PDF</span></button>
+                  </div>
+                </div>
+                <div id="insTplErrorBar" class="ins-tpl-error" hidden>
+                  <span id="insTplErrorText"></span>
+                  <button type="button" id="insTplFixBtn" class="btn btn-secondary btn-sm" hidden><svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M12 3l1.8 4.8 4.7 1.7-4.7 1.7L12 16l-1.8-4.8-4.7-1.7 4.7-1.7L12 3zM19 14v6m-3-3h6"/></svg><span>AI 修复报错</span></button>
+                </div>
+                <div id="insTplLoading" class="ins-loading" role="status" hidden>正在加载报告与项目数据…</div>
+                <div id="insTplFrames"></div>
+                <template id="insTemplateFrameMarkup">
+                  <iframe id="insTemplateFrame" class="ins-template-frame" sandbox="allow-scripts" referrerpolicy="no-referrer" title="报告沙箱"></iframe>
+                </template>
+              </div>
+
+              <div id="insDashboardError" class="ins-dashboard-error" hidden>
+                <span id="insDashboardErrorText" role="alert"></span>
+                <button type="button" id="insDashboardRetry" class="btn btn-secondary btn-sm">重试</button>
+              </div>
             </main>
           </div>
-
-          <button id="insFab" class="ins-fab" type="button" aria-label="与 AI 讨论项目数据" aria-expanded="false" aria-controls="insAssistant" title="与 AI 讨论项目数据"><span aria-hidden="true">✦</span><span>问 AI</span></button>
-          <div id="insPanelMask" class="ins-panel-mask" hidden></div>
-          <aside id="insAssistant" class="ins-assistant" role="dialog" aria-modal="false" aria-labelledby="insAssistantTitle" hidden>
-            <header class="ins-assistant-head">
-              <div class="ins-assistant-identity"><span class="ins-assistant-icon">✦</span><div><strong id="insAssistantTitle">AI 洞察助手</strong><small>聚焦你关注的数据维度</small></div></div>
-              <button id="insPanelClose" class="ins-panel-close" type="button" aria-label="关闭 AI 面板">×</button>
-            </header>
-            <div id="insPanelMessages" class="ins-assistant-messages" role="log" aria-live="polite">
-              <div class="ins-assistant-greeting">看板已经汇总当前项目数据。你可以让我重点分析某一类问题，结果会直接更新在 Dashboard 中。</div>
-              <div class="ins-assistant-suggestions">
-                <button type="button" data-ins-suggestion="分析本项目的主要进度风险并标出需要跟进的事项">进度与风险</button>
-                <button type="button" data-ins-suggestion="分析各清单中滞留或未完成的事项">滞留事项</button>
-                <button type="button" data-ins-suggestion="按状态和负责人梳理任务负荷，指出数据不足的部分">任务负荷</button>
-                <button type="button" data-ins-suggestion="检查清单数据质量、缺失和同步时效性">数据质量</button>
-              </div>
-            </div>
-            <form id="insChatForm" class="ins-assistant-form">
-              <label for="insQuestion" class="ins-input-label">向 AI 指定分析方向</label>
-              <textarea id="insQuestion" maxlength="1800" rows="3" placeholder="例如：重点分析延期风险，按清单对比…（Enter 发送）"></textarea>
-              <div class="ins-assistant-form-foot"><span id="insStatus" class="ins-status" role="status"></span><button id="insSend" class="ins-send" type="submit">分析 ↗</button></div>
-            </form>
-          </aside>
         </div>
+
+        <dialog id="insMemoryDialog" class="modal modal-card" aria-labelledby="insMemoryTitle">
+          <form id="insMemoryForm">
+            <div class="modal-header">
+              <h3 id="insMemoryTitle">沉淀为记忆</h3>
+              <button id="insMemoryClose" class="modal-close" type="button" aria-label="关闭">×</button>
+            </div>
+            <div class="modal-body">
+              <div class="form-group">
+                <label for="insMemoryTarget">保存到</label>
+                <select id="insMemoryTarget" class="form-select">
+                  <option value="personal">个人记忆（立即可用）</option>
+                  <option value="project">项目记忆（需绑定来源并审核）</option>
+                </select>
+              </div>
+              <div class="form-group">
+                <label for="insMemoryKind">记忆类型</label>
+                <select id="insMemoryKind" class="form-select"></select>
+              </div>
+              <div class="form-group">
+                <label for="insMemoryText">记忆正文</label>
+                <textarea id="insMemoryText" class="form-input" maxlength="3200" rows="5" required></textarea>
+              </div>
+              <p id="insMemorySourceHint" class="ins-status" hidden>项目记忆正文须摘录自原文。可到「知识记忆」绑定具体来源后提交审核。</p>
+              <p id="insMemoryStatus" class="ins-status" role="status" hidden></p>
+            </div>
+            <div class="modal-footer">
+              <button id="insMemoryCancel" class="btn btn-secondary btn-sm" type="button">取消</button>
+              <button id="insMemorySave" class="btn btn-primary btn-sm" type="submit">保存记忆</button>
+            </div>
+          </form>
+        </dialog>
+
         <div id="insGrantDialog" class="ins-grant-overlay" hidden>
           <div class="ins-grant-panel" role="dialog" aria-modal="true" aria-labelledby="insGrantTitle">
             <h3 id="insGrantTitle">AI 洞察权限管理</h3>
             <p>项目管理员自动拥有权限；可额外授权项目成员。分析仅会访问当前登录人的数据权限范围。</p>
             <div id="insGrantMembers" class="ins-grant-members"></div>
             <div class="ins-grant-actions">
-              <button id="insGrantClose" type="button" class="ins-tiny-button">取消</button>
-              <button id="insGrantSave" type="button" class="ins-send">保存授权</button>
+              <span id="insGrantStatus" class="ins-status" role="status"></span>
+              <button id="insGrantClose" type="button" class="btn btn-secondary btn-sm">取消</button>
+              <button id="insGrantSave" type="button" class="btn btn-primary btn-sm">保存授权</button>
+            </div>
+          </div>
+        </div>
+
+        <div id="insStudioDialog" class="ins-grant-overlay" hidden>
+          <div class="ins-grant-panel ins-wide-panel" role="dialog" aria-modal="true" aria-labelledby="insStudioHeading">
+            <div class="ins-modal-head">
+              <h3 id="insStudioHeading">新建自定义数据视图模板</h3>
+              <button type="button" id="insStudioClose" class="modal-close" aria-label="关闭">×</button>
+            </div>
+            <div class="ins-studio-grid">
+              <div class="ins-studio-form">
+                <div class="ins-studio-field">
+                  <label for="insStudioName">模板名称</label>
+                  <input id="insStudioName" type="text" maxlength="60" placeholder="例如：待测试问题红黄灯看板">
+                </div>
+                <div class="ins-studio-field">
+                  <label for="insStudioDesc">用途说明（可选）</label>
+                  <input id="insStudioDesc" type="text" maxlength="200" placeholder="简述该视图关注哪类指标或业务场景">
+                </div>
+                <div class="ins-studio-field">
+                  <label for="insStudioPrompt">向 AI 描述想要的页面/报表</label>
+                  <textarea id="insStudioPrompt" rows="4" maxlength="2000" placeholder="例如：按负责人和优先级做一张待测试/待部署问题红黄灯矩阵表，顶部统计总逾期数，支持点击筛选负责人。"></textarea>
+                </div>
+                <div class="ins-studio-gen-row">
+                  <button type="button" id="insStudioGenBtn" class="btn btn-primary btn-sm"><svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M12 3l1.8 4.8 4.7 1.7-4.7 1.7L12 16l-1.8-4.8-4.7-1.7 4.7-1.7L12 3zM19 14v6m-3-3h6"/></svg><span>AI 生成 / 更新代码</span></button>
+                  <span id="insStudioGenStatus" class="ins-status"></span>
+                </div>
+                <div id="insStudioTrace" class="ins-trace-host" hidden></div>
+                <details class="ins-code-details">
+                  <summary>查看或微调 HTML 沙箱源码</summary>
+                  <textarea id="insStudioCode" rows="9" spellcheck="false" placeholder="AI 生成的纯前端单页 HTML 代码会出现在这里，支持手动修改后点击预览"></textarea>
+                  <div class="ins-studio-actions">
+                    <button type="button" id="insStudioPreviewBtn" class="btn btn-secondary btn-sm"><svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M21 4v6h-6M21 10a9 9 0 1 0-2.6 8.4"/></svg><span>应用源码预览</span></button>
+                  </div>
+                </details>
+                <div class="ins-studio-field">
+                  <label>提交共享时的申请范围</label>
+                  <div class="ins-scope-radios">
+                    <label><input type="radio" name="insStudioScope" value="project" checked> 仅当前项目可见</label>
+                    <label><input type="radio" name="insStudioScope" value="global"> 全局所有项目可用</label>
+                  </div>
+                </div>
+                <div class="ins-studio-actions">
+                  <button type="button" id="insStudioSaveBtn" class="btn btn-secondary btn-sm">保存为个人模板</button>
+                  <button type="button" id="insStudioSaveSubmitBtn" class="btn btn-primary btn-sm">保存并提交管理员审核</button>
+                </div>
+                <span id="insStudioStatus" class="ins-status" role="status"></span>
+              </div>
+              <div class="ins-studio-preview">
+                <div class="ins-studio-preview-head">
+                  <span>实时沙箱预览（无同源/无网络权限 · 自动注入当前项目最新授权数据）</span>
+                </div>
+                <iframe id="insStudioPreviewFrame" class="ins-studio-frame" sandbox="allow-scripts" referrerpolicy="no-referrer" title="模板实时预览沙箱"></iframe>
+              </div>
+            </div>
+          </div>
+        </div>
+
+        <div id="insSubmitDialog" class="ins-grant-overlay" hidden>
+          <div class="ins-grant-panel" role="dialog" aria-modal="true" aria-labelledby="insSubmitTitle">
+            <h3 id="insSubmitTitle">提交模板到公共视图库</h3>
+            <p>提交时会冻结当前草稿快照交由系统管理员审核。已上架的线上版本在你修改草稿期间不受影响。</p>
+            <p><strong id="insSubmitTplName"></strong></p>
+            <div class="ins-studio-field" style="margin-top:10px">
+              <label>申请可见范围</label>
+              <div class="ins-scope-radios">
+                <label><input type="radio" name="insSubmitScope" value="project" checked> 仅当前项目可用</label>
+                <label><input type="radio" name="insSubmitScope" value="global"> 全局所有项目可用</label>
+              </div>
+            </div>
+            <div class="ins-grant-actions">
+              <span id="insSubmitStatus" class="ins-status" role="status"></span>
+              <button type="button" id="insSubmitCancel" class="btn btn-secondary btn-sm">取消</button>
+              <button type="button" id="insSubmitConfirm" class="btn btn-primary btn-sm">确认提交审核</button>
+            </div>
+          </div>
+        </div>
+
+        <div id="insReviewDialog" class="ins-grant-overlay" hidden>
+          <div class="ins-grant-panel ins-wide-panel" role="dialog" aria-modal="true" aria-labelledby="insReviewHeading">
+            <div class="ins-modal-head">
+              <h3 id="insReviewHeading">系统管理员模板审核台</h3>
+              <button type="button" id="insReviewClose" class="modal-close" aria-label="关闭">×</button>
+            </div>
+            <div class="ins-review-grid">
+              <div id="insReviewList" class="ins-review-list"></div>
+              <div class="ins-review-detail">
+                <div id="insReviewEmpty" class="ins-loading" style="flex:1">
+                  <div><strong>选择左侧待审核或已上架模板</strong><p>可同时审阅源码与沙箱实时运行效果</p></div>
+                </div>
+                <div id="insReviewPane" class="ins-review-pane" hidden>
+                  <div id="insReviewMeta" class="ins-review-meta"></div>
+                  <div class="ins-review-tabs">
+                    <button type="button" id="insReviewTabPreview" class="btn btn-secondary btn-sm" aria-pressed="true">沙箱实时预览</button>
+                    <button type="button" id="insReviewTabCode" class="btn btn-secondary btn-sm" aria-pressed="false">源码审阅</button>
+                  </div>
+                  <iframe id="insReviewPreviewFrame" class="ins-studio-frame" sandbox="allow-scripts" referrerpolicy="no-referrer" title="审核沙箱预览"></iframe>
+                  <pre id="insReviewCode" class="ins-review-code" hidden></pre>
+                  <div class="ins-review-decision">
+                    <select id="insReviewScope" aria-label="审核发布范围">
+                      <option value="project">仅所属项目可用</option>
+                      <option value="global">全局所有项目可用</option>
+                    </select>
+                    <input id="insReviewNote" type="text" maxlength="200" placeholder="审核备注或驳回原因（可选）">
+                    <button type="button" id="insReviewApproveBtn" class="btn btn-primary btn-sm"><svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="m5 12 4 4L19 6"/></svg><span>通过并发布</span></button>
+                    <button type="button" id="insReviewRejectBtn" class="btn btn-danger-outline btn-sm">驳回</button>
+                    <button type="button" id="insReviewUnpublishBtn" class="btn btn-secondary btn-sm" hidden>下架</button>
+                  </div>
+                  <span id="insReviewStatus" class="ins-status" role="status"></span>
+                </div>
+              </div>
             </div>
           </div>
         </div>
@@ -447,27 +676,45 @@
           <!-- 话题列表 -->
           <aside class="conv-sidebar">
             <div class="conv-sidebar-header">
-              <button id="btnNewConvThread" class="btn btn-primary btn-block btn-new-chat">
-                <svg class="i" width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
-                  <line x1="12" y1="5" x2="12" y2="19"></line>
-                  <line x1="5" y1="12" x2="19" y2="12"></line>
-                </svg>
-                <span>新建会话</span>
-              </button>
+              <div class="conv-top-actions" id="convTopActions">
+                <button id="btnNewConvThread" class="btn btn-primary btn-new-chat">
+                  <svg class="i" width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
+                    <line x1="12" y1="5" x2="12" y2="19"></line>
+                    <line x1="5" y1="12" x2="19" y2="12"></line>
+                  </svg>
+                  <span>新建会话</span>
+                </button>
+                <button type="button" id="btnToggleConvSearch" class="btn btn-secondary btn-conv-search-toggle" title="搜索会话 (⌘K / Ctrl+K)" aria-label="搜索会话" aria-expanded="false" aria-controls="convSearchBox">
+                  <svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+                    <circle cx="11" cy="11" r="8"></circle>
+                    <line x1="21" y1="21" x2="16.65" y2="16.65"></line>
+                  </svg>
+                </button>
+                <div class="conv-search-box" id="convSearchBox" hidden>
+                  <svg class="conv-search-icon" width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+                    <circle cx="11" cy="11" r="8"></circle>
+                    <line x1="21" y1="21" x2="16.65" y2="16.65"></line>
+                  </svg>
+                  <input type="search" id="convSearchInput" class="conv-search-input" placeholder="搜索标题、编号、人名或消息内容..." autocomplete="off" aria-label="搜索会话">
+                  <button type="button" id="btnClearConvSearch" class="conv-search-clear" title="关闭搜索 (Esc)" aria-label="关闭搜索">&times;</button>
+                </div>
+              </div>
 
               <div class="conv-filter-tabs">
                 <button class="conv-tab-btn active" data-filter="all" id="tabFilterAll">全部</button>
                 <button class="conv-tab-btn" data-filter="current" id="tabFilterCurrent">按开发项</button>
                 <button class="conv-tab-btn" data-filter="general" id="tabFilterGeneral">通用问答</button>
               </div>
-              <label class="conv-only-mine" title="勾选后，只显示本人发起的会话">
-                <input type="checkbox" id="convOnlyMine"> <span>仅查看本人会话</span>
-              </label>
             </div>
 
             <div class="conv-list-header">
-              <span class="header-title-text">飞书群话题</span>
-              <span class="conv-count-badge" id="convListCountBadge">0</span>
+              <label class="conv-only-mine" title="勾选后，只显示本人发起的会话">
+                <input type="checkbox" id="convOnlyMine"> <span>仅查看本人会话</span>
+              </label>
+              <span class="conv-list-meta">
+                <span class="header-title-text">飞书群话题</span>
+                <span class="conv-count-badge" id="convListCountBadge">0</span>
+              </span>
             </div>
 
             <div class="conv-threads-list" id="convThreadsList"></div>
@@ -735,7 +982,7 @@
 
           <div class="settings-panes-card" id="settingsPanesCard">
             <p class="settings-scope-note" id="settingsScopeNote" hidden></p>
-            <!-- 个人中心 · 项目配置：左侧项目列表，右侧 开发机与 Git / 我的提示词 / 我的 Skill（问题46） -->
+            <!-- 个人中心 · 项目配置 -->
             <div class="pane active" id="settingsPaneProjectCfg">
               <div class="pc-layout">
                 <aside class="pc-proj-list" id="pcProjList" aria-label="项目列表"></aside>
@@ -746,6 +993,7 @@
                       <button type="button" class="pc-subtab active" data-pc-tab="dev">开发机与 Git</button>
                       <button type="button" class="pc-subtab" data-pc-tab="prompts">我的提示词</button>
                       <button type="button" class="pc-subtab" data-pc-tab="skills">我的 Skill</button>
+                      <button type="button" class="pc-subtab" data-pc-tab="workspace">我的工作区</button>
                     </div>
                   </div>
                   <div class="pc-sub active" id="pcSubDev">
@@ -877,6 +1125,20 @@
                     </form>
                     <div id="pcSkillTable"></div>
                   </div>
+                  <div class="pc-sub" id="pcSubWorkspace">
+                    <section class="ws-section">
+                      <div class="ws-section-head"><h4 class="ws-section-title">项目默认工作区</h4></div>
+                      <div id="pcWorkspaceGlobal" aria-live="polite"></div>
+                    </section>
+                    <section class="ws-section">
+                      <div class="ws-section-head">
+                        <h4 class="ws-section-title">我的项目工作区</h4>
+                        <button type="button" class="btn btn-sm btn-secondary" id="pcWorkspaceAdd">＋ 关联工作区</button>
+                      </div>
+                      <div class="ws-hint">本项目所有会话共享</div>
+                      <div id="pcWorkspacePersonal" aria-live="polite"></div>
+                    </section>
+                  </div>
                 </div>
               </div>
             </div>
@@ -919,8 +1181,8 @@
               <div class="auth-profile-card" id="authProfileCard">
                 <div class="auth-card-main">
                   <div class="auth-avatar-box">
-                    <img id="authAvatarImg" class="auth-avatar-img" src="" alt="头像" style="display:none;" />
-                    <div id="authAvatarFallback" class="auth-avatar-fallback">未</div>
+                    <img id="authAvatarImg" class="auth-avatar-img" alt="头像" style="display:none;" />
+                    <div id="authAvatarFallback" class="auth-avatar-fallback"><svg class="default-avatar-svg" viewBox="0 0 24 24" aria-hidden="true" focusable="false"><circle cx="12" cy="8" r="4"/><path d="M4 21v-2a8 6 0 0 1 16 0v2z"/></svg></div>
                   </div>
                   <div class="auth-meta-box">
                     <div class="auth-name-row">
@@ -1379,8 +1641,8 @@
   </div>
   <script src="/ticket-assistant.js?v=20261119ticket2"></script>
   <script src="/project-memory.js?v=202611209"></script>
-  <script src="/app.js?v=20261121v2"></script>
-  <script src="/insights.js?v=20261121v2"></script>
+  <script src="/app.js?v=20261125s1"></script>
+  <script src="/insights.js?v=20261125v7"></script>
   <script src="/mobile.js?v=20261115q78b"></script>
   <dialog id="convSnapshotDialog" class="snap-dialog" aria-labelledby="convSnapshotTitle">
     <div class="snap-dialog-head">

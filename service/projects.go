@@ -314,35 +314,32 @@ func (s *WorkbenchService) RemoveProjectGlobalLink(actor Actor, projectID, linkI
 	return s.projectStore.RemoveGlobalLink(projectID, linkID)
 }
 
-// GetMergedWorkspaceLinks 获取当前范围的合并工作区列表：全局默认项（IsGlobal=true） + 个人添加项
+// GetMergedWorkspaceLinks 获取项目默认项及指定范围的个人关联。scope=global 只返回默认项。
 func (s *WorkbenchService) GetMergedWorkspaceLinks(actor Actor, projectID, scope string) ([]model.WorkspaceLink, error) {
 	if actor.OpenID == "" {
 		return nil, ErrNoActor
 	}
-	if scope != "" && scope != "global" {
-		if err := s.validWorkspaceScope(scope); err != nil {
+	var personal []model.WorkspaceLink
+	switch scope {
+	case "global":
+	case "":
+		personal = s.store.GetWorkspaceLinks(actor.OpenID, scope)
+	default:
+		var err error
+		personal, err = s.GetWorkspaceLinks(actor, scope)
+		if err != nil {
 			return nil, err
 		}
 	}
-	personal := s.store.GetWorkspaceLinks(actor.OpenID, scope)
 
-	// 获取项目全局配置项
-	if projectID == "" {
-		projectID = "default"
-	}
-	proj := s.projectStore.GetProject(projectID)
-	var globals []model.WorkspaceLink
+	proj := s.GetProject(projectID)
+	merged := make([]model.WorkspaceLink, 0)
 	if proj != nil {
-		for _, gl := range proj.GlobalLinks {
-			g := gl
-			g.IsGlobal = true
-			globals = append(globals, g)
+		merged = make([]model.WorkspaceLink, 0, len(proj.GlobalLinks)+len(personal))
+		for _, link := range proj.GlobalLinks {
+			link.IsGlobal = true
+			merged = append(merged, link)
 		}
 	}
-
-	// 合并返回：全局项置前，个人项在后
-	merged := make([]model.WorkspaceLink, 0, len(globals)+len(personal))
-	merged = append(merged, globals...)
-	merged = append(merged, personal...)
-	return merged, nil
+	return append(merged, personal...), nil
 }

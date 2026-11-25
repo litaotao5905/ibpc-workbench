@@ -343,10 +343,10 @@ func TestProtectStaticRedirectsGuests(t *testing.T) {
 		t.Fatalf("未登录脚本应 401，实际 %d", w.Code)
 	}
 	for _, p := range []string{
-		"/favicon-yumchina.png?v=20261102yum",
-		"/brand-yumchina.png?v=20261102yum",
-		"/apple-touch-icon.png?v=20261102yum",
-		"/manifest.webmanifest?v=20261102yum",
+		"/favicon-workbench.png?v=20261123brand",
+		"/brand-workbench.png?v=20261123brand",
+		"/apple-touch-icon.png?v=20261123brand",
+		"/manifest.webmanifest?v=20261123brand",
 		"/icons/icon-32.png",
 		"/icons/icon-64.png",
 		"/icons/icon-180.png",
@@ -358,7 +358,7 @@ func TestProtectStaticRedirectsGuests(t *testing.T) {
 		w = httptest.NewRecorder()
 		guard.ServeHTTP(w, req)
 		if w.Code != http.StatusOK {
-			t.Fatalf("未登录应能读取百胜中国图标 %s，实际 %d", p, w.Code)
+			t.Fatalf("未登录应能读取工作台图标 %s，实际 %d", p, w.Code)
 		}
 	}
 	req = httptest.NewRequest(http.MethodGet, "/brand-dolphin.png", nil)

@@ -500,8 +500,8 @@ func isPublicAsset(path string) bool {
 	case "/login", "/login.html",
 		// The sandboxed Word frame cannot send the session cookie for its static scripts.
 		"/file-preview-word.js", "/vendor/jszip.min.js", "/vendor/docx-preview.min.js",
-		"/brand-yumchina.png",
-		"/favicon-yumchina.png",
+		"/brand-workbench.png",
+		"/favicon-workbench.png",
 		"/apple-touch-icon.png",
 		"/manifest.webmanifest",
 		"/icons/icon-32.png",

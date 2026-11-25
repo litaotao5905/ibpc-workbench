@@ -19,6 +19,7 @@ type PiAgentRequest struct {
 	Tools        []piagent.ToolSpec
 	Options      AIChatOptions
 	MaxTurns     int
+	OnEvent      func(piagent.StreamEvent)
 }
 
 func (s *WorkbenchService) getPiAgent() *piagent.Runner {
@@ -84,7 +85,7 @@ func (s *WorkbenchService) resolveModelConfig(opts AIChatOptions) (*model.AIConf
 		Temperature:    &temp,
 		MaxTokens:      maxTok,
 		NoThinking:     opts.NoThinking,
-		TimeoutSeconds: aiTimeout(c),
+		TimeoutSeconds: max(aiTimeout(c), opts.TimeoutSeconds),
 	}
 	return c, mc, nil
 }
@@ -178,6 +179,7 @@ func (s *WorkbenchService) RunPiAgent(ctx context.Context, req PiAgentRequest) (
 		ExtraParts:   extraParts,
 		Tools:        req.Tools,
 		MaxTurns:     req.MaxTurns,
+		OnEvent:      req.OnEvent,
 	})
 	if err != nil && c.APIKey != "" && strings.Contains(err.Error(), c.APIKey) {
 		log.Printf("⚠️ redacted secret from Pi Agent error")

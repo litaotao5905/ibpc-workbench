@@ -232,3 +232,59 @@ func TestStoreTouchListSyncedAndLastModifiedPreserved(t *testing.T) {
 		t.Fatalf("TouchListSynced 未更新同步时间: %+v", c)
 	}
 }
+
+func TestLists_SyncBackoffSkipsAutoLoopButAllowsManualTrigger(t *testing.T) {
+	svc, store, cfg := newMockServiceWithCfg(t)
+	cfg.Bitable.Enabled = true
+	d, err := store.CreateListDef(model.ListDef{Name: "大表问题清单", AppToken: "app1", TableID: "tbl1"})
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	var calls atomic.Int32
+	var shouldFail atomic.Bool
+	shouldFail.Store(true)
+	svc.listFetchFn = func(def model.ListDef, openID string) ([]model.ListField, []model.ListRecord, error) {
+		calls.Add(1)
+		if shouldFail.Load() {
+			return nil, nil, errors.New("1254607 Data not ready")
+		}
+		return []model.ListField{{Name: "标题", Type: 1}}, []model.ListRecord{{RecordID: "rec1", Fields: map[string]string{"标题": "ok"}}}, nil
+	}
+
+	svc.SyncAllLists()
+	if !svc.WaitListSync(d.ID, 5*time.Second) {
+		t.Fatal("first sync timeout")
+	}
+	if calls.Load() != 1 {
+		t.Fatalf("want 1 call, got %d", calls.Load())
+	}
+
+	// During failure cooldown, SyncAllLists should skip this list.
+	svc.SyncAllLists()
+	if !svc.WaitListSync(d.ID, 5*time.Second) {
+		t.Fatal("wait timeout")
+	}
+	if calls.Load() != 1 {
+		t.Fatalf("expected SyncAllLists to respect failure backoff, got %d calls", calls.Load())
+	}
+
+	// Explicit manual trigger bypasses auto backoff and clears cooldown on success.
+	shouldFail.Store(false)
+	if !svc.TriggerListSync(d.ID, model.SeedAdminOpenID) {
+		t.Fatal("manual TriggerListSync should run despite auto backoff")
+	}
+	if !svc.WaitListSync(d.ID, 5*time.Second) {
+		t.Fatal("manual sync timeout")
+	}
+	if calls.Load() != 2 {
+		t.Fatalf("want manual sync to execute (2 calls), got %d", calls.Load())
+	}
+	svc.SyncAllLists()
+	if !svc.WaitListSync(d.ID, 5*time.Second) {
+		t.Fatal("post-recovery sync timeout")
+	}
+	if calls.Load() != 3 {
+		t.Fatalf("expected cooldown cleared after success (3 calls), got %d", calls.Load())
+	}
+}

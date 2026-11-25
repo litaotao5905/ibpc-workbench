@@ -316,7 +316,10 @@
   .conv-main-chat { display: none; min-width: 0; }
   body.m-conv-chat .conv-main-chat { display: flex; flex: 1; }
 
-  .conv-sidebar-header { padding: 12px; }
+  .conv-sidebar-header { padding: 12px; gap: 8px; }
+  .conv-top-actions .btn-new-chat { height: 44px; }
+  .btn-conv-search-toggle { width: 44px; height: 44px; }
+  .conv-search-box input.conv-search-input { height: 44px; font-size: 15px; padding: 0 36px 0 36px; }
   .btn-new-chat { height: 44px; }
   .conv-tab-btn { height: 36px; }
   .thread-item { min-height: 64px; padding: 12px 10px; }

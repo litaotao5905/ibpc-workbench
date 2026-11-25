@@ -181,11 +181,13 @@ func (b *BitableService) FetchGenericTableIncrementalStream(appToken, tableID, v
 				if IsPermissionError(incErr) || errors.Is(incErr, ErrUserAuthRequired) || errors.Is(incErr, ErrUserAuthExpired) {
 					return 0, false, nil, nil, incErr
 				}
+				log.Printf("多维表格 %s 增量检索失败，回退全量同步: %v", tableID, incErr)
 			} else if remoteTotal != nil {
 				merged, changed := mergeIncrementalRecords(prev.Records, delta, types)
 				if len(merged) == *remoteTotal {
 					return rev, changed, fields, merged, nil
 				}
+				log.Printf("多维表格 %s 增量对账行数不一致(local=%d, remote=%d)，回退全量同步", tableID, len(merged), *remoteTotal)
 			}
 		}
 	}

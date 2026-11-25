@@ -36,6 +36,9 @@ type InsightAction struct {
 type InsightAnswer struct {
 	Title       string            `json:"title"`
 	Summary     string            `json:"summary"`
+	Markdown    string            `json:"markdown,omitempty"`
+	Cached      bool              `json:"cached,omitempty"`
+	CacheDate   string            `json:"cache_date,omitempty"`
 	HealthScore int               `json:"health_score,omitempty"`
 	HealthLevel string            `json:"health_level,omitempty"`
 	Headline    string            `json:"headline,omitempty"`
@@ -45,6 +48,61 @@ type InsightAnswer struct {
 	Evidence    []InsightEvidence `json:"evidence,omitempty"`
 	GeneratedAt time.Time         `json:"generated_at"`
 	Unverified  bool              `json:"unverified,omitempty"`
+}
+
+const (
+	InsightTemplateScopeProject = "project"
+	InsightTemplateScopeGlobal  = "global"
+
+	InsightTemplateStatusPrivate  = "private"
+	InsightTemplateStatusPending  = "pending"
+	InsightTemplateStatusApproved = "approved"
+	InsightTemplateStatusRejected = "rejected"
+)
+
+// InsightTemplate stores a user-authored HTML/JS project visualization template
+// along with isolated draft, submitted snapshot, and published snapshot code.
+type InsightTemplate struct {
+	ID             string    `json:"id"`
+	ProjectID      string    `json:"project_id"`
+	ProjectName    string    `json:"project_name"`
+	OwnerOpenID    string    `json:"owner_open_id"`
+	OwnerName      string    `json:"owner_name"`
+	Name           string    `json:"name"`
+	Description    string    `json:"description,omitempty"`
+	Prompt         string    `json:"prompt,omitempty"`
+	DraftCode      string    `json:"draft_code,omitempty"`
+	SubmittedCode  string    `json:"submitted_code,omitempty"`
+	SubmittedScope string    `json:"submitted_scope,omitempty"`
+	SubmittedAt    time.Time `json:"submitted_at,omitempty"`
+	PublishedCode  string    `json:"published_code,omitempty"`
+	PublishedScope string    `json:"published_scope,omitempty"`
+	PublishedAt    time.Time `json:"published_at,omitempty"`
+	ReviewedBy     string    `json:"reviewed_by,omitempty"`
+	ReviewNote     string    `json:"review_note,omitempty"`
+	ReviewStatus   string    `json:"review_status"`
+	CreatedAt      time.Time `json:"created_at"`
+	UpdatedAt      time.Time `json:"updated_at"`
+}
+
+type InsightTemplateSummary struct {
+	ID             string    `json:"id"`
+	ProjectID      string    `json:"project_id"`
+	ProjectName    string    `json:"project_name"`
+	OwnerOpenID    string    `json:"owner_open_id"`
+	OwnerName      string    `json:"owner_name"`
+	Name           string    `json:"name"`
+	Description    string    `json:"description,omitempty"`
+	Prompt         string    `json:"prompt,omitempty"`
+	IsOwner        bool      `json:"is_owner"`
+	HasPublished   bool      `json:"has_published"`
+	PublishedScope string    `json:"published_scope,omitempty"`
+	SubmittedScope string    `json:"submitted_scope,omitempty"`
+	ReviewStatus   string    `json:"review_status"`
+	ReviewNote     string    `json:"review_note,omitempty"`
+	UpdatedAt      time.Time `json:"updated_at"`
+	SubmittedAt    time.Time `json:"submitted_at,omitempty"`
+	PublishedAt    time.Time `json:"published_at,omitempty"`
 }
 
 type InsightMessage struct {

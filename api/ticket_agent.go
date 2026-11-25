@@ -27,10 +27,9 @@ func (h *Handler) handleTicketAgent(w http.ResponseWriter, r *http.Request, list
 		res, err = h.svc.GetTicketTurn(u, listID, r.URL.Query().Get("draft_id"), r.URL.Query().Get("client_turn_id"))
 	case http.MethodPost:
 		var req *service.TicketAgentRequest
-		files, readErr := readListAttachments(w, r)
+		files, readErr := readMultipartAttachments(w, r)
 		if readErr == nil {
 			if r.MultipartForm != nil {
-				defer r.MultipartForm.RemoveAll()
 				readErr = json.Unmarshal([]byte(r.FormValue("payload")), &req)
 			} else {
 				dec := json.NewDecoder(r.Body)

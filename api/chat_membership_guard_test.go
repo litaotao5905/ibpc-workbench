@@ -13,6 +13,7 @@ func TestFeishuChatMembershipProtectsListsMessagesAndFiles(t *testing.T){
  h.checkChatMember=func(string,string)error{return service.ErrNotChatMember}
  for _,path:=range []string{
   "/api/conversations",
+  "/api/conversation-search?q=test",
   "/api/conversations/conv_test/messages",
   "/api/conversations/conv_test/files",
   "/api/conversations/conv_test/messages/om_test/resources/key?type=image",

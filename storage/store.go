@@ -24,8 +24,8 @@ var ErrConversationNotFound = errors.New("会话不存在")
 const defaultStatusField = "状态"
 
 type StoreData struct {
-	UserAuth      *model.FeishuUserAuth            `json:"user_auth,omitempty"`  // 旧版单槽；仍写入最近一次个人令牌，供兼容读取
-	UserAuths     map[string]*model.FeishuUserAuth `json:"user_auths,omitempty"` // 按 open_id 保存的个人 user_access_token
+	UserAuth      *model.FeishuUserAuth            `json:"user_auth,omitempty"`     // 旧版单槽；仍写入最近一次个人令牌，供兼容读取
+	UserAuths     map[string]*model.FeishuUserAuth `json:"user_auths,omitempty"`    // 按 open_id 保存的个人 user_access_token
 	Users         map[string]*model.WorkbenchUser  `json:"users,omitempty"`         // 工作台登录成员（admin / member）
 	RemovedUsers  map[string]time.Time             `json:"removed_users,omitempty"` // 被管理员显式移除的 open_id（禁止自动重新加入，管理员手动重新添加后解除）
 	Sessions      map[string]*model.Session        `json:"sessions,omitempty"`      // 登录会话，key 为 cookie 中的会话 ID
@@ -1189,7 +1189,7 @@ func (s *Store) getUserAvatarLocked(nameOrID string) string {
 	}
 
 	// 1. 呆呆鸟特殊处理
-	if strings.Contains(nameOrID, "呆呆鸟") || nameOrID == "bot" {
+	if nameOrID == "呆呆鸟" || nameOrID == "bot" {
 		return "https://s1-imfile.feishucdn.com/static-resource/v1/v3_0013i_62c3c241-fd87-4e38-be56-05b699bf1b2g~?image_size=100x100&cut_type=&quality=&format=jpeg&sticker_format=.webp"
 	}
 
@@ -1200,26 +1200,21 @@ func (s *Store) getUserAvatarLocked(nameOrID string) string {
 		}
 	}
 
-	// 3. 从项目成员缓存中匹配 (优先全字匹配 Name 或 OpenID)
-	if s.data.ProjectMembers != nil {
-		if m, ok := s.data.ProjectMembers[nameOrID]; ok && m.AvatarURL != "" {
+	// 3. 按姓名或 Open ID 从项目成员缓存中匹配
+	if m, ok := s.data.ProjectMembers[nameOrID]; ok && m.AvatarURL != "" {
+		return m.AvatarURL
+	}
+	for k, m := range s.data.ProjectMembers {
+		if m.AvatarURL != "" && projectMemberMatches(k, m, nameOrID) {
 			return m.AvatarURL
 		}
-		for k, m := range s.data.ProjectMembers {
-			if m.OpenID == nameOrID || m.Name == nameOrID || strings.EqualFold(k, nameOrID) || strings.Contains(nameOrID, k) || strings.Contains(k, nameOrID) {
-				if m.AvatarURL != "" {
-					return m.AvatarURL
-				}
-			}
-		}
-	}
-
-	// 4. 常见开发者兜底
-	if nameOrID == "李涛涛" || nameOrID == "我" {
-		return "https://s1-imfile.feishucdn.com/static-resource/v1/v3_00i2_90d3d546-c9eb-4555-a610-e0d39a8deb6g~?image_size=72x72&cut_type=default-face&quality=&format=jpeg&sticker_format=.webp"
 	}
 
 	return ""
+}
+
+func projectMemberMatches(key string, member model.UserProfileInfo, nameOrID string) bool {
+	return member.OpenID == nameOrID || member.Name == nameOrID || strings.EqualFold(key, nameOrID)
 }
 
 // GetUserAvatar 获取指定用户姓名或 Open ID 的飞书头像 URL
@@ -1245,7 +1240,7 @@ func (s *Store) GetProjectMember(nameOrID string) *model.UserProfileInfo {
 			return &cp
 		}
 		for k, m := range s.data.ProjectMembers {
-			if m.OpenID == nameOrID || m.Name == nameOrID || strings.EqualFold(k, nameOrID) || strings.Contains(nameOrID, k) || strings.Contains(k, nameOrID) {
+			if projectMemberMatches(k, m, nameOrID) {
 				cp := m
 				return &cp
 			}
@@ -1260,37 +1255,26 @@ func (s *Store) enrichConversation(c *model.Conversation) {
 		return
 	}
 
-	// 2. 如果自身没有 CreatorName，从会话第一条用户消息反推
+	// 如果自身没有 CreatorName，从会话第一条用户消息反推
 	if c.CreatorName == "" {
 		if msgs, ok := s.data.Messages[c.ID]; ok && len(msgs) > 0 {
 			for _, m := range msgs {
 				if m.SenderType == "user" && m.SenderName != "" {
 					c.CreatorName = m.SenderName
-					if m.SenderAvatar != "" {
+					if c.CreatorAvatar == "" {
 						c.CreatorAvatar = m.SenderAvatar
-					} else {
-						c.CreatorAvatar = s.getUserAvatarLocked(m.SenderName)
 					}
-					return
+					break
 				}
 			}
 		}
 	}
 
-	// 3. 如果已有 CreatorName 但无 CreatorAvatar，从头像字典反查
-	if c.CreatorName != "" && c.CreatorAvatar == "" {
-		c.CreatorAvatar = s.getUserAvatarLocked(c.CreatorName)
+	if c.CreatorAvatar == "" {
+		c.CreatorAvatar = s.getUserAvatarLocked(c.CreatorID)
 	}
-
-	// 4. 如果仍为空，兜底使用已授权用户或默认开发者
-	if c.CreatorName == "" {
-		if s.data.UserAuth != nil && s.data.UserAuth.Name != "" {
-			c.CreatorName = s.data.UserAuth.Name
-			c.CreatorAvatar = s.data.UserAuth.AvatarURL
-		} else {
-			c.CreatorName = "李涛涛"
-			c.CreatorAvatar = s.getUserAvatarLocked("李涛涛")
-		}
+	if c.CreatorAvatar == "" {
+		c.CreatorAvatar = s.getUserAvatarLocked(c.CreatorName)
 	}
 }
 

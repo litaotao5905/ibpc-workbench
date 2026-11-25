@@ -6,18 +6,18 @@ import (
 	"testing"
 )
 
-func TestEmbeddedYumChinaIcons(t *testing.T) {
+func TestEmbeddedWorkbenchIcons(t *testing.T) {
 	want := map[string][2]int{
-		"web/favicon-yumchina.png": {32, 32},
-		"web/icons/icon-32.png":    {32, 32},
-		"web/icons/icon-64.png":    {64, 64},
-		"web/icons/icon-128.png":   {128, 128},
-		"web/icons/icon-180.png":   {180, 180},
-		"web/apple-touch-icon.png": {180, 180},
-		"web/icons/icon-192.png":   {192, 192},
-		"web/brand-yumchina.png":   {512, 512},
-		"web/icons/icon-512.png":   {512, 512},
-		"web/icons/icon-1024.png":  {1024, 1024},
+		"web/favicon-workbench.png": {32, 32},
+		"web/icons/icon-32.png":     {32, 32},
+		"web/icons/icon-64.png":     {64, 64},
+		"web/icons/icon-128.png":    {128, 128},
+		"web/icons/icon-180.png":    {180, 180},
+		"web/apple-touch-icon.png":  {180, 180},
+		"web/icons/icon-192.png":    {192, 192},
+		"web/brand-workbench.png":   {512, 512},
+		"web/icons/icon-512.png":    {512, 512},
+		"web/icons/icon-1024.png":   {1024, 1024},
 	}
 	for name, size := range want {
 		b, err := webFS.ReadFile(name)
@@ -30,9 +30,9 @@ func TestEmbeddedYumChinaIcons(t *testing.T) {
 			t.Errorf("%s 尺寸应为 %dx%d，实际 ok=%v %dx%d", name, size[0], size[1], ok, w, h)
 		}
 	}
-	for _, name := range []string{"web/brand-dolphin.png", "web/favicon-dolphin.png"} {
+	for _, name := range []string{"web/brand-dolphin.png", "web/favicon-dolphin.png", "web/brand-yumchina.png", "web/favicon-yumchina.png"} {
 		if _, err := webFS.ReadFile(name); err == nil {
-			t.Errorf("旧海豚图标仍被嵌入: %s", name)
+			t.Errorf("旧品牌图标仍被嵌入: %s", name)
 		}
 	}
 
@@ -77,18 +77,18 @@ func TestEmbeddedYumChinaIcons(t *testing.T) {
 		}
 		text := string(html)
 		for _, needle := range []string{
-			"/favicon-yumchina.png?v=20261102yum",
-			"/apple-touch-icon.png?v=20261102yum",
-			"/manifest.webmanifest?v=20261102yum",
-			"/icons/icon-192.png?v=20261102yum",
-			"/brand-yumchina.png?v=20261102yum",
+			"/favicon-workbench.png?v=20261123brand",
+			"/apple-touch-icon.png?v=20261123brand",
+			"/manifest.webmanifest?v=20261123brand",
+			"/icons/icon-192.png?v=20261123brand",
+			"/brand-workbench.png?v=20261123brand",
 		} {
 			if !strings.Contains(text, needle) {
 				t.Errorf("%s 缺少 %s", page, needle)
 			}
 		}
-		if strings.Contains(text, "dolphin") {
-			t.Errorf("%s 仍引用海豚图标", page)
+		if strings.Contains(text, "dolphin") || strings.Contains(text, "yumchina") {
+			t.Errorf("%s 仍引用旧图标", page)
 		}
 	}
 }

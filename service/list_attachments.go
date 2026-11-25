@@ -10,6 +10,8 @@ import (
 	"io"
 	"net/http"
 	"path/filepath"
+	"slices"
+	"strconv"
 	"strings"
 	"time"
 	"unicode/utf8"
@@ -21,6 +23,8 @@ const (
 	MaxListAttachments     = 5
 	MaxListAttachmentBytes = 20 << 20
 	maxDocumentText        = 24000
+	maxXLSXXMLBytes        = 8 << 20
+	maxXLSXTotalXMLBytes   = 32 << 20
 )
 
 type ListAttachment struct {
@@ -44,22 +48,64 @@ func validateListAttachments(files []ListAttachment) error {
 
 // ChatMessageWithAttachments uses the same bounded file readers for AI-assisted forms and configuration.
 func ChatMessageWithAttachments(text string, files []ListAttachment) (ChatMessage, error) {
-	message := ChatMessage{Role: "user", Content: text}
 	if err := validateListAttachments(files); err != nil {
 		return ChatMessage{}, err
 	}
-	if len(files) == 0 {
-		return message, nil
-	}
-	message.Parts = []chatContentPart{{Type: "text", Text: text}}
+	var parts ChatAttachmentParts
 	for _, file := range files {
 		part, err := listAttachmentContext(file)
 		if err != nil {
 			return ChatMessage{}, err
 		}
-		message.Parts = append(message.Parts, part)
+		parts = append(parts, part)
 	}
-	return message, nil
+	return parts.UserMessage(text), nil
+}
+
+// ChatAttachmentParts holds ephemeral content for a multimodal user message.
+type ChatAttachmentParts []chatContentPart
+
+func (parts ChatAttachmentParts) UserMessage(text string) ChatMessage {
+	message := ChatMessage{Role: "user", Content: text}
+	if len(parts) > 0 {
+		message.Parts = append([]chatContentPart{{Type: "text", Text: text}}, parts...)
+	}
+	return message
+}
+
+// ExtractChatAttachmentParts returns model-ready content and a bounded text reference per file.
+// PDFs with extractable text use the same in-memory reader as project background documents.
+func ExtractChatAttachmentParts(files []ListAttachment) (ChatAttachmentParts, []string, error) {
+	if err := validateListAttachments(files); err != nil {
+		return nil, nil, err
+	}
+	var parts ChatAttachmentParts
+	var references []string
+	for _, file := range files {
+		if http.DetectContentType(file.Data) == "application/pdf" {
+			if text, err := backgroundPDFText(file.Data); err == nil {
+				part := listTextAttachmentContext(file.Name, text)
+				parts = append(parts, part)
+				references = append(references, attachmentTextPrefix(part.Text, 1000))
+				continue
+			}
+		}
+		part, err := listAttachmentContext(file)
+		if err != nil {
+			return nil, nil, err
+		}
+		parts = append(parts, part)
+		if part.Type == "text" {
+			references = append(references, attachmentTextPrefix(part.Text, 1000))
+		} else {
+			references = append(references, fmt.Sprintf("附件 %q", attachmentTextPrefix(file.Name, 240)))
+		}
+	}
+	return parts, references, nil
+}
+
+func attachmentTextPrefix(text string, limit int) string {
+	return strings.ToValidUTF8(text[:min(len(text), limit)], "")
 }
 
 type listAttachmentUpload struct {
@@ -175,16 +221,191 @@ func listAttachmentContext(f ListAttachment) (chatContentPart, error) {
 		if err != nil {
 			return chatContentPart{}, fmt.Errorf("%w：无法读取 %s 的文档文本", ErrListRecordInput, name)
 		}
+	case ".xlsx":
+		var err error
+		text, err = xlsxAttachmentText(data)
+		if err != nil {
+			return chatContentPart{}, fmt.Errorf("%w：无法读取 %s 的 .xlsx 表格：%v", ErrListRecordInput, name, err)
+		}
 	case ".txt", ".text", ".md", ".markdown", ".csv", ".tsv", ".log", ".json", ".xml", ".yaml", ".yml":
 		if utf8.Valid(data) && !bytes.ContainsRune(data, 0) {
-			text = string(data[:min(len(data), maxDocumentText)])
-			text = strings.ToValidUTF8(text, "")
+			text = attachmentTextPrefix(string(data[:min(len(data), maxDocumentText)]), maxDocumentText)
 		}
 	}
 	if strings.TrimSpace(text) == "" {
-		return chatContentPart{}, fmt.Errorf("%w：无法识别 %s 的内容，支持 PNG、JPEG、GIF、WebP、PDF、DOCX 和 UTF-8 文本", ErrListRecordInput, name)
+		return chatContentPart{}, fmt.Errorf("%w：无法识别 %s 的内容，支持 PNG、JPEG、GIF、WebP、PDF、DOCX、.xlsx 和 UTF-8 文本", ErrListRecordInput, name)
 	}
-	return chatContentPart{Type: "text", Text: fmt.Sprintf("附件 %q 的内容：\n%s", name, text)}, nil
+	return listTextAttachmentContext(name, text), nil
+}
+
+func listTextAttachmentContext(name, text string) chatContentPart {
+	return chatContentPart{Type: "text", Text: fmt.Sprintf("附件 %q 的内容：\n%s", name, text)}
+}
+
+type xlsxString struct {
+	Text string   `xml:"t"`
+	Runs []string `xml:"r>t"`
+}
+
+func (s xlsxString) text() string { return s.Text + strings.Join(s.Runs, "") }
+
+func xlsxAttachmentText(data []byte) (string, error) {
+	archive, err := zip.NewReader(bytes.NewReader(data), int64(len(data)))
+	if err != nil {
+		return "", err
+	}
+	var shared *zip.File
+	sheets := make(map[int]*zip.File)
+	var total uint64
+	for _, file := range archive.File {
+		if file.Name == "xl/sharedStrings.xml" {
+			if shared != nil {
+				return "", fmt.Errorf("共享字符串文件重复")
+			}
+			shared = file
+		} else {
+			name, ok := strings.CutPrefix(file.Name, "xl/worksheets/sheet")
+			if !ok || !strings.HasSuffix(name, ".xml") {
+				continue
+			}
+			index, err := strconv.Atoi(strings.TrimSuffix(name, ".xml"))
+			if err != nil || index < 1 {
+				continue
+			}
+			if sheets[index] != nil {
+				return "", fmt.Errorf("工作表文件重复")
+			}
+			sheets[index] = file
+		}
+		if file.UncompressedSize64 > maxXLSXXMLBytes {
+			return "", fmt.Errorf("单个表格 XML 超过 8 MB")
+		}
+		total += file.UncompressedSize64
+		if total > maxXLSXTotalXMLBytes {
+			return "", fmt.Errorf("表格 XML 合计超过 32 MB")
+		}
+	}
+	if len(sheets) == 0 {
+		return "", fmt.Errorf("没有可读取的工作表")
+	}
+
+	var sharedStrings []string
+	if shared != nil {
+		if err := scanXLSXXML(shared, func(decoder *xml.Decoder, token xml.Token) error {
+			if tag, ok := token.(xml.StartElement); ok && tag.Name.Local == "si" {
+				var value xlsxString
+				if err := decoder.DecodeElement(&value, &tag); err != nil {
+					return err
+				}
+				sharedStrings = append(sharedStrings, value.text())
+			}
+			return nil
+		}, nil); err != nil {
+			return "", err
+		}
+	}
+
+	order := make([]int, 0, len(sheets))
+	for index := range sheets {
+		order = append(order, index)
+	}
+	slices.Sort(order)
+	var text strings.Builder
+	write := func(value string) {
+		text.WriteString(attachmentTextPrefix(value, maxDocumentText-text.Len()))
+	}
+	full := func() bool { return text.Len() >= maxDocumentText-3 } // leave room for a complete UTF-8 rune
+	hasValue := false
+	for _, index := range order {
+		write(fmt.Sprintf("\n工作表 %d\n", index))
+		hasCell := false
+		err := scanXLSXXML(sheets[index], func(decoder *xml.Decoder, token xml.Token) error {
+			switch tag := token.(type) {
+			case xml.StartElement:
+				if tag.Name.Local != "c" {
+					return nil
+				}
+				var cell struct {
+					Ref    string     `xml:"r,attr"`
+					Type   string     `xml:"t,attr"`
+					Value  string     `xml:"v"`
+					Inline xlsxString `xml:"is"`
+				}
+				if err := decoder.DecodeElement(&cell, &tag); err != nil {
+					return err
+				}
+				value := cell.Value
+				switch cell.Type {
+				case "inlineStr":
+					value = cell.Inline.text()
+				case "s":
+					i, err := strconv.Atoi(strings.TrimSpace(value))
+					if err != nil || i < 0 || i >= len(sharedStrings) {
+						return fmt.Errorf("共享字符串索引无效")
+					}
+					value = sharedStrings[i]
+				}
+				if strings.TrimSpace(value) != "" {
+					if hasCell {
+						write("\t")
+					}
+					if cell.Ref != "" {
+						write(cell.Ref)
+						write("=")
+					}
+					write(value)
+					hasCell, hasValue = true, true
+				}
+			case xml.EndElement:
+				if tag.Name.Local == "row" && hasCell {
+					write("\n")
+					hasCell = false
+				}
+			}
+			return nil
+		}, full)
+		if err != nil {
+			return "", err
+		}
+		if full() {
+			break
+		}
+	}
+	if !hasValue {
+		return "", nil
+	}
+	return strings.TrimSpace(text.String()), nil
+}
+
+func scanXLSXXML(file *zip.File, visit func(*xml.Decoder, xml.Token) error, stop func() bool) error {
+	r, err := file.Open()
+	if err != nil {
+		return err
+	}
+	defer r.Close()
+	// Read to EOF within the XML cap to verify the ZIP size and checksum even
+	// when only part of a worksheet fits in the text sent to the model.
+	data, err := io.ReadAll(io.LimitReader(r, maxXLSXXMLBytes+1))
+	if err != nil {
+		return err
+	}
+	if len(data) > maxXLSXXMLBytes {
+		return fmt.Errorf("单个表格 XML 超过 8 MB")
+	}
+	decoder := xml.NewDecoder(bytes.NewReader(data))
+	for stop == nil || !stop() {
+		token, err := decoder.Token()
+		if err == io.EOF {
+			return nil
+		}
+		if err != nil {
+			return err
+		}
+		if err := visit(decoder, token); err != nil {
+			return err
+		}
+	}
+	return nil
 }
 
 func docxAttachmentText(data []byte) (string, error) {

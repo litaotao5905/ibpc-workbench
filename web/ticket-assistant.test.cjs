@@ -8,6 +8,7 @@ const vm = require('node:vm');
 const app = readFileSync(require.resolve('./app.js'), 'utf8');
 const assistant = readFileSync(require.resolve('./ticket-assistant.js'), 'utf8');
 const drawer = app.slice(app.indexOf('function glOpenEdit('), app.indexOf('// 该清单每条记录关联的会话'));
+const avatarHelpers = app.slice(app.indexOf('function avatarFallbackContent('), app.indexOf('// 异步拉取后台团队人员头像字典'));
 
 class Element {
   constructor(tag = 'div') {
@@ -124,7 +125,7 @@ function harness() {
   });
   // Evaluate the production drawer functions with a small DOM substitute. Browser
   // layout and native dialogs are covered by the separate browser repro steps.
-  vm.runInContext(assistant + '\n' + drawer + '\n' + `
+  vm.runInContext(assistant + '\n' + avatarHelpers + '\n' + drawer + '\n' + `
     this.create = (listId = 'demo-list') => {
       for (const input of glTicketFields()) {
         input.value = '';

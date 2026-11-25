@@ -40,7 +40,16 @@ func (h *Handler) projectRoute(pattern string, fn func(*Handler, http.ResponseWr
 	}
 	return func(w http.ResponseWriter, r *http.Request) {
 		id := strings.TrimSpace(r.Header.Get("X-Workbench-Project"))
-		if id == "" && (r.Method == http.MethodGet || (pattern == "/api/project-background/" && r.Method == http.MethodHead)) &&
+		if pattern == "/api/workspace/links" || pattern == "/api/workspace/links/remove" {
+			queryID := strings.TrimSpace(r.URL.Query().Get("project_id"))
+			if id != "" && queryID != "" && id != queryID {
+				h.error(w, http.StatusNotFound, "项目不存在")
+				return
+			}
+			if id == "" {
+				id = queryID
+			}
+		} else if id == "" && (r.Method == http.MethodGet || (pattern == "/api/project-background/" && r.Method == http.MethodHead)) &&
 			(pattern == "/api/project-background/" || pattern == "/api/media-proxy" || (pattern == "/api/lists/" && strings.Contains(r.URL.Path, "/record-link/")) || (pattern == "/api/conversations/" && strings.Contains(r.URL.Path, "/resources/"))) {
 			id = strings.TrimSpace(r.URL.Query().Get("project_id"))
 		}

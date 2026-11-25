@@ -81,3 +81,55 @@ func TestWorkspaceCacheUsesCurrentUserAndPersists(t *testing.T) {
 		t.Fatalf("missing user authorization: %v", err)
 	}
 }
+
+func TestWorkspaceCacheWarmsPrivateLinksInTheirProject(t *testing.T) {
+	root, store, cfg := newMockServiceWithCfg(t)
+	remote := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.Header.Get("Authorization") != "Bearer viewer-a" || r.URL.Query().Get("folder_token") != "personal_folder" {
+			t.Errorf("unexpected warm-up request: %s", r.URL)
+		}
+		_, _ = w.Write([]byte(`{"code":0,"data":{"files":[]}}`))
+	}))
+	defer remote.Close()
+	cfg.Server.Mock = false
+	cfg.Feishu.BaseURL = remote.URL
+
+	project := &model.Project{Name: "预热测试项目", GroupChatID: "oc_workspace_warm", MemberIDs: []string{"viewer-a"}}
+	if err := root.SaveProject(testAdmin, project); err != nil {
+		t.Fatal(err)
+	}
+	ws, _, err := root.ProjectService(project.ID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, user := range []string{"viewer-a", "former-member"} {
+		if _, err := store.UpsertWorkbenchUser(user, user, model.RoleMember); err != nil {
+			t.Fatal(err)
+		}
+		if err := store.SaveUserAuth(&model.FeishuUserAuth{
+			OpenID: user, AccessToken: user, ExpiresAt: time.Now().Add(time.Hour),
+		}); err != nil {
+			t.Fatal(err)
+		}
+		if _, err := ws.AddWorkspaceLink(Actor{OpenID: user}, "project", model.WorkspaceLink{
+			Source: "drive", Kind: "folder", Name: "个人目录", Token: "personal_folder",
+		}); err != nil {
+			t.Fatal(err)
+		}
+	}
+	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+	defer cancel()
+	root.syncWorkspaceCache(ctx)
+
+	key := storage.WorkspaceDirectory{OpenID: "viewer-a", Source: "drive", Parent: "personal_folder"}
+	if _, ok := ws.workspaceCache.Get(key); !ok {
+		t.Fatal("personal directory was not warmed in the selected project")
+	}
+	if _, ok := root.workspaceCache.Get(key); ok {
+		t.Fatal("personal directory was warmed in the wrong project")
+	}
+	key.OpenID = "former-member"
+	if _, ok := ws.workspaceCache.Get(key); ok {
+		t.Fatal("directory was warmed for an account without project access")
+	}
+}

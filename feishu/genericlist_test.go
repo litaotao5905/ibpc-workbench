@@ -4,6 +4,7 @@ import (
 	"encoding/json"
 	"net/http"
 	"net/http/httptest"
+	"strings"
 	"sync/atomic"
 	"testing"
 	"time"
@@ -259,5 +260,54 @@ func TestFetchGenericTableRowDeltaSearchAndDeleteFallback(t *testing.T) {
 	}
 	if atomic.LoadInt32(&recordsCalls) != 2 {
 		t.Fatalf("expected fallback to /records on deletion, got recordsCalls=%d", recordsCalls)
+	}
+}
+
+func TestBitableClientTimeoutAnd1254607Backoff(t *testing.T) {
+	c := NewClient(nil)
+	if c.httpClient.Timeout < 60*time.Second {
+		t.Fatalf("expected httpClient timeout >= 60s, got %s", c.httpClient.Timeout)
+	}
+
+	origBackoff := bitableRetryBackoff
+	defer func() { bitableRetryBackoff = origBackoff }()
+	var backoffs []int
+	bitableRetryBackoff = func(attempt int) time.Duration {
+		backoffs = append(backoffs, attempt)
+		return time.Millisecond
+	}
+
+	var tenant int32
+	var calls atomic.Int32
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		switch {
+		case r.URL.Path == "/open-apis/auth/v3/tenant_access_token/internal":
+			tenantHandler(&tenant)(w, r)
+		case strings.HasSuffix(r.URL.Path, "/fields"):
+			writeJSON(w, 200, map[string]any{"code": 0, "data": map[string]any{"items": []any{
+				map[string]any{"field_name": "标题", "type": 1, "is_primary": true},
+			}}})
+		case strings.HasSuffix(r.URL.Path, "/records"):
+			n := calls.Add(1)
+			if n <= 2 {
+				writeJSON(w, 400, map[string]any{"code": 1254607, "msg": "Data not ready, please try again later"})
+				return
+			}
+			writeJSON(w, 200, map[string]any{"code": 0, "data": map[string]any{"items": []any{
+				map[string]any{"record_id": "rec1", "fields": map[string]any{"标题": "ok"}},
+			}}})
+		default:
+			w.WriteHeader(404)
+		}
+	}))
+	defer srv.Close()
+
+	b := newBitableTestService(srv.URL)
+	_, recs, err := b.FetchGenericTable("app1", "tbl1", "")
+	if err != nil || len(recs) != 1 || recs[0].RecordID != "rec1" {
+		t.Fatalf("expected retry recovery after 1254607, got recs=%+v err=%v", recs, err)
+	}
+	if calls.Load() != 3 || len(backoffs) != 2 || backoffs[0] != 1 || backoffs[1] != 2 {
+		t.Fatalf("unexpected retry sequence: calls=%d backoffs=%v", calls.Load(), backoffs)
 	}
 }

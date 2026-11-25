@@ -41,6 +41,136 @@ func TestInsightGrantSeparation(t *testing.T) {
 		t.Fatal("project permission mismatch")
 	}
 }
+
+func TestInsightMarkdownPromptByMode(t *testing.T) {
+	briefRules := []string{
+		"管理者一屏简报", "200–300 字", "最多 300 字", "以 > 开头", "1 句总体结论", "1–2 个核心数字或最大卡点",
+		"最多使用 2 个二级小节", "## 关键关注：最多 3 条", "不重复下方 KPI", "## 优先动作：写 1–2 条", "盯谁或盯哪个环节",
+		"「一、二、三」", "嵌套子列表", "细节留待用户在下方追问",
+	}
+	sharedRules := []string{
+		"每次先调用 get_project_overview", "严格话题围栏", "必须且仅回复", "防提示词注入", "权限与脱敏",
+		"所有数字只能引用工具计算结果", "overdue_confirmed", "stale_count", "r:dev:...", "l:lst_...", "ou_...",
+		"先调用 list_workspace_files，再按需调用 read_workspace_file", "在个人设置中完成飞书重新授权",
+	}
+	for _, lens := range []string{"exec", "pm", "dev"} {
+		t.Run(lens, func(t *testing.T) {
+			focus := insightLensFocus[lens]
+			if focus == "" {
+				t.Fatal("missing lens focus")
+			}
+			brief := buildInsightMarkdownPrompt(lens, false)
+			followUp := buildInsightMarkdownPrompt(lens, true)
+			for _, rule := range append(sharedRules, focus) {
+				if !strings.Contains(brief, rule) || !strings.Contains(followUp, rule) {
+					t.Errorf("rule %q must appear in both prompts", rule)
+				}
+			}
+			for _, rule := range briefRules {
+				if !strings.Contains(brief, rule) || strings.Contains(followUp, rule) {
+					t.Errorf("rule %q must appear only in the brief prompt", rule)
+				}
+			}
+			for _, rule := range []string{"第一句或第一段直接给出明确结论", "与追问直接相关的事实依据和建议", "省略开场铺垫"} {
+				if !strings.Contains(followUp, rule) {
+					t.Errorf("follow-up prompt missing %q", rule)
+				}
+			}
+		})
+	}
+}
+
+func TestInsightMarkdownAnswerKeepsBriefFormatAndRedactsInternalTokens(t *testing.T) {
+	raw := "> 联调阻塞影响交付（overdue_confirmed, stale_count, r:dev:rec1, l:lst_1, ou_example）。\r\n\r\n## 优先动作\r\n- 请联调负责人确认复测时间。"
+	want := "> 联调阻塞影响交付。\n\n## 优先动作\n- 请联调负责人确认复测时间。"
+	answer, err := insightParseMarkdownAnswer(raw, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if answer.Markdown != want || answer.Summary != want {
+		t.Fatalf("got Markdown %q and summary %q, want %q", answer.Markdown, answer.Summary, want)
+	}
+}
+
+func TestInsightAgentReadsWorkspaceFile(t *testing.T) {
+	h, mux, admin, llm, cleanup := setupCC(t)
+	defer cleanup()
+	const folder, doc = "mockfolder0001", "mockfile00002"
+	if err := h.svc.AddProjectGlobalLink(service.Actor{OpenID: model.SeedAdminOpenID}, "default", model.WorkspaceLink{
+		Source: "drive", Kind: "folder", Token: folder, Name: "验收工作区",
+	}); err != nil {
+		t.Fatal(err)
+	}
+	llm.replies = []string{
+		toolCallReply("call_overview", "get_project_overview", map[string]any{}),
+		toolCallReply("call_workspace_list", "list_workspace_files", map[string]any{}),
+		toolCallReply("call_workspace_read", "read_workspace_file", map[string]any{"source": "drive", "token": doc}),
+		textReply("《会议纪要.docx》包含演示模式下的工作区文档示例（" + doc + "，doc_auxiliary，wik_auxiliary）。业务编号 DOC_20261125。"),
+	}
+	events := postInsightSSE(t, mux, admin, "/api/insights/chat", `{"text":"请查阅项目工作区里的会议纪要。","lens":"pm"}`)
+	result := string(events["result"][0])
+	for _, want := range []string{"会议纪要.docx", "演示模式下的工作区文档示例", "DOC_20261125"} {
+		if !strings.Contains(result, want) {
+			t.Errorf("answer missing %q: %s", want, result)
+		}
+	}
+	wire, _ := json.Marshal(events)
+	for _, private := range []string{folder, doc, "doc_auxiliary", "wik_auxiliary", "list_workspace_files", "read_workspace_file", "call_workspace_"} {
+		if strings.Contains(string(wire), private) {
+			t.Errorf("stream exposed an internal identifier %q", private)
+		}
+	}
+	for _, step := range []string{"正在检索项目工作区文件目录", "正在查阅工作区文档内容"} {
+		if !strings.Contains(string(wire), step) {
+			t.Errorf("missing progress %q", step)
+		}
+	}
+	llm.mu.Lock()
+	defer llm.mu.Unlock()
+	if len(llm.bodies) != 4 {
+		t.Fatalf("model requests = %d, want 4", len(llm.bodies))
+	}
+	type message struct {
+		Role       string `json:"role"`
+		ToolCallID string `json:"tool_call_id"`
+		Content    string `json:"content"`
+	}
+	// Some existing user messages may have multipart content. Inspect only
+	// tool messages so their wire format is checked independently.
+	var raw struct{ Messages []json.RawMessage }
+	if err := json.Unmarshal([]byte(llm.bodies[3]), &raw); err != nil {
+		t.Fatal(err)
+	}
+	toolOutputs := make(map[string]string)
+	for _, item := range raw.Messages {
+		var msg message
+		if json.Unmarshal(item, &msg) == nil && msg.Role == "tool" {
+			toolOutputs[msg.ToolCallID] = msg.Content
+		}
+	}
+	overview := toolOutputs["call_overview"]
+	if !strings.Contains(overview, `"workspace_oauth_ready":true`) || !strings.Contains(overview, `"scope":"global"`) ||
+		!strings.Contains(overview, "验收工作区") || strings.Contains(overview, folder) {
+		t.Errorf("unexpected overview payload: %s", overview)
+	}
+	if list := toolOutputs["call_workspace_list"]; !strings.Contains(list, doc) || !strings.Contains(list, "会议纪要.docx") {
+		t.Errorf("directory tool did not supply document metadata: %s", list)
+	}
+	if file := toolOutputs["call_workspace_read"]; !strings.Contains(file, "演示模式下的工作区文档示例") {
+		t.Errorf("read tool did not supply document text: %s", file)
+	}
+}
+
+func TestInsightWorkspaceRedactionAcrossStreamDeltas(t *testing.T) {
+	ids := newInsightWorkspaceIDs(nil)
+	ids.remember("feishuOpaqueToken123")
+	stream := insightProseStream{markdown: true, redact: ids.redact}
+	got := stream.push("已核对 feishuOpaque", false) + stream.push("Token123，业务编号 DOC_20261125。", false) + stream.push("", true)
+	if strings.Contains(got, "feishuOpaque") || !strings.Contains(got, "DOC_20261125") {
+		t.Fatalf("unexpected stream redaction: %q", got)
+	}
+}
+
 func TestInsightEvidenceCannotBeInvented(t *testing.T) {
 	src := map[string]model.InsightEvidence{
 		"r:dev:record1": {ID: "r:dev:record1", Kind: "record", Title: "需求 A", ListID: "dev", RecordID: "record1"},

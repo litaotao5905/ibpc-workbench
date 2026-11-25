@@ -29,6 +29,7 @@ type memoryWikiNode struct {
 	SpaceID  string `json:"space_id"`
 	Token    string `json:"node_token"`
 	Parent   string `json:"parent_node_token"`
+	Title    string `json:"title"`
 	ObjType  string `json:"obj_type"`
 	ObjToken string `json:"obj_token"`
 	HasChild bool   `json:"has_child"`

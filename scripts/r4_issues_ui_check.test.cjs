@@ -10,6 +10,7 @@ const root = join(__dirname, '..');
 const app = readFileSync(join(root, 'web/app.js'), 'utf8');
 const html = readFileSync(join(root, 'web/index.html'), 'utf8');
 const css = readFileSync(join(root, 'web/style.css'), 'utf8');
+const insights = readFileSync(join(root, 'web/insights.js'), 'utf8');
 
 function extractSlice(startAnchor, endAnchor) {
   const s = app.indexOf(startAnchor);
@@ -268,8 +269,9 @@ test('20261119089: New conversation dispatch activates waiting card across 0-mes
 });
 
 test('HTML & CSS wiring and cache-bust version tags', () => {
-  assert.match(html, /\/style\.css\?v=20261120r7/);
-  assert.match(html, /\/app\.js\?v=20261121v2/);
+  assert.match(html, /\/style\.css\?v=20261125s1/);
+  assert.match(html, /\/app\.js\?v=20261125s1/);
+  assert.match(html, /\/insights\.js\?v=20261125v7/);
   for (const id of ['glStatusTabs', 'glBtnFilter', 'glFilterBadge', 'glFilterPop', 'glActiveFilters', 'glAssistWelcome']) {
     assert.ok(html.includes(`id="${id}"`), `missing #${id} in web/index.html`);
   }
@@ -281,4 +283,267 @@ test('HTML & CSS wiring and cache-bust version tags', () => {
   assert.match(app, /details\.open = false/);
   assert.match(app, /if \(event\.key === 'Enter' && !event\.shiftKey && !event\.isComposing\)/);
   assert.equal(html.includes('data-empty-hint='), false);
+});
+
+test('20261124114: missing and broken user avatars use the same silhouette', () => {
+  const listeners = {};
+  const avatarImage = { style: {}, removeAttribute(name) { delete this[name]; } };
+  const avatarFallback = { style: {} };
+  class TestImage {
+    constructor(dataset = {}) {
+      this.dataset = dataset;
+      this.classList = { contains: () => false };
+    }
+    replaceWith(node) { this.replacement = node; }
+  }
+  const ctx = vm.createContext({
+    escapeHTML,
+    state: {
+      sessionUser: { name: '登录用户', avatar_url: 'https://example.test/self.png' },
+      userAvatars: { '李涛涛': 'https://example.test/admin.png', 'ou_member': 'https://example.test/member.png' },
+    },
+    el: { sbUserAvatar: {}, authAvatarImg: avatarImage, authAvatarFallback: avatarFallback },
+    window: {},
+    glFindPersonMeta: () => null,
+    HTMLImageElement: TestImage,
+    document: {
+      addEventListener(type, fn) { listeners[type] = fn; },
+      createElement(tag) { return tag === 'img' ? new TestImage() : { tag }; },
+    },
+  });
+  vm.runInContext([
+    extractSlice('function isSafeUrl(', '// 异步拉取后台团队人员头像字典'),
+    extractSlice('function updateSidebarProfile(', '// 动态拉取飞书多维表格字段列定义'),
+    extractSlice('function glPersonAvatarHTML(', 'function glPersonPlaceholder('),
+    extractSlice('function renderAuthAvatar(', 'function renderFeishuAuthStatus('),
+    insights.slice(insights.indexOf('function insEl('), insights.indexOf('function insIcon(')),
+  ].join('\n'), ctx);
+  ctx.installImageFallback();
+
+  const defaultSVG = ctx.avatarFallbackContent();
+  assert.match(defaultSVG, /<svg class="default-avatar-svg"[^>]*aria-hidden="true"/);
+  assert.ok(ctx.avatarImgHTML('', '未知', 'img', 'fallback').includes(defaultSVG));
+  assert.ok(ctx.glPersonAvatarHTML('没有头像').includes(defaultSVG));
+  assert.match(ctx.avatarImgHTML('', '呆呆鸟', 'img', 'fallback', 'div', '呆'), />呆<\/div>/);
+  assert.equal(ctx.getUserAvatar('李'), '');
+  assert.equal(ctx.getUserAvatar('李涛涛的同事'), '');
+  assert.equal(ctx.getUserAvatar('ou_mem'), '');
+  assert.equal(ctx.getUserAvatar('ou_member'), 'https://example.test/member.png');
+  assert.equal(ctx.getUserAvatar('我'), 'https://example.test/self.png');
+  assert.equal(ctx.getUserAvatar('未配置人员'), '');
+
+  const broken = new TestImage({ fallbackClass: 'msg-avatar avatar-user', fallbackTag: 'div' });
+  listeners.error({ target: broken });
+  assert.deepEqual(broken.replacement, { tag: 'div', className: 'msg-avatar avatar-user', innerHTML: defaultSVG });
+  const bot = new TestImage({ fallbackClass: 'msg-avatar avatar-bot', fallbackText: '呆' });
+  listeners.error({ target: bot });
+  assert.equal(bot.replacement.innerHTML, '呆');
+  const person = new TestImage({ fallbackClass: 'person-chip-avatar' });
+  listeners.error({ target: person });
+  assert.equal(person.replacement.innerHTML, defaultSVG);
+
+  const insightUnknown = ctx.insUserAvatar('其他成员');
+  assert.equal(insightUnknown.innerHTML, defaultSVG);
+  const insightSelf = ctx.insUserAvatar('我');
+  assert.equal(insightSelf.src, 'https://example.test/self.png');
+  assert.equal(ctx.insUserAvatar('登录用户').src, insightSelf.src);
+  listeners.error({ target: insightSelf });
+  assert.equal(insightSelf.replacement.className, 'ins-user-avatar');
+  assert.equal(insightSelf.replacement.innerHTML, defaultSVG);
+
+  ctx.state.sessionUser.avatar_url = '';
+  ctx.updateSidebarProfile({});
+  assert.ok(ctx.el.sbUserAvatar.innerHTML.includes(defaultSVG));
+  ctx.state.sessionUser = { open_id: 'ou_without_avatar' };
+  ctx.updateSidebarProfile({ feishu: { my_user_name: '李涛涛' } });
+  assert.ok(ctx.el.sbUserAvatar.innerHTML.includes(defaultSVG));
+  for (const user of [null, { name: '已授权' }]) {
+    ctx.renderAuthAvatar(user);
+    assert.equal(avatarImage.style.display, 'none');
+    assert.equal(avatarFallback.style.display, 'flex');
+  }
+  ctx.renderAuthAvatar({ avatar_url: 'https://example.test/broken.png' });
+  assert.equal(avatarFallback.style.display, 'none');
+  avatarImage.onerror();
+  assert.equal(avatarFallback.style.display, 'flex');
+  assert.match(html, /id="authAvatarFallback"[^>]*><svg class="default-avatar-svg"/);
+});
+
+test('20261124114: conversation list keeps unknown owners and their default avatar', () => {
+  const list = { innerHTML: '' };
+  const state = {
+    userAuth: { avatar_url: 'https://example.test/admin.png' },
+    tasks: [{ id: 'task1', assignee: '张三', assignee_users: [{ name: '李涛涛', avatar_url: 'https://example.test/admin.png' }] }],
+    conversations: [
+      { id: 'unknown', title: '发起人未知' },
+      { id: 'assigned', title: '责任人优先', task_ids: ['task1'], creator_name: '李涛涛', creator_avatar: 'https://example.test/admin.png' },
+    ],
+  };
+  const ctx = vm.createContext({
+    state,
+    el: { convThreadsList: list },
+    getMyName: () => '李涛涛',
+    escapeHTML,
+    convTaskIds: c => c.task_ids || [],
+    convSearchTokens: () => [],
+    convBindSig: () => '',
+    convSourceItems: () => [],
+    srcItemText: () => '',
+    convTitleOf: c => c.title,
+    convIsBound: () => false,
+    formatTime: () => '',
+  });
+  vm.runInContext([
+    extractSlice('function isSafeUrl(', '// 异步拉取后台团队人员头像字典'),
+    extractSlice('function conversationOwner(', '// 选中某个会话'),
+  ].join('\n'), ctx);
+  ctx.renderConversationsList(true);
+  assert.match(list.innerHTML, /class="thread-sender-name">未知<\/span>/);
+  assert.match(list.innerHTML, /class="thread-sender-name">张三<\/span>/);
+  assert.equal((list.innerHTML.match(/default-avatar-svg/g) || []).length, 2);
+  assert.doesNotMatch(list.innerHTML, /admin\.png|李涛涛/);
+  state.conversations[0].creator_name = '李涛涛';
+  ctx.renderConversationsList(true);
+  assert.match(list.innerHTML, /src="https:\/\/example\.test\/admin\.png" alt="李涛涛"/);
+});
+
+test('20261124115: personal project workspace shares changes across both entry points', async () => {
+  assert.match(html, /data-pc-tab="workspace">我的工作区<\/button>/);
+  assert.match(html, /id="pcSubWorkspace"/);
+  const folder = { name: '我的目录', source: 'drive', kind: 'folder', token: 'folder_personal', url: 'https://example.feishu.cn/drive/folder/folder_personal' };
+  const file = { name: '我的文档', source: 'drive', kind: 'file', token: 'file_personal', url: 'https://example.feishu.cn/docx/file_personal' };
+  const defaults = { ...folder, id: 'global1', name: '项目共享目录', token: 'folder_shared', is_global: true };
+  const projects = [{ id: 'a', global_links: [defaults] }, { id: 'b', global_links: [] }];
+  const personal = { a: [{ ...folder, id: 'personal1' }], b: [] };
+  const state = { currentProject: projects[0], projects, selectedConvId: 'c1', selectedTask: { id: 'r1', title: '开发项' } };
+  const calls = [];
+  const listeners = {};
+  const toasts = [];
+  const node = () => ({ innerHTML: '', classList: { toggle() {} }, querySelector: () => null });
+  const nodes = Object.fromEntries(['workspacePanel', 'wsPicker', 'pcSubWorkspace', 'pcWorkspaceGlobal', 'pcWorkspacePersonal', 'pcWorkspaceAdd'].map(id => [id, node()]));
+  nodes.pcWorkspaceAdd.addEventListener = (type, fn) => { listeners.addWorkspace = fn; };
+  const ctx = vm.createContext({
+    state,
+    escapeHTML,
+    URLSearchParams,
+    DEV_LIST_ID: 'dev',
+    currentConv: () => ({ source_items: [{ list_id: 'lst1', record_id: 'r2', title: '关联条目' }] }),
+    convSourceItems: c => c?.source_items || [],
+    devItemOf: t => ({ list_id: 'dev', record_id: t.id, title: t.title }),
+    el: { viewSettings: { querySelector: () => ({ dataset: { tab: 'projectCfg' } }) }, btnSaveAllSettings: {} },
+    bindProjectCredentials() {},
+    pcCopyDevProfile() {},
+    showToast(message, type) { if (type === 'error') toasts.push(message); },
+    document: {
+      addEventListener(type, fn) { listeners[type] = fn; },
+      getElementById: id => nodes[id],
+      querySelectorAll: () => [],
+    },
+    async apiFetch(url, opts) {
+      const query = new URLSearchParams(url.split('?')[1]);
+      const { projectId, method } = opts;
+      const body = opts.body && JSON.parse(opts.body);
+      calls.push({ url, projectId, body });
+      if (url.startsWith('/api/workspace/browse?')) {
+        return { json: { code: 0, data: query.get('parent') ? [] : [folder, file], updated_at: new Date().toISOString() } };
+      }
+      if (url === '/api/workspace/copy') return { json: { code: 0, data: {} } };
+      if (url === '/api/workspace/links/remove') {
+        personal[projectId] = personal[projectId].filter(link => link.id !== body.id);
+      } else if (method === 'POST') {
+        personal[projectId].push({ ...body.link, id: body.link.token });
+      } else {
+        const list = query.get('scope') === 'project' ? personal[projectId] : [];
+        const global = query.get('include_global') === '0' ? [] : projects.find(p => p.id === projectId).global_links;
+        return { json: { code: 0, data: [...global, ...list] } };
+      }
+      return { json: { code: 0 } };
+    },
+  });
+  vm.runInContext([
+    extractSlice('function isSafeUrl(', 'function avatarFallbackContent('),
+    extractSlice('const WS =', 'const DETAIL_TAB_KEY'),
+    extractSlice('async function wsLoadLinks(', '// ---- 会话标题自定义'),
+    extractSlice('const pc =', '// ---------- 开发机与 Git ----------'),
+    extractSlice('function pcBind()', '\npcBind();'),
+    "WS.tab = 'workspace'; pcBind(); installWorkspaceHandlers(); installWorkspaceDrag();",
+  ].join('\n'), ctx);
+  const ws = vm.runInContext('WS', ctx);
+  const pc = vm.runInContext('pc', ctx);
+  const flush = () => new Promise(resolve => setImmediate(resolve));
+  const panel = nodes.workspacePanel;
+
+  ctx.renderWorkspace();
+  await flush();
+  assert.match(panel.innerHTML, /项目默认工作区[\s\S]*我的项目工作区[\s\S]*本项目所有会话共享[\s\S]*本会话/);
+  assert.equal((panel.innerHTML.match(/>项目共享目录<\/a>/g) || []).length, 1);
+  assert.match(panel.innerHTML, /data-ws-add="item:dev:r1"/);
+  assert.match(panel.innerHTML, /data-ws-add="item:lst1:r2"/);
+  assert.doesNotMatch(panel.innerHTML, /data-ws-add="(?:task:|global)|data-ws-del="global1"/);
+  assert.match(panel.innerHTML, /data-ws-del="personal1" data-ws-del-scope="project"/);
+  assert.equal(calls.filter(call => call.url.includes('include_global=0')).length, 4);
+
+  pc.projectId = 'b';
+  ctx.pcSwitchSub('workspace');
+  await flush();
+  assert.equal(ctx.el.btnSaveAllSettings.hidden, true);
+  assert.match(nodes.pcWorkspaceGlobal.innerHTML, /暂无项目默认工作区/);
+  listeners.addWorkspace();
+  await flush();
+  assert.equal(ws.picker.scope, 'pc-project:b');
+  assert.ok(calls.some(call => call.url.startsWith('/api/workspace/browse?') && call.projectId === 'b'));
+  for (const link of [folder, file]) {
+    await ctx.wsPick(ctx.wsNodeKey('picker:b', link));
+  }
+  assert.equal(ws.picker.scope, 'pc-project:b', 'picker remains open for consecutive selections');
+  assert.match(nodes.pcWorkspacePersonal.innerHTML, /href="https:\/\/example\.feishu\.cn\/docx\/file_personal"/);
+  assert.equal(personal.b.length, 2);
+  assert.doesNotMatch(panel.innerHTML, /file_personal/);
+
+  const click = (selector, dataset = {}) => listeners.click({
+    target: { closest: s => s === selector ? { dataset } : null, classList: { contains: () => false } },
+  });
+  await click('[data-ws-del]', { wsDelScope: 'project', wsDel: file.token, wsProject: 'b' });
+  assert.doesNotMatch(nodes.pcWorkspacePersonal.innerHTML, /file_personal/);
+  assert.equal(personal.b.length, 1);
+  assert.equal(personal.a.length, 1);
+
+  ctx.closeWsPicker();
+  ctx.pcSelectProject('a');
+  await flush();
+  assert.match(nodes.pcWorkspaceGlobal.innerHTML, /class="ws-global-tag"/);
+  assert.doesNotMatch(nodes.pcWorkspaceGlobal.innerHTML, /data-ws-del/);
+  listeners.addWorkspace();
+  await flush();
+  await ctx.wsPick(ctx.wsNodeKey('picker:a', file));
+  assert.match(nodes.pcWorkspacePersonal.innerHTML, /file_personal/);
+  assert.match(panel.innerHTML, /file_personal/);
+  await click('[data-ws-del]', { wsDelScope: 'project', wsDel: file.token });
+  assert.doesNotMatch(nodes.pcWorkspacePersonal.innerHTML, /file_personal/);
+  assert.doesNotMatch(panel.innerHTML, /file_personal/);
+  ctx.closeWsPicker();
+
+  await click('[data-ws-refresh]');
+  assert.ok(calls.some(call => call.url.includes('parent=folder_personal&refresh=true') && call.projectId === 'a'));
+  const row = { dataset: { wsNode: ctx.wsNodeKey('project#personal1', folder) }, closest: () => null };
+  const target = { closest: selector => selector === '.ws-row[data-ws-node]' ? row : null };
+  let payload;
+  listeners.dragstart({ target, dataTransfer: { setData(_mime, data) { payload = JSON.parse(data); } } });
+  assert.equal(payload.url, folder.url);
+  assert.equal(payload.from, 'ws');
+  await listeners.drop({
+    target,
+    preventDefault() {},
+    dataTransfer: { getData: () => JSON.stringify({ from: 'chat', kind: 'link', url: file.url }) },
+  });
+  assert.ok(calls.some(call => call.url === '/api/workspace/copy' && call.body.folder_token === folder.token));
+  assert.deepEqual(toasts, []);
+
+  state.currentProject = projects[1];
+  ctx.wsResetProject();
+  assert.equal(ws.links.project, undefined);
+  ctx.renderWorkspace();
+  await flush();
+  assert.doesNotMatch(panel.innerHTML, /项目共享目录|personal1/);
+  assert.match(panel.innerHTML, new RegExp(folder.token));
 });

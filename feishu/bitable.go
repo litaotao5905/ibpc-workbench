@@ -153,12 +153,23 @@ func (b *BitableService) fetchAllPages(basePath string, q url.Values, what strin
 	})
 }
 
+var bitableRetryBackoff = func(attempt int) time.Duration {
+	switch attempt {
+	case 1:
+		return 3 * time.Second
+	case 2:
+		return 6 * time.Second
+	default:
+		return 12 * time.Second
+	}
+}
+
 func (b *BitableService) fetchPageWithRetry(method, fullPath string, body any, what string) (bitablePageEnvelope, error) {
 	var env bitablePageEnvelope
 	var lastErr error
 	for attempt := 0; attempt < 3; attempt++ {
 		if attempt > 0 {
-			time.Sleep(time.Duration(attempt) * 500 * time.Millisecond)
+			time.Sleep(bitableRetryBackoff(attempt))
 		}
 		respBytes, err := b.client.DoRequest(method, fullPath, body)
 		if err != nil {

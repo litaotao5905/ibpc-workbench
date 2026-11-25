@@ -60,6 +60,15 @@ type ImageInput struct {
 	Data     string `json:"data"`
 }
 
+// StreamEvent is a delta or tool lifecycle event from the local sidecar.
+type StreamEvent struct {
+	Type    string          `json:"type"`
+	Delta   string          `json:"delta,omitempty"`
+	Name    string          `json:"name,omitempty"`
+	Args    json.RawMessage `json:"args,omitempty"`
+	IsError bool            `json:"is_error,omitempty"`
+}
+
 // RunRequest defines one isolated Pi Agent execution.
 type RunRequest struct {
 	ModelConfig  ModelConfig
@@ -70,6 +79,7 @@ type RunRequest struct {
 	ExtraParts   []any
 	Tools        []ToolSpec
 	MaxTurns     int
+	OnEvent      func(StreamEvent) `json:"-"`
 }
 
 // RunResult is returned when Pi Agent completes.
@@ -368,6 +378,7 @@ func (r *Runner) Run(ctx context.Context, req RunRequest) (RunResult, error) {
 		ExtraParts    []any            `json:"extra_parts,omitempty"`
 		Tools         []ToolSpec       `json:"tools,omitempty"`
 		MaxTurns      int              `json:"max_turns,omitempty"`
+		Stream        bool             `json:"stream"`
 	}{
 		RunID:         runID,
 		CallbackURL:   r.cbURL,
@@ -380,6 +391,7 @@ func (r *Runner) Run(ctx context.Context, req RunRequest) (RunResult, error) {
 		ExtraParts:    req.ExtraParts,
 		Tools:         req.Tools,
 		MaxTurns:      req.MaxTurns,
+		Stream:        req.OnEvent != nil,
 	}
 
 	raw, err := json.Marshal(payload)
@@ -404,6 +416,10 @@ func (r *Runner) Run(ctx context.Context, req RunRequest) (RunResult, error) {
 		return RunResult{}, redactKeyError(err, req.ModelConfig.APIKey)
 	}
 	defer resp.Body.Close()
+
+	if req.OnEvent != nil && resp.StatusCode < http.StatusBadRequest {
+		return readRunStream(resp.Body, req.OnEvent, req.ModelConfig.APIKey)
+	}
 
 	bodyBytes, err := io.ReadAll(io.LimitReader(resp.Body, 8<<20))
 	if err != nil {
@@ -437,6 +453,50 @@ func (r *Runner) Run(ctx context.Context, req RunRequest) (RunResult, error) {
 		FinishReason:   out.FinishReason,
 		ToolCallsCount: out.ToolCallsCount,
 	}, nil
+}
+
+func readRunStream(body io.Reader, onEvent func(StreamEvent), apiKey string) (RunResult, error) {
+	reader := bufio.NewReader(body)
+	for {
+		raw, err := reader.ReadBytes('\n')
+		if len(bytes.TrimSpace(raw)) != 0 {
+			var line struct {
+				StreamEvent
+				OK             bool   `json:"ok"`
+				Error          string `json:"error"`
+				Text           string `json:"text"`
+				Thinking       string `json:"thinking"`
+				FinishReason   string `json:"finish_reason"`
+				ToolCallsCount int    `json:"tool_calls_count"`
+			}
+			if decodeErr := json.Unmarshal(raw, &line); decodeErr != nil {
+				return RunResult{}, redactKeyError(fmt.Errorf("decode pi agent stream: %w", decodeErr), apiKey)
+			}
+			switch line.Type {
+			case "thinking_delta", "text_delta", "tool_start", "tool_end":
+				onEvent(line.StreamEvent)
+			case "result":
+				if !line.OK {
+					if line.Error == "" {
+						line.Error = "pi agent stream reported a failure"
+					}
+					return RunResult{}, redactKeyError(errors.New(line.Error), apiKey)
+				}
+				return RunResult{
+					Text:           line.Text,
+					Thinking:       line.Thinking,
+					FinishReason:   line.FinishReason,
+					ToolCallsCount: line.ToolCallsCount,
+				}, nil
+			}
+		}
+		if errors.Is(err, io.EOF) {
+			return RunResult{}, errors.New("pi agent stream ended before the final result")
+		}
+		if err != nil {
+			return RunResult{}, redactKeyError(fmt.Errorf("read pi agent stream: %w", err), apiKey)
+		}
+	}
 }
 
 // Shutdown cleanly terminates the Node sidecar and callback listener.

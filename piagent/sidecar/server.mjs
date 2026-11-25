@@ -93,6 +93,12 @@ globalThis.fetch = async (input, init) => {
     if (typeof msg.content === "string" && msg.content.length > 0) {
       roleDelta.content = msg.content;
     }
+    for (const field of ["reasoning_content", "reasoning", "reasoning_text"]) {
+      if (typeof msg[field] === "string" && msg[field].length > 0) {
+        roleDelta[field] = msg[field];
+        break;
+      }
+    }
     if (Array.isArray(msg.tool_calls) && msg.tool_calls.length > 0) {
       roleDelta.tool_calls = msg.tool_calls.map((tc, idx) => ({
         index: typeof tc.index === "number" ? tc.index : idx,
@@ -172,10 +178,10 @@ function buildDynamicModel(mc) {
     api: "openai-completions",
     provider: "custom-openai",
     baseUrl,
-    reasoning: false,
+    reasoning: isDeepSeek && !mc.no_thinking,
     input: ["text", "image"],
     cost: { input: 0, output: 0, cacheRead: 0, cacheWrite: 0 },
-    contextWindow: 128000,
+    contextWindow: Math.max(isDeepSeek ? 262144 : 128000, maxTokens * 2),
     maxTokens,
     samplingParams,
     compat: {
@@ -313,6 +319,7 @@ function extractAssistantResult(messages) {
         : [];
       const text = textParts.join("").trim();
       const thinking = thinkingParts.join("\n\n").trim();
+      // Preserve length as a completion outcome so callers can retry truncated output.
       const finishReason = m.stopReason || "";
       const error = m.stopReason === "error" ? (m.errorMessage || "model request failed") : "";
       return { text, thinking, finishReason, error };
@@ -322,6 +329,7 @@ function extractAssistantResult(messages) {
 }
 
 async function handleRun(req, res, body) {
+  const stream = !!body.stream;
   const mc = body.model_config || {};
   if (!mc.base_url || !mc.model) {
     res.writeHead(400, { "content-type": "application/json" });
@@ -444,7 +452,7 @@ async function handleRun(req, res, body) {
   const { session } = await createAgentSession({
     cwd: process.cwd(),
     model,
-    thinkingLevel: body.no_thinking ? "off" : "low",
+    thinkingLevel: mc.no_thinking ? "off" : "low",
     modelRuntime,
     resourceLoader,
     noTools: "builtin",
@@ -461,9 +469,32 @@ async function handleRun(req, res, body) {
       session.abort?.();
     } catch {}
   };
-  req.on("close", abortOnClose);
+  res.on("close", abortOnClose);
+  const emit = (obj) => {
+    if (!res.writableEnded && !res.destroyed) res.write(JSON.stringify(obj) + "\n");
+  };
+  let unsub;
 
   try {
+    if (res.destroyed) return;
+    if (stream && !res.writableEnded) {
+      res.writeHead(200, {
+        "content-type": "application/x-ndjson; charset=utf-8",
+        "cache-control": "no-cache",
+      });
+      res.flushHeaders();
+      unsub = session.subscribe((ev) => {
+        if (ev?.type === "message_update") {
+          const ae = ev.assistantMessageEvent;
+          if (ae?.type === "thinking_delta" && ae.delta) emit({ type: "thinking_delta", delta: String(ae.delta) });
+          if (ae?.type === "text_delta" && ae.delta) emit({ type: "text_delta", delta: String(ae.delta) });
+        } else if (ev?.type === "tool_execution_start") {
+          emit({ type: "tool_start", name: String(ev.toolName || ""), args: ev.args || {} });
+        } else if (ev?.type === "tool_execution_end") {
+          emit({ type: "tool_end", name: String(ev.toolName || ""), is_error: !!ev.isError });
+        }
+      });
+    }
     const projected = typeof sessionManager.buildSessionProjection === "function"
       ? sessionManager.buildSessionProjection()
       : sessionManager.buildSessionContext();
@@ -482,6 +513,19 @@ async function handleRun(req, res, body) {
     });
 
     const out = extractAssistantResult(session.agent.state.messages);
+    if (stream) {
+      emit({
+        type: "result",
+        ok: !out.error,
+        error: out.error || "",
+        text: out.text,
+        thinking: out.thinking,
+        finish_reason: out.finishReason,
+        tool_calls_count: toolCallsCount,
+      });
+      if (!res.writableEnded && !res.destroyed) res.end();
+      return;
+    }
     if (out.error) {
       res.writeHead(502, { "content-type": "application/json" });
       res.end(JSON.stringify({ ok: false, error: out.error, tool_calls_count: toolCallsCount }));
@@ -495,8 +539,13 @@ async function handleRun(req, res, body) {
       finish_reason: out.finishReason,
       tool_calls_count: toolCallsCount,
     }));
+  } catch (err) {
+    if (!stream || !res.headersSent) throw err;
+    emit({ type: "result", ok: false, error: String(err?.message || err || "pi agent failed"), tool_calls_count: toolCallsCount });
+    if (!res.writableEnded && !res.destroyed) res.end();
   } finally {
-    req.off("close", abortOnClose);
+    unsub?.();
+    res.off("close", abortOnClose);
     try {
       session.dispose();
     } catch {}

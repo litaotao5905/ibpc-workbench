@@ -42,13 +42,12 @@ func (h *Handler) handleProjects(w http.ResponseWriter, r *http.Request) {
 			model.Project
 			RemoveBackgroundIDs []string `json:"remove_background_ids"`
 		}
-		uploads, err := readListAttachments(w, r)
+		uploads, err := readMultipartAttachments(w, r)
 		if err != nil {
 			h.error(w, http.StatusBadRequest, err.Error())
 			return
 		}
 		if r.MultipartForm != nil {
-			defer r.MultipartForm.RemoveAll()
 			err = json.Unmarshal([]byte(r.PostFormValue("request")), &req)
 		} else {
 			err = json.NewDecoder(r.Body).Decode(&req)

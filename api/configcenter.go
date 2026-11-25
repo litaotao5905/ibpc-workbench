@@ -1070,14 +1070,13 @@ type ccChatRequest struct {
 
 func (h *Handler) ccHandleChat(w http.ResponseWriter, r *http.Request, user *model.WorkbenchUser) {
 	_ = http.NewResponseController(w).SetWriteDeadline(time.Now().Add(ccChatWriteLimit + 15*time.Second))
-	files, err := readListAttachments(w, r)
+	files, err := readMultipartAttachments(w, r)
 	if err != nil {
 		h.error(w, http.StatusBadRequest, err.Error())
 		return
 	}
 	var req ccChatRequest
 	if r.MultipartForm != nil {
-		defer r.MultipartForm.RemoveAll()
 		err = json.Unmarshal([]byte(r.PostFormValue("request")), &req)
 	} else {
 		err = json.NewDecoder(r.Body).Decode(&req)

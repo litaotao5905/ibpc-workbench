@@ -37,7 +37,7 @@ type Handler struct {
 	// assumeUser 仅测试使用：非空时，没有会话 cookie 的请求视为该用户已登录。
 	assumeUser *model.WorkbenchUser
 	// Test-only Feishu membership stub; production always calls service.RequireChatMember.
-	checkChatMember func(openID,chatID string)error
+	checkChatMember func(openID, chatID string) error
 }
 
 // oauthStateRecord 区分工作台登录与个人令牌绑定，二者共用 /api/feishu/oauth/callback。
@@ -165,6 +165,7 @@ func (h *Handler) RegisterRoutes(mux *http.ServeMux) {
 		{"/api/dispatch-prompt-draft", (*Handler).handleDispatchPromptDraft, false},
 		{"/api/tasks-dispatch", (*Handler).handleDispatchTask, false},
 		{"/api/conversations", (*Handler).handleConversationsList, false},
+		{"/api/conversation-search", (*Handler).handleConversationSearch, false},
 		{"/api/conversation-pins", (*Handler).handleConversationPins, false},
 		{"/api/link-titles", (*Handler).handleLinkTitles, false},
 		{"/api/workspace/browse", (*Handler).handleWorkspaceBrowse, false},
@@ -195,10 +196,19 @@ func (h *Handler) RegisterRoutes(mux *http.ServeMux) {
 		// AI project insights (read-only analysis; independently permission-gated)
 		{"/api/insights/access", (*Handler).handleInsightAccess, false},
 		{"/api/insights/dashboard", (*Handler).handleInsightDashboard, false},
+		{"/api/insights/brief", (*Handler).handleInsightBrief, false},
 		{"/api/insights/permissions", (*Handler).handleInsightPermissions, false},
 		{"/api/insights/sessions", (*Handler).handleInsightSessions, false},
 		{"/api/insights/sessions/", (*Handler).handleInsightSessionByID, false},
+		{"/api/insights/working-session", (*Handler).handleInsightWorkingSession, false},
+		{"/api/insights/distill-memory", (*Handler).handleInsightDistillMemory, false},
 		{"/api/insights/chat", (*Handler).handleInsightChat, false},
+		{"/api/insights/template-data", (*Handler).handleInsightTemplateData, false},
+		{"/api/insights/templates", (*Handler).handleInsightTemplates, false},
+		{"/api/insights/templates/generate", (*Handler).handleInsightTemplateGenerate, false},
+		{"/api/insights/templates/reviews", (*Handler).handleInsightTemplateReviews, false},
+		{"/api/insights/templates/reviews/", (*Handler).handleInsightTemplateReviewByID, false},
+		{"/api/insights/templates/", (*Handler).handleInsightTemplateByID, false},
 		{"/api/memory/", (*Handler).handleMemory, false},
 		{"/api/ai/query/plan", (*Handler).handleQueryPlan, false},
 		{"/api/knowledge/structured/query", (*Handler).handleStructuredQuery, false},
@@ -215,7 +225,7 @@ func (h *Handler) RegisterRoutes(mux *http.ServeMux) {
 		{"/api/feishu/auth/token", (*Handler).handleManualToken, false},
 		{"/api/feishu/auth/clear", (*Handler).handleClearAuth, false},
 		{"/api/feishu/auth/test-bitable", (*Handler).handleTestBitable, false},
-		{"/api/feishu/data-scope-check",(*Handler).handleFeishuScopeCheck,false},
+		{"/api/feishu/data-scope-check", (*Handler).handleFeishuScopeCheck, false},
 		{"/api/user-avatars", (*Handler).handleUserAvatars, false},
 		{"/api/person-options", (*Handler).handlePersonOptions, false},
 
@@ -275,7 +285,8 @@ func (h *Handler) guard(next http.HandlerFunc, public bool) http.HandlerFunc {
 		isUpload := r.Method == http.MethodPost && strings.HasPrefix(r.URL.Path, "/api/conversations/") && strings.HasSuffix(r.URL.Path, "/send")
 		mediaType, _, _ := mime.ParseMediaType(r.Header.Get("Content-Type"))
 		isFormUpload := r.Method == http.MethodPost && mediaType == "multipart/form-data" &&
-			(isNewListRecordPath(r.URL.Path) || r.URL.Path == "/api/my/skills" || r.URL.Path == "/api/config-center/chat" || r.URL.Path == "/api/projects")
+			(isNewListRecordPath(r.URL.Path) || r.URL.Path == "/api/my/skills" || r.URL.Path == "/api/config-center/chat" ||
+				r.URL.Path == "/api/projects" || r.URL.Path == "/api/insights/chat")
 		if isUpload || isFormUpload {
 			rc := http.NewResponseController(w)
 			_ = rc.SetReadDeadline(time.Now().Add(syncWriteTimeout))
@@ -313,38 +324,52 @@ func (h *Handler) guard(next http.HandlerFunc, public bool) http.HandlerFunc {
 			return
 		}
 		r = r.WithContext(withUser(r.Context(), user))
-        // A project membership does NOT imply membership in its Feishu group.
-        // Reject cached conversation, message, file/media and send requests
-        // before entering the Feishu actor lock to avoid nested lock deadlocks.
-        workspaceConvScope:=r.Method==http.MethodGet && r.URL.Path=="/api/workspace/links" &&
-          strings.HasPrefix(r.URL.Query().Get("scope"),"conv:")
-        if r.URL.Path == "/api/conversations" || r.URL.Path == "/api/conversation-pins" ||
-          r.URL.Path == "/api/tasks-dispatch" || strings.HasPrefix(r.URL.Path,"/api/conversations/") || workspaceConvScope {
-          groupID:=h.svc.ProjectChatID()
-          if r.URL.Path == "/api/conversations" || r.URL.Path == "/api/conversation-pins" ||
-             r.URL.Path == "/api/tasks-dispatch" {
-            if groupID==""&&!h.svc.ViewerScopeMockMode(){
-              h.error(w,http.StatusForbidden,"项目尚未关联飞书群，不能访问会话");return
-            }
-          } else {
-            cid:=""
-            if workspaceConvScope {cid=strings.TrimPrefix(r.URL.Query().Get("scope"),"conv:")} else {
-              cid=strings.Split(strings.TrimPrefix(r.URL.Path,"/api/conversations/"),"/")[0]
-            }
-            conv:=h.svc.GetConversation(cid)
-            if conv==nil {
-              if !h.svc.ViewerScopeMockMode(){h.error(w,http.StatusNotFound,"会话不存在");return}
-            } else if conv.ChatID!=""{groupID=conv.ChatID}
-          }
-          var membershipErr error
-          if h.checkChatMember!=nil {membershipErr=h.checkChatMember(user.OpenID,groupID)} else {membershipErr=h.svc.RequireChatMember(user.OpenID,groupID)}
-          if err:=membershipErr;err!=nil{
-            if errors.Is(err,service.ErrNotChatMember){
-              h.error(w,http.StatusForbidden,"当前账号不在该飞书群，无法查看或操作会话");return
-            }
-            h.error(w,http.StatusServiceUnavailable,"暂时无法核实飞书群成员身份，请重新授权或稍后重试");return
-          }
-        }
+		// A project membership does NOT imply membership in its Feishu group.
+		// Reject cached conversation, message, file/media and send requests
+		// before entering the Feishu actor lock to avoid nested lock deadlocks.
+		workspaceConvScope := r.Method == http.MethodGet && r.URL.Path == "/api/workspace/links" &&
+			strings.HasPrefix(r.URL.Query().Get("scope"), "conv:")
+		if r.URL.Path == "/api/conversations" || r.URL.Path == "/api/conversation-search" || r.URL.Path == "/api/conversation-pins" ||
+			r.URL.Path == "/api/tasks-dispatch" || strings.HasPrefix(r.URL.Path, "/api/conversations/") || workspaceConvScope {
+			groupID := h.svc.ProjectChatID()
+			if r.URL.Path == "/api/conversations" || r.URL.Path == "/api/conversation-search" || r.URL.Path == "/api/conversation-pins" ||
+				r.URL.Path == "/api/tasks-dispatch" {
+				if groupID == "" && !h.svc.ViewerScopeMockMode() {
+					h.error(w, http.StatusForbidden, "项目尚未关联飞书群，不能访问会话")
+					return
+				}
+			} else {
+				cid := ""
+				if workspaceConvScope {
+					cid = strings.TrimPrefix(r.URL.Query().Get("scope"), "conv:")
+				} else {
+					cid = strings.Split(strings.TrimPrefix(r.URL.Path, "/api/conversations/"), "/")[0]
+				}
+				conv := h.svc.GetConversation(cid)
+				if conv == nil {
+					if !h.svc.ViewerScopeMockMode() {
+						h.error(w, http.StatusNotFound, "会话不存在")
+						return
+					}
+				} else if conv.ChatID != "" {
+					groupID = conv.ChatID
+				}
+			}
+			var membershipErr error
+			if h.checkChatMember != nil {
+				membershipErr = h.checkChatMember(user.OpenID, groupID)
+			} else {
+				membershipErr = h.svc.RequireChatMember(user.OpenID, groupID)
+			}
+			if err := membershipErr; err != nil {
+				if errors.Is(err, service.ErrNotChatMember) {
+					h.error(w, http.StatusForbidden, "当前账号不在该飞书群，无法查看或操作会话")
+					return
+				}
+				h.error(w, http.StatusServiceUnavailable, "暂时无法核实飞书群成员身份，请重新授权或稍后重试")
+				return
+			}
+		}
 		// 只读本地数据不能排在飞书令牌锁后面。后台同步（开发清单、话题消息、新消息检查）会占着这把锁打飞书。
 		// 开发清单、字段、状态选项和登录身份都只读缓存；飞书刷新在后台进行，或由「刷新多维表格」显式触发。
 		listAction := ""
@@ -368,8 +393,9 @@ func (h *Handler) guard(next http.HandlerFunc, public bool) http.HandlerFunc {
 			w.Header().Set("Cache-Control", "private, no-store")
 			w.Header().Add("Vary", "Cookie")
 			w.Header().Add("Vary", "X-Workbench-Project")
-			if r.URL.Path == "/api/insights/chat" {
-				_ = http.NewResponseController(w).SetWriteDeadline(time.Now().Add(3 * time.Minute))
+			switch r.URL.Path {
+			case "/api/insights/chat", "/api/insights/brief", "/api/insights/templates/generate", "/api/insights/dashboard", "/api/insights/template-data":
+				_ = http.NewResponseController(w).SetWriteDeadline(time.Now().Add(syncWriteTimeout))
 			}
 			// All insight endpoints independently check actor/project/feature grants.
 			// Never occupy the Feishu identity lock during slow AI calls.
@@ -416,7 +442,7 @@ func isLocalRead(r *http.Request) bool {
 		"/api/config-center/catalog", "/api/config-center/logs",
 		// 会话列表、置顶、可配置清单（定义 / 缓存数据 / 条目）、单元格同步状态、
 		// 本人私密开发信息文档、配置中心目录与变更记录：全部只读本地存储，不抢占飞书令牌锁。
-		"/api/conversations", "/api/conversation-pins",
+		"/api/conversations", "/api/conversation-search", "/api/conversation-pins",
 		"/api/lists", "/api/list-items",
 		"/api/dev-doc", "/api/workspace/links", "/api/workspace/browse",
 		"/api/my/prompts", "/api/my/skills":
@@ -662,19 +688,28 @@ func (h *Handler) handleBitableFields(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	fields := h.svc.GetBitableFields()
-    u:=userFrom(r)
-    if u!=nil&&!h.svc.ViewerScopeMockMode() {
-      visible,err:=h.svc.ListDataForViewer(model.DevListID,u.OpenID,false,false)
-      if err!=nil {h.viewerScopeError(w,err);return}
-      names:=map[string]bool{}
-      for _,field:=range visible.Fields{names[field.Name]=true}
-      filtered:=make([]model.BitableField,0,len(fields))
-      for _,field:=range fields{if names[field.FieldName]{filtered=append(filtered,field)}}
-      fields=filtered
-    }
-    h.json(w, http.StatusOK, map[string]interface{}{
-        "code":0,"data":fields,
-    })
+	u := userFrom(r)
+	if u != nil && !h.svc.ViewerScopeMockMode() {
+		visible, err := h.svc.ListDataForViewer(model.DevListID, u.OpenID, false, false)
+		if err != nil {
+			h.viewerScopeError(w, err)
+			return
+		}
+		names := map[string]bool{}
+		for _, field := range visible.Fields {
+			names[field.Name] = true
+		}
+		filtered := make([]model.BitableField, 0, len(fields))
+		for _, field := range fields {
+			if names[field.FieldName] {
+				filtered = append(filtered, field)
+			}
+		}
+		fields = filtered
+	}
+	h.json(w, http.StatusOK, map[string]interface{}{
+		"code": 0, "data": fields,
+	})
 }
 
 // updateTaskStatusReq 状态更新请求：status_option（多维表格「开发状态」真实选项）优先，兼容旧的内部枚举 status
@@ -764,22 +799,32 @@ func (h *Handler) handleDispatchTask(w http.ResponseWriter, r *http.Request) {
 		req.ConversationTitle = string(runes[:80])
 	}
 
-    // The topic dispatcher may attach source field values to a Feishu message.
-    // Replace legacy IDs and source titles with a caller-verified Feishu snapshot.
-    if user:=userFrom(r);user!=nil&&!h.svc.ViewerScopeMockMode() {
-      sources:=[]model.SourceItem{}
-      for _,taskID:=range append([]string{req.TaskID},req.TaskIDs...){
-        if id:=model.DevRecordID(taskID);id!=""{sources=append(sources,model.SourceItem{ListID:model.DevListID,RecordID:id})}
-      }
-      if req.SourceListID!=""&&req.SourceRecordID!=""{sources=append(sources,model.SourceItem{ListID:req.SourceListID,RecordID:req.SourceRecordID})}
-      sources=append(sources,req.SourceItems...)
-      items,brief,snaps,err:=h.svc.ScopedSourceItemsWithSnapshots(user.OpenID,sources)
-      if err!=nil{h.viewerScopeError(w,err);return}
-      req.SourceItems=items
-      req.TaskID="";req.TaskIDs=nil;req.SourceListID="";req.SourceRecordID=""
-      req.AuthorizedTask=brief
-      req.AuthorizedSnapshots=snaps
-    }
+	// The topic dispatcher may attach source field values to a Feishu message.
+	// Replace legacy IDs and source titles with a caller-verified Feishu snapshot.
+	if user := userFrom(r); user != nil && !h.svc.ViewerScopeMockMode() {
+		sources := []model.SourceItem{}
+		for _, taskID := range append([]string{req.TaskID}, req.TaskIDs...) {
+			if id := model.DevRecordID(taskID); id != "" {
+				sources = append(sources, model.SourceItem{ListID: model.DevListID, RecordID: id})
+			}
+		}
+		if req.SourceListID != "" && req.SourceRecordID != "" {
+			sources = append(sources, model.SourceItem{ListID: req.SourceListID, RecordID: req.SourceRecordID})
+		}
+		sources = append(sources, req.SourceItems...)
+		items, brief, snaps, err := h.svc.ScopedSourceItemsWithSnapshots(user.OpenID, sources)
+		if err != nil {
+			h.viewerScopeError(w, err)
+			return
+		}
+		req.SourceItems = items
+		req.TaskID = ""
+		req.TaskIDs = nil
+		req.SourceListID = ""
+		req.SourceRecordID = ""
+		req.AuthorizedTask = brief
+		req.AuthorizedSnapshots = snaps
+	}
 	conv, initialMsg, err := h.svc.DispatchTask(service.ActorFromUser(userFrom(r)), req)
 	if err != nil {
 		h.serviceError(w, http.StatusInternalServerError, "发起协同话题失败: ", err)
@@ -832,14 +877,37 @@ func (h *Handler) handleConversationsList(w http.ResponseWriter, r *http.Request
 	})
 }
 
+func (h *Handler) handleConversationSearch(w http.ResponseWriter, r *http.Request) {
+	if r.Method != http.MethodGet {
+		h.error(w, http.StatusMethodNotAllowed, "Method not allowed")
+		return
+	}
+	query := strings.TrimSpace(r.URL.Query().Get("q"))
+	if query == "" {
+		h.json(w, http.StatusOK, map[string]interface{}{
+			"code": 0,
+			"data": []service.ConversationSearchHit{},
+		})
+		return
+	}
+	visible := h.visibleConversations(r, h.svc.GetAllConversations())
+	hits := h.svc.SearchConversationMessages(visible, query)
+	h.json(w, http.StatusOK, map[string]interface{}{
+		"code": 0,
+		"data": hits,
+	})
+}
+
 func (h *Handler) visibleConversations(r *http.Request, convs []*model.Conversation) []*model.Conversation {
 	if len(convs) == 0 {
 		return convs
 	}
 	actor := service.ActorFromUser(userFrom(r))
 	return slices.DeleteFunc(convs, func(conv *model.Conversation) bool {
-        groupID:=h.svc.ProjectChatID()
-        if !h.svc.ViewerScopeMockMode() && groupID!="" && conv.ChatID!="" && conv.ChatID!=groupID{return true}
+		groupID := h.svc.ProjectChatID()
+		if !h.svc.ViewerScopeMockMode() && groupID != "" && conv.ChatID != "" && conv.ChatID != groupID {
+			return true
+		}
 		return h.svc.ConversationUnavailable(conv.ID, actor.OpenID)
 	})
 }
@@ -992,10 +1060,13 @@ func (h *Handler) handleConversationBinding(w http.ResponseWriter, r *http.Reque
 		h.error(w, http.StatusBadRequest, "请提供 source_items（空数组表示清空关联）")
 		return
 	}
-	if u:=userFrom(r);u!=nil&&!h.svc.ViewerScopeMockMode() {
-		scoped,_,err:=h.svc.ScopedSourceItemsUnderActor(u.OpenID,items)
-		if err!=nil{h.viewerScopeError(w,err);return}
-		items=scoped
+	if u := userFrom(r); u != nil && !h.svc.ViewerScopeMockMode() {
+		scoped, _, err := h.svc.ScopedSourceItemsUnderActor(u.OpenID, items)
+		if err != nil {
+			h.viewerScopeError(w, err)
+			return
+		}
+		items = scoped
 	}
 	conv, err := h.svc.BindConversationItems(convID, items)
 	if err != nil {
@@ -1550,22 +1621,22 @@ func (h *Handler) handleWorkspaceLinks(w http.ResponseWriter, r *http.Request) {
 	actor := service.ActorFromUser(userFrom(r))
 	switch r.Method {
 	case http.MethodGet:
-		projID := r.URL.Query().Get("project_id")
-		scope := r.URL.Query().Get("scope")
+		query := r.URL.Query()
+		projID := strings.TrimSpace(query.Get("project_id"))
+		scope := query.Get("scope")
+		includeGlobal := query.Get("include_global")
 		var list []model.WorkspaceLink
 		var err error
 		if h.project != nil {
-			if projID != "" && projID != h.project.ID {
-				h.error(w, http.StatusNotFound, "项目不存在")
-				return
-			}
 			projID = h.project.ID
 		}
-		if projID != "" {
-			if projID != "default" && h.project == nil {
-				h.error(w, http.StatusNotFound, "项目不存在")
-				return
-			}
+		if projID != "" && projID != "default" && h.project == nil {
+			h.error(w, http.StatusNotFound, "项目不存在")
+			return
+		}
+		// 旧版无项目参数的会话或条目查询仍只返回个人关联。
+		withGlobal := projID != "" || scope == "project" || includeGlobal == "1" || strings.EqualFold(includeGlobal, "true")
+		if scope == "global" || (withGlobal && includeGlobal != "0" && !strings.EqualFold(includeGlobal, "false")) {
 			list, err = h.svc.GetMergedWorkspaceLinks(actor, projID, scope)
 		} else {
 			list, err = h.svc.GetWorkspaceLinks(actor, scope)

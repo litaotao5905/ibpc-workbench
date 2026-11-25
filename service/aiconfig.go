@@ -13,6 +13,7 @@ import (
 	"time"
 
 	"ibpc-workbench/model"
+	"ibpc-workbench/piagent"
 )
 
 // ErrAINotConfigured AI 能力尚未配置
@@ -59,9 +60,10 @@ func (m ChatMessage) MarshalJSON() ([]byte, error) {
 
 // AIChatOptions 单次调用参数（零值=沿用配置）
 type AIChatOptions struct {
-	Temperature *float64
-	MaxTokens   int
-	NoThinking  bool // Disable provider reasoning when the visible response has a small token budget.
+	Temperature    *float64
+	MaxTokens      int
+	TimeoutSeconds int
+	NoThinking     bool // Disable provider reasoning on models that support it.
 	// Config 临时配置（测试连接用未保存的值）；nil 用已保存配置
 	Config *model.AIConfig
 }
@@ -222,18 +224,25 @@ func (s *WorkbenchService) TestAIConfig(ctx context.Context, in *AIConfigInput) 
 
 // AIChat 通用对话调用：启用 Pi Agent 时统一经由 Pi Agent 运行，未启用时回退基础 OpenAI 兼容接口
 func (s *WorkbenchService) AIChat(ctx context.Context, messages []ChatMessage, opts AIChatOptions) (string, error) {
+	msg, err := s.AIChatWithResult(ctx, messages, opts, nil)
+	return msg.Content, err
+}
+
+// AIChatWithResult retains the completion reason and streams events when Pi Agent is enabled.
+func (s *WorkbenchService) AIChatWithResult(ctx context.Context, messages []ChatMessage, opts AIChatOptions, onEvent func(piagent.StreamEvent)) (AIAssistantMessage, error) {
 	if s.HasPiAgent() {
 		res, err := s.RunPiAgent(ctx, PiAgentRequest{
 			Messages: messages,
 			Options:  opts,
+			OnEvent:  onEvent,
 		})
 		if err != nil {
-			return "", err
+			return AIAssistantMessage{}, err
 		}
-		return res.Text, nil
+		return AIAssistantMessage{Content: res.Text, FinishReason: res.FinishReason}, nil
 	}
-	reply, _, err := s.aiChat(ctx, messages, opts)
-	return reply, err
+	msg, _, err := s.aiCompletion(ctx, messages, nil, opts)
+	return msg, err
 }
 
 func chatEndpoint(base string) string {
@@ -299,7 +308,10 @@ func (s *WorkbenchService) aiCompletion(ctx context.Context, messages any, tools
 	// DeepSeek shares the completion budget between reasoning and visible output.
 	// Tool chat also stores only visible messages across turns.
 	if opts.NoThinking || tools != nil {
-		if upstream, err := url.Parse(cfg.BaseURL); err == nil && strings.EqualFold(upstream.Hostname(), "api.deepseek.com") {
+		upstream, _ := url.Parse(cfg.BaseURL)
+		isDeepSeekHost := upstream != nil && strings.EqualFold(upstream.Hostname(), "api.deepseek.com")
+		isDeepSeekModel := strings.Contains(strings.ToLower(cfg.Model), "deepseek")
+		if isDeepSeekHost || (opts.NoThinking && isDeepSeekModel) {
 			body["thinking"] = map[string]string{"type": "disabled"}
 		}
 	}
@@ -307,7 +319,7 @@ func (s *WorkbenchService) aiCompletion(ctx context.Context, messages any, tools
 	if err != nil {
 		return none, 0, err
 	}
-	ctx, cancel := context.WithTimeout(ctx, time.Duration(aiTimeout(cfg))*time.Second)
+	ctx, cancel := context.WithTimeout(ctx, time.Duration(max(aiTimeout(cfg), opts.TimeoutSeconds))*time.Second)
 	defer cancel()
 	req, err := http.NewRequestWithContext(ctx, http.MethodPost, chatEndpoint(cfg.BaseURL), bytes.NewReader(buf))
 	if err != nil {
@@ -328,6 +340,8 @@ func (s *WorkbenchService) aiCompletion(ctx context.Context, messages any, tools
 		} `json:"choices"`
 		Error *struct {
 			Message string `json:"message"`
+			Type    string `json:"type"`
+			Code    string `json:"code"`
 		} `json:"error"`
 	}
 	_ = json.Unmarshal(raw, &out)
@@ -335,6 +349,9 @@ func (s *WorkbenchService) aiCompletion(ctx context.Context, messages any, tools
 		msg := ""
 		if out.Error != nil {
 			msg = out.Error.Message
+			if out.Error.Type == "invalid_request_error" || out.Error.Code == "invalid_request_error" {
+				msg = "invalid_request_error: " + msg
+			}
 		}
 		if msg == "" {
 			r := []rune(strings.TrimSpace(string(raw)))

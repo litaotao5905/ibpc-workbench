@@ -302,7 +302,7 @@ const staticServer = http.createServer((req, res) => {
     });
     const schemeA = await page.evaluate(async () => {
       const meta = document.querySelector('meta[name="theme-color"]')?.content;
-      const mfResp = await fetch('/manifest.webmanifest?v=20261102yum');
+      const mfResp = await fetch('/manifest.webmanifest?v=20261123brand');
       const manifest = await mfResp.json();
       const navCS = getComputedStyle(document.querySelector('.nav-item.active'));
       const btnCS = getComputedStyle(document.getElementById('btnNewConvThread'));
@@ -381,7 +381,7 @@ const staticServer = http.createServer((req, res) => {
     assert.equal(brandCheck.sbWidth, 184);
     assert.equal(brandCheck.brandBg, 'rgb(255, 255, 255)');
     assert.equal(brandCheck.brandBorderBottom, '1px rgb(229, 231, 235)');
-    assert.equal(brandCheck.logoSrc, '/brand-yumchina.png?v=20261102yum');
+    assert.equal(brandCheck.logoSrc, '/brand-workbench.png?v=20261123brand');
     assert.equal(brandCheck.logoObjectFit, 'contain');
     assert.deepEqual(brandCheck.logoSize, [38, 38]);
     assert.equal(brandCheck.alignedVertically, true);

@@ -160,7 +160,7 @@ func (s *WorkbenchService) StartWorkspaceSyncLoop(ctx context.Context) {
 		defer ticker.Stop()
 		for {
 			if !s.cfg.Snapshot().Server.Mock {
-				s.warmWorkspace(ctx)
+				s.syncWorkspaceCache(ctx)
 			}
 			select {
 			case <-ctx.Done():
@@ -171,15 +171,30 @@ func (s *WorkbenchService) StartWorkspaceSyncLoop(ctx context.Context) {
 	}()
 }
 
+func (s *WorkbenchService) syncWorkspaceCache(ctx context.Context) {
+	for _, project := range s.ListProjects() {
+		if ctx.Err() != nil {
+			return
+		}
+		ws, _, err := s.ProjectService(project.ID)
+		if err != nil {
+			log.Printf("加载项目工作区缓存失败: %s: %v", project.ID, err)
+			continue
+		}
+		ws.warmWorkspace(ctx)
+	}
+}
+
 func (s *WorkbenchService) warmWorkspace(ctx context.Context) {
 	dirs := make(map[storage.WorkspaceDirectory]bool)
 	users := make(map[string]bool)
+	project := s.GetProject(s.projectID)
 	for _, auth := range s.accountStore.ListUserAuths() {
 		openID := auth.OpenID
 		if openID == "" {
 			openID = model.SeedAdminOpenID
 		}
-		if s.store.UserByOpenID(openID) != nil {
+		if CanAccessProject(project, s.accountStore.UserByOpenID(openID)) {
 			users[openID] = true
 		}
 	}
@@ -198,23 +213,17 @@ func (s *WorkbenchService) warmWorkspace(ctx context.Context) {
 	}
 	s.workspaceSync.mu.Unlock()
 
-	projects := s.projectStore.ListProjects()
 	convs := s.store.GetRawConversations()
 	for openID := range users {
-		for _, project := range projects {
-			if s.projectID != "" && project.ID != s.projectID {
-				continue
-			}
-			user := s.accountStore.UserByOpenID(openID)
-			if !CanAccessProject(project, user) {
-				continue
-			}
-			for _, link := range project.GlobalLinks {
+		addDirectories := func(links []model.WorkspaceLink) {
+			for _, link := range links {
 				if key, ok := workspaceLinkDirectory(openID, link); ok {
 					dirs[key] = true
 				}
 			}
 		}
+		addDirectories(project.GlobalLinks)
+		addDirectories(s.store.GetWorkspaceLinks(openID, "project"))
 		for _, conv := range convs {
 			if conv.Status == "closed" || time.Since(conv.LastMessageAt) > workspaceActiveWindow {
 				continue
@@ -224,11 +233,7 @@ func (s *WorkbenchService) warmWorkspace(ctx context.Context) {
 				scopes = append(scopes, "item:"+it.ListID+":"+it.RecordID)
 			}
 			for _, scope := range scopes {
-				for _, link := range s.store.GetWorkspaceLinks(openID, scope) {
-					if key, ok := workspaceLinkDirectory(openID, link); ok {
-						dirs[key] = true
-					}
-				}
+				addDirectories(s.store.GetWorkspaceLinks(openID, scope))
 			}
 		}
 	}

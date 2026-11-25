@@ -138,16 +138,16 @@ type WorkbenchService struct {
 	listAttachmentUploads map[string]*listAttachmentUpload // protected by actorMu
 	listSync              *listSyncState
 	// Per-user Feishu verified snapshots are never shared across users or projects.
-	viewerMu          sync.Mutex
-	viewerDiskMu      sync.Mutex
-	viewerScopes      map[viewerScopeKey]viewerScopeEntry
-	viewerLoads       map[viewerScopeKey]*viewerScopeCall
-	viewerListVisible map[viewerScopeKey]viewerListVisEntry
-	viewerListLoads   map[viewerScopeKey]*viewerScopeCall
-	viewerScopeEpoch  map[viewerScopeKey]uint64
-	viewerScopeDenied map[viewerScopeKey]time.Time
-	viewerAlertSent   map[viewerScopeKey]time.Time
-	viewerAlertFn     func(openID, message string) error // replaceable in tests
+	viewerMu            sync.Mutex
+	viewerDiskMu        sync.Mutex
+	viewerScopes        map[viewerScopeKey]viewerScopeEntry
+	viewerLoads         map[viewerScopeKey]*viewerScopeCall
+	viewerListVisible   map[viewerScopeKey]viewerListVisEntry
+	viewerListLoads     map[viewerScopeKey]*viewerScopeCall
+	viewerScopeEpoch    map[viewerScopeKey]uint64
+	viewerScopeDenied   map[viewerScopeKey]time.Time
+	viewerAlertSent     map[viewerScopeKey]time.Time
+	viewerAlertFn       func(openID, message string) error // replaceable in tests
 	listFetchFn         func(def model.ListDef, openID string) ([]model.ListField, []model.ListRecord, error)
 	listWriteFn         func(appToken, tableID, recordID string, fields map[string]interface{}) error
 	wikiResolveFn       func(node, openID string) (string, error)
@@ -198,16 +198,26 @@ func newWorkbenchService(cfg *config.AppConfig, store, accounts *storage.Store, 
 
 	// 注册人员头像与姓名反查器
 	imSvc.SetUserLookup(func(idOrName string) (string, string) {
-		// 先按 Open ID 查工作台成员（登录时取到的飞书姓名与头像），群里每个人的名字才不会都落成「项目协作者」
-		if u := store.UserByOpenID(idOrName); u != nil && (u.Name != "" || u.AvatarURL != "") {
-			return u.Name, u.AvatarURL
+		var name, avatar string
+		if accounts != nil {
+			if u := accounts.UserByOpenID(idOrName); u != nil {
+				name, avatar = u.Name, u.AvatarURL
+			}
 		}
-		member := store.GetProjectMember(idOrName)
-		if member != nil {
-			return member.Name, member.AvatarURL
+		if name == "" || avatar == "" {
+			if member := store.GetProjectMember(idOrName); member != nil {
+				if name == "" {
+					name = member.Name
+				}
+				if avatar == "" {
+					avatar = member.AvatarURL
+				}
+			}
 		}
-		avatar := store.GetUserAvatar(idOrName)
-		return "", avatar
+		if avatar == "" {
+			avatar = store.GetUserAvatar(idOrName)
+		}
+		return name, avatar
 	})
 
 	workspaceCache, err := storage.NewWorkspaceCacheStore(snap.Server.DataDir)
@@ -1599,6 +1609,8 @@ func (s *WorkbenchService) ResolveLinkTitles(actor Actor, urls []string) map[str
 
 func (s *WorkbenchService) validWorkspaceScope(scope string) error {
 	switch {
+	case scope == "project":
+		return nil
 	case strings.HasPrefix(scope, "conv:"):
 		if s.store.GetConversationByID(strings.TrimPrefix(scope, "conv:")) != nil {
 			return nil
@@ -1616,7 +1628,7 @@ func (s *WorkbenchService) validWorkspaceScope(scope string) error {
 	return fmt.Errorf("关联范围无效: %s", scope)
 }
 
-// GetWorkspaceLinks 我在某会话/开发项下关联的内容
+// GetWorkspaceLinks 我在本项目、会话或清单条目下关联的内容
 func (s *WorkbenchService) GetWorkspaceLinks(actor Actor, scope string) ([]model.WorkspaceLink, error) {
 	if actor.OpenID == "" {
 		return nil, ErrNoActor
@@ -1624,7 +1636,11 @@ func (s *WorkbenchService) GetWorkspaceLinks(actor Actor, scope string) ([]model
 	if err := s.validWorkspaceScope(scope); err != nil {
 		return nil, err
 	}
-	return s.store.GetWorkspaceLinks(actor.OpenID, scope), nil
+	links := s.store.GetWorkspaceLinks(actor.OpenID, scope)
+	for i := range links {
+		links[i].IsGlobal = false
+	}
+	return links, nil
 }
 
 // AddWorkspaceLink 关联一个飞书对象（名称与类型以前端选择时看到的为准，只做格式校验）
@@ -1661,6 +1677,7 @@ func (s *WorkbenchService) AddWorkspaceLink(actor Actor, scope string, l model.W
 	if !strings.HasPrefix(l.URL, "https://") {
 		l.URL = ""
 	}
+	l.IsGlobal = false
 	return s.store.AddWorkspaceLink(actor.OpenID, scope, l)
 }
 
@@ -1702,12 +1719,12 @@ func mockBrowse(source, space, parent string) []feishu.WSNode {
 	switch {
 	case source == "drive" && parent == "":
 		return []feishu.WSNode{
-			{Name: "网页呆呆鸟", Source: "drive", Kind: "folder", Token: "mockfolder0001", Expandable: true},
+			{Name: "网页呆呆鸟", Source: "drive", Kind: "folder", Token: "mockfolder0001", Expandable: true, URL: "https://example.feishu.cn/drive/folder/mockfolder0001"},
 			{Name: "需求说明.docx", Source: "drive", Kind: "file", Token: "mockfile00001", ObjType: "docx", URL: "https://example.feishu.cn/docx/mockfile00001"},
 		}
 	case source == "drive" && parent == "mockfolder0001":
 		return []feishu.WSNode{
-			{Name: "子文件夹", Source: "drive", Kind: "folder", Token: "mockfolder0002", Expandable: true},
+			{Name: "子文件夹", Source: "drive", Kind: "folder", Token: "mockfolder0002", Expandable: true, URL: "https://example.feishu.cn/drive/folder/mockfolder0002"},
 			{Name: "会议纪要.docx", Source: "drive", Kind: "file", Token: "mockfile00002", ObjType: "docx", URL: "https://example.feishu.cn/docx/mockfile00002"},
 		}
 	case source == "drive" && parent == "mockfolder0002":
@@ -2018,32 +2035,32 @@ func (s *WorkbenchService) TestBitableAccess() (map[string]interface{}, error) {
 }
 
 func (s *WorkbenchService) getUserAvatarByName(name string) string {
-	if avatar := s.store.GetUserAvatar(name); avatar != "" {
-		return avatar
-	}
-	if name == "李涛涛" || name == "" {
-		return "https://s1-imfile.feishucdn.com/static-resource/v1/v3_00i2_90d3d546-c9eb-4555-a610-e0d39a8deb6g~?image_size=72x72&cut_type=default-face&quality=&format=jpeg&sticker_format=.webp"
-	}
-	return ""
+	return s.store.GetUserAvatar(name)
 }
 
 // GetUserAvatars 获取通讯录人员姓名与飞书头像映射字典
 func (s *WorkbenchService) GetUserAvatars() map[string]string {
-	members := s.store.GetProjectMembers()
 	avatars := make(map[string]string)
-	for _, m := range members {
-		if m.Name != "" && m.AvatarURL != "" {
-			avatars[m.Name] = m.AvatarURL
+	add := func(name, openID, avatar string) {
+		if avatar == "" {
+			return
 		}
-		if m.OpenID != "" && m.AvatarURL != "" {
-			avatars[m.OpenID] = m.AvatarURL
+		if name != "" {
+			avatars[name] = avatar
+		}
+		if openID != "" {
+			avatars[openID] = avatar
 		}
 	}
-	// 呆呆鸟官方头像与李涛涛兜底
-	avatars["呆呆鸟"] = "https://s1-imfile.feishucdn.com/static-resource/v1/v3_0013i_62c3c241-fd87-4e38-be56-05b699bf1b2g~?image_size=100x100&cut_type=&quality=&format=jpeg&sticker_format=.webp"
-	if _, ok := avatars["李涛涛"]; !ok {
-		avatars["李涛涛"] = "https://s1-imfile.feishucdn.com/static-resource/v1/v3_00i2_90d3d546-c9eb-4555-a610-e0d39a8deb6g~?image_size=72x72&cut_type=default-face&quality=&format=jpeg&sticker_format=.webp"
+	for _, m := range s.store.GetProjectMembers() {
+		add(m.Name, m.OpenID, m.AvatarURL)
 	}
+	if s.accountStore != nil {
+		for _, u := range s.accountStore.ListWorkbenchUsers() {
+			add(u.Name, u.OpenID, u.AvatarURL)
+		}
+	}
+	avatars["呆呆鸟"] = s.store.GetUserAvatar("呆呆鸟")
 	return avatars
 }
 

@@ -48,3 +48,24 @@ func TestViewerScopeAlertUsesFeishuBotDMToAdministrators(t *testing.T){
  svc.sendViewerScopeAlert("ou_nonadmin_test",def.ID,31*time.Minute)
  if messages.Load()!=1{t.Fatalf("want one system-admin DM, got %d",messages.Load())}
 }
+
+func TestViewerScopeAlertIncludesMemberNameAndSanitizedReason(t *testing.T){
+ svc,store,cfg:=newMockServiceWithCfg(t)
+ cfg.Server.Mock=false
+ targetOpenID:="ou_named_member_1"
+ if _,err:=svc.UpsertWorkbenchUser(targetOpenID,"宋雅娟",model.RoleMember);err!=nil{t.Fatal(err)}
+ def,err:=store.CreateListDef(model.ListDef{Name:"问题清单",AppToken:"base_test",TableID:"tbl_test"})
+ if err!=nil{t.Fatal(err)}
+ var sent string
+ svc.viewerAlertFn=func(to,msg string)error{
+  sent=msg
+  return nil
+ }
+ svc.sendViewerScopeAlertWithReason(targetOpenID,def.ID,45*time.Minute,"飞书数据计算未就绪 (1254607)")
+ if !strings.Contains(sent,"宋雅娟（"+targetOpenID+"）"){
+  t.Fatalf("expected member name + open_id in alert, got:\n%s",sent)
+ }
+ if !strings.Contains(sent,"失败原因：飞书数据计算未就绪 (1254607)"){
+  t.Fatalf("expected sanitized reason in alert, got:\n%s",sent)
+ }
+}

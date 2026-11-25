@@ -88,7 +88,7 @@ func NewClient(cfg *config.AppConfig) *Client {
 		cfg:             cfg,
 		refreshFailures: make(map[string]userRefreshFailure),
 		httpClient: &http.Client{
-			Timeout: 20 * time.Second,
+			Timeout: 60 * time.Second,
 		},
 	}
 }
