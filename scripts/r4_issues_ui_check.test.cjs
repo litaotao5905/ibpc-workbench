@@ -270,7 +270,7 @@ test('20261119089: New conversation dispatch activates waiting card across 0-mes
 
 test('HTML & CSS wiring and cache-bust version tags', () => {
   assert.match(html, /\/style\.css\?v=20261126comm1/);
-  assert.match(html, /\/app\.js\?v=20261126card1/);
+  assert.match(html, /\/app\.js\?v=20261126card2/);
   assert.match(html, /\/insights\.js\?v=20261125v7/);
   for (const id of ['glStatusTabs', 'glBtnFilter', 'glFilterBadge', 'glFilterPop', 'glActiveFilters', 'glAssistWelcome']) {
     assert.ok(html.includes(`id="${id}"`), `missing #${id} in web/index.html`);
@@ -620,6 +620,31 @@ test('会话推送合并在途刷新，断线后恢复快速轮询', async () =>
   await fastPoll;
 });
 
+test('in-place changes to a non-final status card invalidate the signature and rendered window', () => {
+  const card = { feishu_msg_id: 'card', card_template: 'status', content: '**Codex · 运行中**' };
+  const reply = { id: 'reply', content: '正在处理任务' };
+  const messages = [card, reply];
+  const ctx = vm.createContext({
+    state: { messages, sendQueue: [], renderedStart: 0, renderedEnd: messages.length },
+  });
+  vm.runInContext(extractSlice('function messageKey(', '// 机器人「名称 · 状态」卡片'), ctx);
+  vm.runInContext(extractSlice('function messagesSignature(', '// 消息区异常'), ctx);
+  vm.runInContext(extractSlice('function snapshotRendered()', 'function bindHistoryObserver('), ctx);
+
+  const signature = ctx.messagesSignature('conv_a', messages);
+  ctx.snapshotRendered();
+  assert.equal(ctx.renderedRangeStable(), true);
+  card.content = '**✅ Codex · 运行结束**';
+  const completedSignature = ctx.messagesSignature('conv_a', messages);
+  assert.notEqual(completedSignature, signature);
+  assert.equal(ctx.renderedRangeStable(), false);
+
+  ctx.snapshotRendered();
+  card.card_template = 'completed';
+  assert.notEqual(ctx.messagesSignature('conv_a', messages), completedSignature);
+  assert.equal(ctx.renderedRangeStable(), false);
+});
+
 test('bot status cards recognize tool names and only recent pending replies', () => {
   const now = 1800000000000;
   const ctx = vm.createContext({ Date: class extends Date { static now() { return now; } } });
@@ -635,6 +660,8 @@ test('bot status cards recognize tool names and only recent pending replies', ()
 
   const card = { sender_type: 'bot', content: running, created_at: new Date(now - 60_000).toISOString() };
   assert.equal(ctx.hasActiveBotCard([card]), true);
+  assert.equal(ctx.hasActiveBotCard([{ ...card, created_at: new Date(now + 60_000).toISOString() }]), true);
+  assert.equal(ctx.hasActiveBotCard([{ ...card, created_at: new Date(now + 60_001).toISOString() }]), false);
   assert.equal(ctx.hasActiveBotCard([{ ...card, created_at: new Date(now - 900_001).toISOString() }]), false);
   assert.equal(ctx.hasActiveBotCard([{ ...card, created_at: 'invalid' }]), false);
   assert.equal(ctx.hasActiveBotCard([{ ...card, sender_type: 'user' }]), false);
@@ -647,10 +674,10 @@ test('bot status cards recognize tool names and only recent pending replies', ()
   assert.equal(ctx.hasActiveBotCard([card, ...Array(10).fill({ ...card, content: done })]), false);
 });
 
-test('connected conversation polls active cards at 5s and completed cards at 30s', async () => {
+test('connected conversation polls active cards at 2s and completed cards at 30s', async () => {
   let now = 1800000000000;
   let calls = 0;
-  const card = { sender_type: 'bot', content: '**Codex · 运行中**', created_at: new Date(now).toISOString() };
+  const card = { sender_type: 'bot', content: '**Codex · 运行中**', created_at: new Date(now + 30_000).toISOString() };
   const ctx = vm.createContext({
     state: { currentView: 'conversations', selectedConvId: 'conv_a', eventWSReady: true, messages: [card] },
     document: { hidden: false },
@@ -659,14 +686,14 @@ test('connected conversation polls active cards at 5s and completed cards at 30s
     activeMessageLoadKey: () => 'conv_a',
     currentEventProjectID: () => 'project_a',
     lastMsgPollAt: now,
-    MSG_POLL_INTERVAL: 5000,
+    MSG_POLL_FAST_INTERVAL: 2000,
     MSG_POLL_SSE_INTERVAL: 30000,
     loadConversationMessages: async () => { calls++; },
   });
   vm.runInContext(extractSlice('function sanitizeMessageContent', '// 格式化消息内容'), ctx);
   vm.runInContext(extractSlice('const BOT_CARD_STATUS', 'function botCardHTML'), ctx);
   vm.runInContext(extractSlice('async function pollActiveConversation()', '// 每 30 秒拉一次会话列表'), ctx);
-  now += 4000;
+  now += 1000;
   await ctx.pollActiveConversation();
   assert.equal(calls, 0);
   now += 1000;

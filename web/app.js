@@ -893,7 +893,7 @@ function showCopiedFeedback(btn, label) {
 // 轮询间隔：当前会话消息 5 秒；会话列表（新消息标记）30 秒
 const MSG_POLL_SSE_INTERVAL = 30000; // 飞书长连接与 SSE 均可用时的兜底间隔
 const MSG_POLL_INTERVAL = 5000;      // 空闲时轮询当前会话
-const MSG_POLL_FAST_INTERVAL = 2000;  // 等待呆呆鸟首次回复时加快
+const MSG_POLL_FAST_INTERVAL = 2000;  // 等待首次回复或存在活跃状态卡时加快
 const MSG_POLL_TICK = 1000;           // 定时器基础节拍，实际间隔由 pollActiveConversation 判断
 const REPLY_WAIT_MAX_MS = 15 * 60 * 1000;
 const CONV_LIST_POLL_INTERVAL = 30000;
@@ -4477,9 +4477,9 @@ function hasSelectionIn(container) {
 }
 
 function messagesSignature(convId, msgs) {
-  const last = msgs.length ? msgs[msgs.length - 1] : null;
+  const messages = msgs.map(m => [messageKey(m), m.card_template, m.content]);
   const queue = state.sendQueue.filter(q => q.convId === convId).map(q => q.id + ':' + q.status).join(',');
-  return JSON.stringify([convId, msgs.length, last ? last.id : '', last ? last.content : '', queue]);
+  return JSON.stringify([convId, messages, queue]);
 }
 
 // 消息区异常：清空并提示
@@ -4759,7 +4759,7 @@ function hasActiveBotCard(msgs = []) {
   return msgs.slice(-10).some(m => {
     if (m.sender_type !== 'bot') return false;
     const age = now - Date.parse(m.created_at);
-    return age >= 0 && age <= 15 * 60 * 1000 &&
+    return age >= -60000 && age <= 15 * 60 * 1000 &&
       ['running', 'queued', 'starting', 'stopping', 'waiting'].includes(botCardKind(m.content));
   });
 }
@@ -4847,7 +4847,7 @@ function rowsHTML(messages) {
 function snapshotRendered() {
   const slice = state.messages.slice(state.renderedStart, state.renderedEnd);
   state.renderedIds = slice.map(messageKey);
-  state.renderedContent = slice.map(m => (m && m.content) || '');
+  state.renderedContent = slice.map(m => [m.card_template, m.content]);
 }
 
 function renderedRangeStable() {
@@ -4857,7 +4857,8 @@ function renderedRangeStable() {
   for (let i = 0; i < state.renderedIds.length; i++) {
     const m = state.messages[start + i];
     if (!m || messageKey(m) !== state.renderedIds[i]) return false;
-    if ((m.content || '') !== state.renderedContent[i]) return false;
+    const [cardTemplate, content] = state.renderedContent[i];
+    if (m.card_template !== cardTemplate || m.content !== content) return false;
   }
   return true;
 }
@@ -6369,7 +6370,7 @@ async function pollActiveConversation() {
   if (activeMessageLoads.has(activeMessageLoadKey(currentEventProjectID(), state.selectedConvId))) return;
   const waiting = state.waitReply && state.waitReply.convId === state.selectedConvId;
   const interval = state.eventWSReady
-    ? (hasActiveBotCard(state.messages) ? MSG_POLL_INTERVAL : MSG_POLL_SSE_INTERVAL)
+    ? (hasActiveBotCard(state.messages) ? MSG_POLL_FAST_INTERVAL : MSG_POLL_SSE_INTERVAL)
     : (waiting ? MSG_POLL_FAST_INTERVAL : MSG_POLL_INTERVAL);
   if (Date.now() - lastMsgPollAt < interval - 150) return;
   lastMsgPollAt = Date.now();
