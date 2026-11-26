@@ -103,7 +103,7 @@ func (h *Handler) canReceiveWorkbenchEvent(user *model.WorkbenchUser, event serv
 	}
 	openID := user.OpenID
 	if event.Type == "comm_message" {
-		return project.RequireCommChat(event.ProjectID, openID, event.ChatID, h.checkChatMember) == nil
+		return project.AllowCommEvent(event.ProjectID, openID, event.ChatID, h.checkChatMember)
 	}
 	if project.ViewerScopeMockMode() {
 		return true

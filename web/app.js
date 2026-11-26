@@ -1506,7 +1506,7 @@ function switchView(viewName, opts = {}) {
     } else if (viewName === 'insights') {
       if (typeof insightOpen === 'function') void insightOpen();
     } else if (viewName === 'conversations') {
-      if (WS.tab === 'comm') void loadCommChats();
+      void loadCommChats();
       loadAllConversations();
       renderTaskDetailSidebar();
     }
@@ -4792,11 +4792,6 @@ function messageRowHTML(m) {
             <span>${timeStr}</span>
           </div>
           <div class="msg-bubble">
-            <div class="msg-bubble-toolbar">
-              <button class="btn-bubble-copy" type="button" data-copy="msg" data-msg-id="${escapeHTML(messageKey(m))}" title="复制完整消息">
-                ${ICONS.copy}<span>复制</span>
-              </button>
-            </div>
             ${replyQuoteHTML(m)}
             ${formatMessageContent(m.content, 'user')}
           </div>
@@ -4826,11 +4821,6 @@ function messageRowHTML(m) {
           <span>${timeStr}</span>
         </div>
         <div class="msg-bubble${cardKind ? ' bot-card card-' + cardKind : ''}">
-          <div class="msg-bubble-toolbar">
-            <button class="btn-bubble-copy" type="button" data-copy="msg" data-msg-id="${escapeHTML(messageKey(m))}" title="复制完整消息">
-              ${ICONS.copy}<span>复制</span>
-            </button>
-          </div>
           ${replyQuoteHTML(m)}
           ${thinkingHTML}
           ${bodyHTML}
@@ -5133,13 +5123,85 @@ function restoreDetailTab() {
 
 // ================= 沟通群 =================
 const COMM_FILES_ONLY_KEY = 'ibpc_comm_files_only';
-const commChat = { filesOnly: false, request: 0, listRequest: 0 };
+const COMM_CHECK = '<svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><polyline points="20 6 9 17 4 12"/></svg>';
+const COMM_DOC = '<svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M14 2H6a2 2 0 0 0-2 2v16a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2V8z"/><polyline points="14 2 14 8 20 8"/></svg>';
+const COMM_REFRESH = '<svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><polyline points="23 4 23 10 17 10"/><polyline points="1 20 1 14 7 14"/><path d="M3.51 9a9 9 0 0 1 14.85-3.36L23 10M1 14l4.64 4.36A9 9 0 0 0 20.49 15"/></svg>';
+const COMM_CARET = '<svg class="comm-caret" width="12" height="12" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><polyline points="6 9 12 15 18 9"/></svg>';
+const commChat = { filesOnly: false, request: 0, listRequest: 0, chats: [], candidates: [], menu: '', forceBottom: false, pinnedBottom: false };
 try { commChat.filesOnly = localStorage.getItem(COMM_FILES_ONLY_KEY) === '1'; } catch (e) { /* 忽略 */ }
+
+function commUnreadLabel(n) {
+  n = Number(n) || 0;
+  if (n <= 0) return '';
+  return n > 99 ? '99+' : String(n);
+}
+function commUnreadTotal() {
+  return (commChat.chats || []).reduce((sum, chat) => chat.in_chat === false ? sum : sum + (Number(chat.unread) || 0), 0);
+}
+function commOtherUnread() {
+  if (!commChat.chatId) return 0;
+  return (commChat.chats || []).reduce((sum, chat) => {
+    if (chat.chat_id === commChat.chatId || chat.in_chat === false) return sum;
+    return sum + (Number(chat.unread) || 0);
+  }, 0);
+}
+function renderCommUnreadBadge() {
+  const badge = document.getElementById('commTabUnread');
+  if (!badge) return;
+  const label = commUnreadLabel(commUnreadTotal());
+  badge.hidden = !label;
+  badge.textContent = label;
+}
+function commIsSystem(msg) {
+  return msg?.sender_type === 'system' || msg?.msg_type === 'system';
+}
+function commDisplayText(msg) {
+  let text = String(msg?.content || '');
+  text = text.replace(/<br\s*\/?>/gi, '\n').replace(/<\/p>/gi, '\n').replace(/<p\b[^>]*>/gi, '').replace(/<[^>\n]+>/g, '');
+  text = text.replace(/\n{3,}/g, '\n\n').trim();
+  const rich = msg && msg.msg_type && msg.msg_type !== 'text' && msg.msg_type !== 'system';
+  if (rich && text === '1') return '';
+  return text;
+}
+function commTextWithoutFiles(text, files) {
+  let rest = String(text || '');
+  for (const file of files || []) {
+    if (file?.url) rest = rest.split(file.url).join('');
+  }
+  return rest.replace(/!\[[^\]]*\]\([^)]*\)/g, '').replace(/\[[^\]]*\]\([^)]*\)/g, '').trim();
+}
+function decorateCommMentions(html) {
+  return String(html).split(/(<[^>]+>)/).map(part => part.startsWith('<') ? part : part.replace(/@所有人|@[^\s@<>]+/g, name => `<span class="comm-at">${name}</span>`)).join('');
+}
+function commChronological(messages) {
+  return (messages || []).slice().sort((a, b) => {
+    const delta = (Date.parse(a.created_at) || 0) - (Date.parse(b.created_at) || 0);
+    if (delta) return delta;
+    return String(a.message_id || '').localeCompare(String(b.message_id || ''));
+  });
+}
+function commBurst(prev, msg) {
+  if (!prev || commIsSystem(prev) || commIsSystem(msg)) return false;
+  const key = item => item.sender_id || item.sender_name || '';
+  if (!key(prev) || key(prev) !== key(msg)) return false;
+  const dt = Date.parse(msg.created_at) - Date.parse(prev.created_at);
+  return Number.isFinite(dt) && dt >= 0 && dt <= 2 * 60 * 1000;
+}
+function commFileTone(type) {
+  if (type === 'pdf') return 'pdf';
+  if (type === 'excel' || type === 'sheet') return 'sheet';
+  if (type === 'word' || type === 'doc' || type === 'docx') return 'doc';
+  if (type === 'ppt' || type === 'slides') return 'ppt';
+  if (type === 'image') return 'image';
+  return 'file';
+}
 
 function resetCommChats() {
   commChat.listRequest++;
   commChat.projectId = '';
   commChat.chats = [];
+  commChat.candidates = [];
+  commChat.menu = '';
   commChat.listLoading = false;
   selectCommChat('');
 }
@@ -5147,10 +5209,8 @@ function resetCommChats() {
 function selectCommChat(chatId) {
   Object.assign(commChat, {
     request: commChat.request + 1, chatId, messages: [], attachments: [], cursor: '',
-    hasMore: false, loading: false, eventPending: false, error: '',
+    hasMore: false, loading: false, eventPending: false, error: '', forceBottom: true, readMessageID: '',
   });
-  const panel = document.getElementById('commPanel');
-  if (panel) panel.scrollTop = 0;
   renderCommChats();
 }
 
@@ -5165,15 +5225,14 @@ async function loadCommChats(refresh = false) {
   renderCommChats();
   const active = () => request === commChat.listRequest && projectId === currentEventProjectID();
   try {
-    const { json } = await apiFetch('/api/comm-chats', {projectId});
+    const { json } = await apiFetch('/api/comm-chats', { projectId });
     if (!active()) return;
     if (json.code !== 0) throw new Error(json.msg || '读取沟通群失败');
     commChat.chats = json.data || [];
-    if (!commChat.chats.some(c => c.chat_id === commChat.chatId)) {
-      selectCommChat(commChat.chats[0]?.chat_id || '');
-    }
+    if (commChat.chatId && !commChat.chats.some(c => c.chat_id === commChat.chatId)) selectCommChat('');
     commChat.listLoading = false;
-    if (commChat.chatId) await loadCommChatMessages({refresh, replace: true});
+    const current = commChat.chats.find(c => c.chat_id === commChat.chatId);
+    if (WS.tab === 'comm' && current && current.in_chat !== false) await loadCommChatMessages({ refresh, replace: true });
   } catch (err) {
     if (!active()) return;
     commChat.chats = [];
@@ -5184,11 +5243,16 @@ async function loadCommChats(refresh = false) {
   }
 }
 
-async function loadCommChatMessages({cursor = '', refresh = false, replace = false} = {}) {
+async function loadCommChatMessages({ cursor = '', refresh = false, replace = false } = {}) {
   const { projectId, chatId, filesOnly } = commChat;
-  if (!chatId || projectId !== currentEventProjectID() || (commChat.loading && !replace)) return;
+  const current = (commChat.chats || []).find(c => c.chat_id === chatId);
+  if (!chatId || current?.in_chat === false || projectId !== currentEventProjectID() || (commChat.loading && !replace)) return;
+  const older = Boolean(cursor) && !replace;
+  if (replace) commChat.forceBottom = true;
+  const previous = document.getElementById('commStream');
+  const snapshot = older && previous ? { height: previous.scrollHeight, top: previous.scrollTop } : null;
   const request = ++commChat.request;
-  const active = () => request === commChat.request && projectId === currentEventProjectID();
+  const active = () => request === commChat.request && projectId === currentEventProjectID() && chatId === commChat.chatId;
   commChat.loading = true;
   commChat.error = '';
   renderCommChats();
@@ -5200,31 +5264,87 @@ async function loadCommChatMessages({cursor = '', refresh = false, replace = fal
       commChat.messages = [];
       commChat.cursor = '';
       commChat.hasMore = false;
-      commChat.chats = commChat.chats.filter(c => c.chat_id !== chatId);
-      commChat.chatId = '';
       commChat.eventPending = false;
-      if (commChat.chats.length) {
-        selectCommChat(commChat.chats[0].chat_id);
-        void loadCommChatMessages();
-        return;
-      }
+      const chat = (commChat.chats || []).find(c => c.chat_id === chatId);
+      if (status === 403 && chat) {
+        chat.in_chat = false;
+        chat.unread = 0;
+      } else if (status === 404) {
+        commChat.chats = (commChat.chats || []).filter(c => c.chat_id !== chatId);
+        commChat.chatId = '';
+      } else commChat.error = json?.msg || '暂时无法读取沟通群';
+      return;
     }
     if (json.code !== 0) throw new Error(json.msg || '读取沟通群消息失败');
     commChat.messages = json.data.messages || [];
     commChat.cursor = json.data.next_cursor || '';
-    commChat.hasMore = json.data.has_more;
+    commChat.hasMore = !!json.data.has_more;
   } catch (err) {
     if (active()) commChat.error = err.message;
   } finally {
     if (active()) {
       commChat.loading = false;
+      commChat.restoreOlder = snapshot;
       renderCommChats();
+      commChat.restoreOlder = null;
+      if (commChat.pinnedBottom && !commChat.filesOnly) void markCommChatRead();
       if (commChat.eventPending) {
         commChat.eventPending = false;
-        void loadCommChatMessages();
+        void loadCommChatMessages({ refresh: true });
       }
     }
   }
+}
+
+async function markCommChatRead() {
+  const chat = (commChat.chats || []).find(c => c.chat_id === commChat.chatId);
+  if (!chat || chat.in_chat === false || commChat.filesOnly) return;
+  const latest = commChronological(commChat.messages).at(-1);
+  if (!latest?.message_id || (commChat.readMessageID === latest.message_id && !chat.unread)) return;
+  commChat.readMessageID = latest.message_id;
+  chat.unread = 0;
+  renderCommUnreadBadge();
+  try {
+    await apiFetch('/api/comm-chats/' + encodeURIComponent(commChat.chatId) + '/read', {
+      method: 'POST', projectId: commChat.projectId, body: JSON.stringify({ message_id: latest.message_id }),
+    });
+  } catch (e) { /* 下次停在最新一条时再清 */ }
+}
+
+async function saveCommPins(chats) {
+  if (commChat.saving) return;
+  commChat.saving = true;
+  const projectId = commChat.projectId;
+  try {
+    const { json } = await apiFetch('/api/comm-chats', {
+      method: 'PUT', projectId,
+      body: JSON.stringify({ chats: chats.map(chat => ({ chat_id: chat.chat_id, name: chat.name || '' })) }),
+    });
+    if (json.code !== 0) throw new Error(json.msg || '保存沟通群失败');
+    if (projectId !== commChat.projectId) return;
+    commChat.chats = json.data || [];
+    if (commChat.chatId && !commChat.chats.some(c => c.chat_id === commChat.chatId)) selectCommChat('');
+  } catch (err) {
+    showToast(err.message, 'error');
+  } finally {
+    commChat.saving = false;
+    renderCommChats();
+  }
+}
+
+async function openCommManage() {
+  commChat.menu = 'manage';
+  renderCommChats();
+  const projectId = commChat.projectId;
+  try {
+    const { json } = await apiFetch('/api/comm-chats/candidates', { projectId });
+    if (commChat.menu !== 'manage' || projectId !== commChat.projectId) return;
+    if (json.code !== 0) throw new Error(json.msg || '读取群列表失败');
+    commChat.candidates = json.data || [];
+  } catch (err) {
+    showToast(err.message, 'error');
+  }
+  if (commChat.menu === 'manage') renderCommChats();
 }
 
 function commResourceURL(url) {
@@ -5243,48 +5363,108 @@ function commAttachmentHTML(file) {
   const [icon] = cfIcon(item);
   const kind = filePreviewKind(item);
   const href = escapeHTML(kind ? item.url : feishuOpenURL(item.url));
-  const thumb = file.kind === 'image'
-    ? `<img src="${escapeHTML(item.url)}" alt="" loading="lazy" draggable="false">`
-    : `<span aria-hidden="true">${icon}</span>`;
+  if (file.kind === 'image') {
+    return `<li class="comm-shot-wrap" draggable="true" data-comm-file="${index}">
+      <a class="comm-shot" href="${href}" data-comm-preview="${kind || 'image'}" target="_blank" rel="noopener noreferrer" draggable="false"><img src="${escapeHTML(item.url)}" alt="${escapeHTML(name)}" loading="lazy" draggable="false"></a>
+      <button type="button" class="comm-file-add" data-comm-add aria-label="添加 ${escapeHTML(name)} 到会话附件" title="添加到会话附件">+</button>
+    </li>`;
+  }
   return `<li class="comm-file" draggable="true" data-comm-file="${index}">
-    <a href="${href}" data-comm-preview="${kind}" target="_blank" rel="noopener noreferrer" draggable="false">${thumb}<span>${escapeHTML(name)}</span></a>
-    <button type="button" data-comm-add aria-label="添加 ${escapeHTML(name)} 到会话附件" title="添加到会话附件">+</button>
+    <a href="${href}" data-comm-preview="${kind}" target="_blank" rel="noopener noreferrer" draggable="false"><span class="comm-file-ico tone-${commFileTone(file.type)}" aria-hidden="true">${icon}</span><span class="comm-file-name">${escapeHTML(name)}</span></a>
+    <button type="button" class="comm-file-add" data-comm-add aria-label="添加 ${escapeHTML(name)} 到会话附件" title="添加到会话附件">+</button>
   </li>`;
+}
+
+function commAvatarHTML(msg) {
+  const name = msg.sender_name || '飞书成员';
+  if (msg.sender_avatar && isSafeUrl(msg.sender_avatar)) return `<img class="comm-avatar" src="${escapeHTML(msg.sender_avatar)}" alt="">`;
+  return `<span class="comm-avatar comm-avatar-fallback" aria-hidden="true">${escapeHTML(Array.from(name)[0] || '群')}</span>`;
+}
+
+function commMessageHTML(msg, showHead) {
+  if (commIsSystem(msg)) return `<div class="comm-system">${escapeHTML(commDisplayText(msg)).replace(/\n/g, '<br>')}</div>`;
+  const name = msg.sender_name || '飞书成员';
+  let text = commTextWithoutFiles(commDisplayText(msg), msg.files);
+  if (commChat.filesOnly) text = '';
+  const body = text ? `<div class="comm-text">${decorateCommMentions(renderMarkdown(text))}</div>` : '';
+  const files = msg.files?.length ? `<ul class="comm-files">${msg.files.map(commAttachmentHTML).join('')}</ul>` : '';
+  const head = showHead ? `<div class="comm-meta"><span class="comm-name">${escapeHTML(name)}</span><time datetime="${escapeHTML(msg.created_at || '')}">${escapeHTML(formatTime(msg.created_at))}</time></div>` : '';
+  return `<article class="comm-row${showHead ? '' : ' is-follow'}">${showHead ? commAvatarHTML(msg) : '<span class="comm-follow-gap"></span>'}<div class="comm-main">${head}${body}${files}</div></article>`;
+}
+
+function commMenuHTML(chats, chatId) {
+  if (commChat.menu === 'manage') {
+    const shown = new Set(chats.map(chat => chat.chat_id));
+    const extra = (commChat.candidates || []).filter(chat => chat && !shown.has(chat.chat_id));
+    const pins = chats.map(chat => `<div class="comm-pin" draggable="true" data-comm-pin="${escapeHTML(chat.chat_id)}"><span class="comm-menu-name"><span>${escapeHTML(chat.name || chat.chat_id)}</span></span>${chat.in_chat === false ? '<span class="comm-left">你已不在该群</span>' : ''}</div>`).join('');
+    const adds = extra.map(chat => `<button type="button" class="comm-candidate" data-comm-add-pin="${escapeHTML(chat.chat_id)}"><span class="comm-menu-name"><span>${escapeHTML(chat.name || chat.chat_id)}</span></span></button>`).join('');
+    return `<div class="comm-menu" role="dialog" aria-label="管理显示的群"><div class="comm-manage-label">已显示</div>${pins || '<div class="comm-manage-label">还没有显示的群</div>'}<div class="comm-manage-label">可添加</div>${adds || '<div class="comm-manage-label">没有其他可添加的群</div>'}</div>`;
+  }
+  if (commChat.menu !== 'switch') return '';
+  const rows = chats.map(chat => {
+    const unread = chat.in_chat === false ? '' : commUnreadLabel(chat.unread);
+    const side = chat.in_chat === false ? '<span class="comm-left">你已不在该群</span>' : (unread ? `<span class="comm-unread-num">${unread}</span>` : '');
+    const check = chat.chat_id === chatId ? `<span class="comm-check">${COMM_CHECK}</span>` : '';
+    return `<button type="button" class="comm-menu-item" role="menuitem" data-comm-pick="${escapeHTML(chat.chat_id)}"><span class="comm-menu-name"><span>${escapeHTML(chat.name || chat.chat_id)}</span>${check}</span>${side}</button>`;
+  }).join('');
+  return `<div class="comm-menu" role="menu">${rows}<button type="button" class="comm-menu-manage" data-comm-manage>管理显示的群</button></div>`;
 }
 
 function renderCommChats() {
   const panel = document.getElementById('commPanel');
   if (!panel) return;
-  const { chats = [], chatId, messages = [], filesOnly, loading, listLoading, error } = commChat;
+  const { chats = [], chatId, filesOnly, loading, listLoading, error } = commChat;
   const current = chats.find(chat => chat.chat_id === chatId);
-  const picker = chats.length > 1
-    ? `<select data-comm-chat aria-label="切换沟通群">${!current ? '<option value="">选择沟通群</option>' : ''}${chats.map(chat =>
-      `<option value="${escapeHTML(chat.chat_id)}"${chat.chat_id === chatId ? ' selected' : ''}>${escapeHTML(chat.name || chat.chat_id)}</option>`).join('')}</select>`
-    : current ? `<span class="comm-badge">${escapeHTML(current.name || current.chat_id)}</span>` : '';
-  const head = `<div class="comm-toolbar">${picker}<div class="comm-actions">
-    <label><input type="checkbox" data-comm-files ${filesOnly ? 'checked' : ''}> 仅查看文件</label>
-    <button type="button" data-comm-refresh ${listLoading ? 'disabled' : ''}>刷新</button>
-  </div></div>`;
+  const visible = commChronological(filesOnly ? (commChat.messages || []).filter(msg => msg.files?.length) : commChat.messages);
+  const previous = typeof panel.querySelector === 'function' ? panel.querySelector('.comm-stream') : null;
+  const distance = previous ? previous.scrollHeight - previous.scrollTop - previous.clientHeight : 0;
+  const stick = commChat.forceBottom || !previous || distance < 48;
+  const title = current ? (current.name || current.chat_id) : (chats.length ? '选择沟通群' : '沟通群');
+  const other = commUnreadLabel(commOtherUnread());
+  const head = `<div class="comm-head"><button type="button" class="comm-switch" data-comm-switch aria-haspopup="menu" aria-expanded="${commChat.menu === 'switch'}"><span class="comm-switch-name">${escapeHTML(title)}</span>${COMM_CARET}</button>${other ? `<span class="comm-other-unread">${other}</span>` : ''}<button type="button" class="comm-icon-btn${filesOnly ? ' is-on' : ''}" data-comm-files aria-pressed="${filesOnly ? 'true' : 'false'}" aria-label="仅查看文件" title="仅查看文件">${COMM_DOC}</button><button type="button" class="comm-icon-btn${listLoading || loading ? ' is-spin' : ''}" data-comm-refresh ${listLoading ? 'disabled' : ''} aria-label="刷新" title="刷新">${COMM_REFRESH}</button></div>`;
   commChat.attachments = [];
-  const visible = filesOnly ? messages.filter(msg => msg.files?.length) : messages;
-  const rows = visible.map(msg => {
-    let content = msg.content || '';
-    for (const file of msg.files || []) {
-      if (file.kind !== 'link') content = content.replaceAll(file.url, commResourceURL(file.url));
-    }
-    return `<article class="comm-message">
-      <header><span>${escapeHTML(msg.sender_name || '飞书成员')}</span><time datetime="${escapeHTML(msg.created_at)}">${escapeHTML(formatTime(msg.created_at))}</time></header>
-      ${!filesOnly && content ? `<div class="comm-content">${renderMarkdown(content)}</div>` : ''}
-      ${msg.files?.length ? `<ul class="comm-files">${msg.files.map(commAttachmentHTML).join('')}</ul>` : ''}
-    </article>`;
-  }).join('');
-  const status = error || (listLoading || loading ? '加载中…'
-    : !chats.length ? '暂无可查看的沟通群，请确认已加入项目关联的飞书沟通群。'
-    : !chatId ? '请选择沟通群' : !visible.length ? (filesOnly ? '已加载的消息中暂无文件' : '这个沟通群还没有消息') : '');
-  const scroll = panel.scrollTop;
-  panel.innerHTML = head + (status ? `<div class="cf-empty" role="status">${escapeHTML(status)}</div>` : '') + rows +
-    (commChat.hasMore ? `<button class="comm-more" type="button" data-comm-more ${loading ? 'disabled' : ''}>加载更早消息</button>` : '');
-  panel.scrollTop = scroll;
+  let body = '';
+  if (error) body = `<div class="cf-empty" role="status">${escapeHTML(error)}</div>`;
+  else if ((listLoading || loading) && !visible.length) body = '<div class="cf-empty" role="status">加载中…</div>';
+  else if (!chats.length) body = '<div class="comm-empty"><button type="button" class="comm-empty-pick" data-comm-manage>选择要显示的群</button></div>';
+  else if (!chatId) body = '<div class="cf-empty">从上方选择一个沟通群</div>';
+  else if (current && current.in_chat === false) body = '<div class="cf-empty">你已不在该群</div>';
+  else if (!visible.length) body = `<div class="cf-empty">${filesOnly ? '已加载的消息中暂无文件' : '这个沟通群还没有消息'}</div>`;
+  else {
+    let prev = null;
+    body = visible.map(msg => {
+      const showHead = !commBurst(prev, msg);
+      prev = msg;
+      return commMessageHTML(msg, showHead);
+    }).join('');
+  }
+  const older = commChat.hasMore && chatId && current?.in_chat !== false
+    ? '<button class="comm-more" type="button" data-comm-more>更早的消息</button>' : '';
+  panel.innerHTML = head + commMenuHTML(chats, chatId) + `<div class="comm-stream" id="commStream">${older}${body}</div>`;
+  const next = typeof panel.querySelector === 'function' ? panel.querySelector('.comm-stream') : null;
+  commChat.pinnedBottom = stick && visible.length > 0 && !(current && current.in_chat === false);
+  if (next) {
+    commChat.holdScroll = true;
+    if (commChat.restoreOlder) next.scrollTop = Math.max(0, next.scrollHeight - commChat.restoreOlder.height + commChat.restoreOlder.top);
+    else if (stick) next.scrollTop = next.scrollHeight;
+    else if (previous) next.scrollTop = previous.scrollTop;
+    next.addEventListener('scroll', onCommScroll);
+    const release = () => { commChat.holdScroll = false; };
+    if (typeof setTimeout === 'function') setTimeout(release, 0);
+    else release();
+  }
+  if (stick && visible.length) commChat.forceBottom = false;
+  renderCommUnreadBadge();
+}
+
+function onCommScroll(event) {
+  if (commChat.holdScroll) return;
+  const stream = event.currentTarget;
+  if (!stream) return;
+  const atBottom = stream.scrollHeight - stream.scrollTop - stream.clientHeight < 48;
+  commChat.pinnedBottom = atBottom;
+  if (atBottom && !commChat.filesOnly) void markCommChatRead();
+  if (stream.scrollTop < 48 && commChat.hasMore && !commChat.loading) void loadCommChatMessages({ cursor: commChat.cursor });
 }
 
 async function addCommChatAttachment(file) {
@@ -5311,39 +5491,72 @@ async function addCommChatAttachment(file) {
       showToast('会话已切换，请重新添加附件', 'info');
       return;
     }
-    addPendingFiles([new File([blob], file.name, {type: blob.type})]);
+    addPendingFiles([new File([blob], file.name, { type: blob.type })]);
   } catch (err) {
     showToast('添加沟通群附件失败：' + err.message, 'error');
   }
 }
 
+function commClosest(target, selector) {
+  return target && typeof target.closest === 'function' ? target.closest(selector) : null;
+}
+
 function installCommChatHandlers() {
   const panel = document.getElementById('commPanel');
-  panel.addEventListener('change', event => {
-    if (event.target.matches('[data-comm-chat]')) {
-      selectCommChat(event.target.value);
-      void loadCommChatMessages();
-    } else if (event.target.matches('[data-comm-files]')) {
-      commChat.filesOnly = event.target.checked;
-      try { localStorage.setItem(COMM_FILES_ONLY_KEY, commChat.filesOnly ? '1' : '0'); } catch (e) { /* 忽略 */ }
-      void loadCommChatMessages({replace: true});
-    }
-  });
   const fileFor = target => {
-    const row = target.closest('[data-comm-file]');
+    const row = commClosest(target, '[data-comm-file]');
     return row && commChat.attachments[Number(row.dataset.commFile)];
   };
   panel.addEventListener('click', event => {
+    // 重绘会卸掉被点的按钮；若继续冒泡，文档监听会把它当成点到面板外而立刻关掉菜单。
+    if (typeof event.stopPropagation === 'function') event.stopPropagation();
+    if (commClosest(event.target, '[data-comm-switch]')) {
+      commChat.menu = commChat.menu === 'switch' ? '' : 'switch';
+      renderCommChats();
+      return;
+    }
+    const pick = commClosest(event.target, '[data-comm-pick]');
+    if (pick) {
+      const chat = (commChat.chats || []).find(item => item.chat_id === pick.dataset.commPick);
+      commChat.menu = '';
+      selectCommChat(pick.dataset.commPick);
+      if (chat && chat.in_chat !== false) void loadCommChatMessages();
+      return;
+    }
+    if (commClosest(event.target, '[data-comm-manage]')) {
+      void openCommManage();
+      return;
+    }
+    const addPin = commClosest(event.target, '[data-comm-add-pin]');
+    if (addPin) {
+      const chat = (commChat.candidates || []).find(item => item.chat_id === addPin.dataset.commAddPin);
+      if (chat) void saveCommPins([...(commChat.chats || []), chat]);
+      return;
+    }
+    if (commClosest(event.target, '[data-comm-files]')) {
+      commChat.filesOnly = !commChat.filesOnly;
+      try { localStorage.setItem(COMM_FILES_ONLY_KEY, commChat.filesOnly ? '1' : '0'); } catch (e) { /* 忽略 */ }
+      commChat.forceBottom = true;
+      void loadCommChatMessages({ replace: true });
+      return;
+    }
     const file = fileFor(event.target);
-    const preview = event.target.closest('[data-comm-preview]');
-    if (event.target.closest('[data-comm-add]')) void addCommChatAttachment(file);
+    const preview = commClosest(event.target, '[data-comm-preview]');
+    if (commClosest(event.target, '[data-comm-add]')) void addCommChatAttachment(file);
     else if (file && preview?.dataset.commPreview) {
       event.preventDefault();
       void openFilePreview(file, preview.dataset.commPreview);
-    } else if (event.target.closest('[data-comm-refresh]')) void loadCommChats(true);
-    else if (event.target.closest('[data-comm-more]')) void loadCommChatMessages({cursor: commChat.cursor});
+    } else if (commClosest(event.target, '[data-comm-refresh]')) void loadCommChats(true);
+    else if (commClosest(event.target, '[data-comm-more]')) void loadCommChatMessages({ cursor: commChat.cursor });
   });
   panel.addEventListener('dragstart', event => {
+    const pin = commClosest(event.target, '[data-comm-pin]');
+    if (pin && event.dataTransfer) {
+      commChat.dragPin = pin.dataset.commPin;
+      event.dataTransfer.setData('text/plain', pin.dataset.commPin);
+      event.dataTransfer.effectAllowed = 'move';
+      return;
+    }
     const file = fileFor(event.target);
     if (!file || !event.dataTransfer) return;
     event.dataTransfer.setData(WS_DRAG_MIME, JSON.stringify({
@@ -5351,8 +5564,32 @@ function installCommChatHandlers() {
     }));
     event.dataTransfer.effectAllowed = 'copy';
   });
+  panel.addEventListener('dragover', event => {
+    if (commClosest(event.target, '[data-comm-pin]')) event.preventDefault();
+  });
+  panel.addEventListener('drop', event => {
+    const row = commClosest(event.target, '[data-comm-pin]');
+    const fromId = commChat.dragPin;
+    commChat.dragPin = '';
+    if (!row || !fromId) return;
+    event.preventDefault();
+    const chats = (commChat.chats || []).slice();
+    const from = chats.findIndex(chat => chat.chat_id === fromId);
+    const to = chats.findIndex(chat => chat.chat_id === row.dataset.commPin);
+    if (from < 0 || to < 0 || from === to) return;
+    const [item] = chats.splice(from, 1);
+    chats.splice(to, 0, item);
+    void saveCommPins(chats);
+  });
+  if (typeof document.addEventListener === 'function') {
+    document.addEventListener('click', event => {
+      const root = document.getElementById('commPanel');
+      if (!commChat.menu || !root || (typeof root.contains === 'function' && root.contains(event.target))) return;
+      commChat.menu = '';
+      renderCommChats();
+    });
+  }
 }
-
 // ================= 文件页签：本会话消息里出现过的飞书云文档链接与附件（数据来自工作台已同步的消息） =================
 const CF = { convId: '', items: [], sig: '', loading: false, hideImages: false };
 const CF_HIDE_IMG_KEY = 'ibpc_files_hide_images';
@@ -6356,10 +6593,18 @@ function connectWorkbenchEvents() {
   source.addEventListener('conv_list', onChange);
   source.addEventListener('comm_message', event => {
     const data = JSON.parse(event.data);
-    if (state.currentView === 'conversations' && WS.tab === 'comm' && data.project_id === currentEventProjectID() && data.chat_id === commChat.chatId) {
+    if (data.project_id !== currentEventProjectID()) return;
+    const chat = (commChat.chats || []).find(item => item.chat_id === data.chat_id);
+    if (!chat || chat.in_chat === false) return;
+    const viewing = state.currentView === 'conversations' && WS.tab === 'comm' && data.chat_id === commChat.chatId;
+    if (viewing) {
       if (commChat.loading) commChat.eventPending = true;
-      else void loadCommChatMessages();
+      else void loadCommChatMessages({ refresh: true });
+      return;
     }
+    chat.unread = (Number(chat.unread) || 0) + 1;
+    renderCommUnreadBadge();
+    if (state.currentView === 'conversations' && WS.tab === 'comm') renderCommChats();
   });
 }
 
@@ -11363,7 +11608,7 @@ async function loadProjects() {
     wsResetProject();
   }
   if (WS.tab === 'workspace') renderWorkspace();
-  if (WS.tab === 'comm') void loadCommChats();
+  void loadCommChats();
   memoryWorkspace?.scopeChanged();
   if (glEditState.draft && !glTicketInScope(glEditState.draft)) glCloseEdit({scopeChanged: true});
   applySessionChrome();

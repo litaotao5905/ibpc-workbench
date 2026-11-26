@@ -8,6 +8,7 @@ import (
 	"net/url"
 	"path"
 	"sort"
+	"strings"
 	"sync"
 	"time"
 
@@ -15,7 +16,9 @@ import (
 	"ibpc-workbench/model"
 )
 
-var ErrCommChatNotFound = errors.New("该群不是当前项目的关联沟通群")
+var ErrCommChatNotFound = errors.New("该群不在你的沟通群清单里")
+var ErrCommChatCollab = errors.New("呆呆鸟协同群不能加入沟通群")
+var ErrCommChatID = errors.New("沟通群 ID 无效")
 
 const (
 	commChatPageSize     = 50
@@ -55,38 +58,40 @@ func (s *WorkbenchService) commChatBucket(chatID string) *commChatCache {
 	return bucket.(*commChatCache)
 }
 
-func hasCommChat(p *model.Project, chatID string) bool {
-	if p != nil {
-		for _, chat := range p.CommChats {
-			if chat.ChatID == chatID {
-				return true
-			}
-		}
-	}
-	return false
-}
-
-// RequireCommChat checks the current project configuration before checking the caller's Feishu membership.
+// RequireCommChat 先核实当前账号的群成员身份（管理员也不豁免），再确认该群在本人这个项目的清单里。
+// 呆呆鸟协同群直接拒绝，并且不会为了拒绝它去拉消息。
 func (s *WorkbenchService) RequireCommChat(projectID, openID, chatID string, check func(string, string) error) error {
-	if chatID == "" || !hasCommChat(s.GetProject(projectID), chatID) || s.isCollaborationChat(chatID) {
+	if strings.TrimSpace(chatID) == "" || s.isCollaborationChat(chatID) {
 		return ErrCommChatNotFound
 	}
 	if check == nil {
 		check = s.RequireChatMember
 	}
-	return check(openID, chatID)
+	if err := check(openID, chatID); err != nil {
+		return err
+	}
+	if !s.commAccounts().HasCommPin(projectID, openID, chatID) {
+		return ErrCommChatNotFound
+	}
+	return nil
 }
 
-func (s *WorkbenchService) ListCommChats(projectID, openID string, check func(string, string) error) []model.CommChat {
-	out := make([]model.CommChat, 0)
-	if p := s.GetProject(projectID); p != nil {
-		for _, chat := range p.CommChats {
-			if s.RequireCommChat(projectID, openID, chat.ChatID, check) == nil {
-				out = append(out, chat)
-			}
+// ListCommChats 只返回这个人在当前项目里选过的群，顺序不变。不在群里的仍留在清单中，但未读记为 0。
+func (s *WorkbenchService) ListCommChats(projectID, openID string, check func(string, string) error) ([]model.CommChatView, error) {
+	pins := s.commAccounts().GetCommPins(projectID, openID)
+	out := make([]model.CommChatView, 0, len(pins))
+	for _, pin := range pins {
+		inChat, err := s.commMembership(openID, pin.ChatID, check)
+		if err != nil {
+			return nil, err
 		}
+		unread := pin.Unread
+		if !inChat || unread < 0 {
+			unread = 0
+		}
+		out = append(out, model.CommChatView{ChatID: pin.ChatID, Name: pin.Name, InChat: inChat, Unread: unread})
 	}
-	return out
+	return out, nil
 }
 
 func (s *WorkbenchService) fetchCommChatPage(chatID, cursor string) ([]model.CommChatMessage, bool, string, error) {

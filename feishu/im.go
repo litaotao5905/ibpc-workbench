@@ -190,8 +190,10 @@ func (s *IMService) IsInChat(chatID string) (bool, error) {
 
 // ChatInfo 飞书群（项目关联协同群时供选择）
 type ChatInfo struct {
-	ChatID string `json:"chat_id"`
-	Name   string `json:"name"`
+	ChatID   string `json:"chat_id"`
+	Name     string `json:"name"`
+	ChatMode string `json:"chat_mode,omitempty"`
+	ChatType string `json:"chat_type,omitempty"`
 }
 
 // ChatMember 飞书群成员（用于人员字段搜索候选人）

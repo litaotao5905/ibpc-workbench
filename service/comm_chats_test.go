@@ -9,6 +9,7 @@ import (
 	"strconv"
 	"strings"
 	"testing"
+	"time"
 
 	"ibpc-workbench/feishu"
 	"ibpc-workbench/model"
@@ -77,6 +78,14 @@ func TestCommChatFilesScanAndGroupIsolation(t *testing.T) {
 			t.Fatal(err)
 		}
 	}
+	now := time.Now()
+	for _, pid := range []string{"default", "child"} {
+		if err := svc.accountStore.SaveCommPins(pid, "ou_reader", []model.UserCommPin{{
+			ChatID: "oc_a", Name: "A", ReadThrough: now,
+		}}); err != nil {
+			t.Fatal(err)
+		}
+	}
 	events, unsubscribe := svc.SubscribeEvents()
 	defer unsubscribe()
 	svc.handleFeishuMessage(feishu.ReceivedMessage{ChatID: "oc_a", MessageID: "om_event"})
@@ -98,6 +107,69 @@ func TestCommChatFilesScanAndGroupIsolation(t *testing.T) {
 	other, err = svc.CommChatMessages("oc_b", "", false, false)
 	if err != nil || len(other.Messages) != 5 || strings.Contains(other.Messages[0].MessageID, "oc_a") {
 		t.Fatalf("event leaked: %+v", other)
+	}
+	svc.handleFeishuMessage(feishu.ReceivedMessage{ChatID: "oc_collab_default", MessageID: "om_collab"})
+	select {
+	case event := <-events:
+		t.Fatalf("collab chat published %+v", event)
+	default:
+	}
+}
+
+func TestUserCommPinsArePersonalAndCountMessages(t *testing.T) {
+	svc, _, cfg := newMockServiceWithCfg(t)
+	cfg.Feishu.GroupChatID = "oc_mock_comm_1"
+	candidates, err := svc.ListCommCandidates("ou_me", nil)
+	if err != nil || len(candidates) != 1 || candidates[0].ChatID != "oc_mock_comm_2" {
+		t.Fatalf("candidates = %+v, %v", candidates, err)
+	}
+	if commCandidateOK(feishu.ChatInfo{ChatID: "oc_dm", ChatMode: "p2p"}, func(string) bool { return false }) {
+		t.Fatal("direct chat was accepted")
+	}
+	if _, err := svc.SaveUserCommChats("default", "ou_me", []model.CommChat{{ChatID: "oc_mock_comm_1"}}, nil); err != ErrCommChatCollab {
+		t.Fatalf("collab pin: %v", err)
+	}
+	if _, err := svc.SaveUserCommChats("default", "ou_me", []model.CommChat{{ChatID: "oc_dm", Name: "单聊"}}, nil); err != ErrNotChatMember {
+		t.Fatalf("direct pin: %v", err)
+	}
+	if _, err := svc.SaveUserCommChats("default", "ou_me", []model.CommChat{{ChatID: "oc_mock_comm_2", Name: "我的群"}}, nil); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := svc.SaveUserCommChats("default", "ou_other", []model.CommChat{{ChatID: "oc_mock_comm_2", Name: "别人的群"}}, nil); err != nil {
+		t.Fatal(err)
+	}
+	mine, err := svc.ListCommChats("default", "ou_me", nil)
+	other, otherErr := svc.ListCommChats("default", "ou_other", nil)
+	if err != nil || otherErr != nil || mine[0].Name != "我的群" || other[0].Name != "别人的群" || mine[0].Unread != 0 {
+		t.Fatalf("lists mine=%+v other=%+v err=%v %v", mine, other, err, otherErr)
+	}
+	page, err := svc.CommChatMessages("oc_mock_comm_2", "", false, false)
+	if err != nil || len(page.Messages) < 2 {
+		t.Fatalf("messages %+v %v", page, err)
+	}
+	oldest := page.Messages[len(page.Messages)-1]
+	unread, err := svc.MarkCommChatRead("default", "ou_me", "oc_mock_comm_2", oldest.MessageID, nil)
+	if err != nil || unread != len(page.Messages)-1 {
+		t.Fatalf("unread after oldest = %d, %v", unread, err)
+	}
+	left, err := svc.ListCommChats("default", "ou_me", func(string, string) error { return ErrNotChatMember })
+	if err != nil || len(left) != 1 || left[0].InChat || left[0].Unread != 0 || left[0].Name != "我的群" {
+		t.Fatalf("left group = %+v, %v", left, err)
+	}
+	if _, err := svc.CommChatMessages("oc_mock_comm_2", "", true, false); err != nil {
+		t.Fatal(err)
+	}
+	afterFiles, err := svc.ListCommChats("default", "ou_me", nil)
+	if err != nil || afterFiles[0].Unread != unread {
+		t.Fatalf("file filter changed unread: %+v", afterFiles)
+	}
+	newest := page.Messages[0]
+	unread, err = svc.MarkCommChatRead("default", "ou_me", "oc_mock_comm_2", newest.MessageID, nil)
+	if err != nil || unread != 0 {
+		t.Fatalf("caught up = %d, %v", unread, err)
+	}
+	if err := svc.RequireCommChat("default", "ou_me", "oc_mock_comm_2", func(string, string) error { return ErrNotChatMember }); err != ErrNotChatMember {
+		t.Fatalf("left member: %v", err)
 	}
 }
 

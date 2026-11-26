@@ -86,17 +86,22 @@ test('沟通群 tab isolates delayed group requests, toggles file filtering, pre
   await tick();
   assert.equal(panel.hidden, false);
   assert.equal(ctx.el.detailPanelBody.hidden, true);
-  assert.match(panel.innerHTML, /第一群/);
+  assert.match(panel.innerHTML, /选择沟通群/);
+  assert.doesNotMatch(panel.innerHTML, /btn-bubble-copy/);
+  const pick = id => ({ closest: sel => sel === '[data-comm-pick]' ? { dataset: { commPick: id } } : null });
+  panel.fire('click', { target: pick('oc_a') });
+  await tick();
   assert.ok(resolveA);
-  panel.fire('change', { target: { matches: sel => sel === '[data-comm-chat]', value: 'oc_b' } });
+  panel.fire('click', { target: pick('oc_b') });
   await tick();
   resolveA();
   await tick();
   assert.match(panel.innerHTML, /第二群 Markdown/);
+  assert.match(panel.innerHTML, /第二群/);
   assert.doesNotMatch(panel.innerHTML, /不能串群/);
   assert.match(panel.innerHTML, /draggable="true"/);
 
-  panel.fire('change', { target: { matches: sel => sel === '[data-comm-files]', checked: true } });
+  panel.fire('click', { target: { closest: sel => sel === '[data-comm-files]' ? {} : null } });
   await tick();
   assert.equal(local.ibpc_comm_files_only, '1');
   assert.match(queries.at(-1), /files_only=1/);
@@ -135,6 +140,59 @@ test('沟通群 tab isolates delayed group requests, toggles file filtering, pre
   panel.fire('click', { target: target(0, { '[data-comm-add]': true }) });
   assert.match(notices.at(-1), /请先打开/);
   assert.equal(downloads.length, 1);
+});
+
+test('沟通群按时间升序显示头像、系统消息和提及，未读不跟文件过滤走', () => {
+  assert.doesNotMatch(app, /btn-bubble-copy/);
+  assert.match(app, /btn-copy-code/);
+  const panel = node();
+  const ctx = vm.createContext({
+    WS: { tab: 'comm' },
+    state: { currentProject: { id: 'p' }, sessionUser: { open_id: 'ou_me' } },
+    el: {},
+    document: { getElementById: id => id === 'commPanel' ? panel : undefined, querySelectorAll: () => [] },
+    localStorage: { getItem: () => null, setItem() {} },
+    currentEventProjectID: () => 'p',
+    URLSearchParams, URL, Set,
+    renderMarkdown: text => '<p>' + text + '</p>',
+    isSafeUrl: () => true, escapeHTML, cfIcon: () => ['📄'], formatTime: () => '10:20',
+    filePreviewKind: () => '', feishuOpenURL: url => url, showToast() {},
+  });
+  vm.runInContext(slice('const DETAIL_TAB_KEY', '// ================= 文件页签'), ctx);
+  assert.equal(ctx.commUnreadLabel(0), '');
+  assert.equal(ctx.commUnreadLabel(14), '14');
+  assert.equal(ctx.commUnreadLabel(120), '99+');
+  vm.runInContext(`
+    commChat.projectId = 'p';
+    commChat.menu = 'switch';
+    commChat.chats = [
+      { chat_id: 'oc', name: '【内】百胜IBPC交付', in_chat: true, unread: 0 },
+      { chat_id: 'gone', name: '旧群', in_chat: false, unread: 9 },
+      { chat_id: 'other', name: '别的群', in_chat: true, unread: 14 },
+    ];
+    commChat.chatId = 'oc';
+    commChat.messages = [
+      { message_id: 'm2', sender_id: 'u', sender_name: '李', sender_type: 'user', created_at: '2026-11-26T10:21:00Z', content: '后一条 @所有人' },
+      { message_id: 'm1', sender_id: 'u', sender_name: '李', sender_type: 'user', created_at: '2026-11-26T10:20:00Z', content: '先一条' },
+      { message_id: 'm0', sender_type: 'system', msg_type: 'system', created_at: '2026-11-26T10:19:00Z', content: '李涛涛 邀请 BOOGOO 加入了群聊。新成员可查看全部历史消息。' },
+      { message_id: 'm3', sender_id: 'w', sender_name: '王', msg_type: 'post', created_at: '2026-11-26T10:23:00Z', content: '<p>1</p>', files: [{ kind: 'file', type: 'pdf', name: 'a.pdf', url: 'https://demo.feishu.cn/file/a.pdf' }] },
+    ];
+    renderCommChats();
+  `, ctx);
+  const html = panel.innerHTML;
+  assert.ok(html.indexOf('先一条') < html.indexOf('后一条'));
+  assert.ok(html.indexOf('加入了群聊') < html.indexOf('先一条'));
+  assert.match(html, /comm-system/);
+  assert.match(html, /comm-at">@所有人</);
+  assert.match(html, /comm-other-unread">14</);
+  assert.match(html, /你已不在该群/);
+  assert.match(html, /comm-check/);
+  assert.doesNotMatch(html, />9</);
+  assert.match(html, /a\.pdf/);
+  assert.doesNotMatch(html, /<p>1<\/p>/);
+  assert.equal((html.match(/class="comm-name"/g) || []).length, 2);
+  assert.equal((html.match(/comm-avatar-fallback/g) || []).length, 2);
+  assert.match(html, /comm-follow-gap/);
 });
 
 test('项目沟通群搜索、手动添加、移除及保存', async () => {

@@ -272,15 +272,11 @@ func (s *WorkbenchService) publishEvent(kind, chatID, convID, msgID string) {
 }
 
 func (s *WorkbenchService) applyCommChatEvent(event feishu.ReceivedMessage) {
+	// 长连接会收到机器人可见的全部群消息。协同群在这里直接丢掉，不缓存、不推送、不回拉。
 	if event.ChatID == "" || !feishu.ValidResourceID(event.MessageID) || s.isCollaborationChat(event.ChatID) {
 		return
 	}
-	var projects []string
-	for _, p := range s.ListProjects() {
-		if hasCommChat(p, event.ChatID) {
-			projects = append(projects, p.ID)
-		}
-	}
+	projects := s.commAccounts().CommPinProjects(event.ChatID)
 	if len(projects) == 0 {
 		return
 	}
@@ -292,8 +288,12 @@ func (s *WorkbenchService) applyCommChatEvent(event feishu.ReceivedMessage) {
 	message := feishu.NewCommChatMessage(event.ChatID, msg)
 	cache := s.commChatBucket(event.ChatID)
 	cache.Lock()
+	_, existed := cache.messages[message.MessageID]
 	cache.merge(event.ChatID, []model.CommChatMessage{message})
 	cache.Unlock()
+	if !existed {
+		s.commAccounts().NoteCommUnread(event.ChatID, message.CreatedAt)
+	}
 	for _, pid := range projects {
 		s.eventHub().publish(WorkbenchEvent{Type: "comm_message", ProjectID: pid, ChatID: event.ChatID, MsgID: event.MessageID})
 	}

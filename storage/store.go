@@ -67,6 +67,9 @@ type StoreData struct {
 	ConfigChanges []model.ConfigChange `json:"config_changes,omitempty"`
 	// ConversationSnapshots 发起会话瞬间捕获的条目字段 JSON 证据快照（key=conversation_id）
 	ConversationSnapshots map[string]*model.ConversationSnapshot `json:"conversation_snapshots,omitempty"`
+	// CommPins 每个人在每个项目里要显示的沟通群：project_id → open_id → 按保存顺序排列。
+	// 只跟登录人走，不写进项目公共配置，管理员不能替别人改。
+	CommPins map[string]map[string][]model.UserCommPin `json:"comm_pins,omitempty"`
 }
 
 // Store 本地 JSON 持久化存储。

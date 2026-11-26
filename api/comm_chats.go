@@ -1,17 +1,36 @@
 package api
 
 import (
+	"encoding/json"
 	"errors"
+	"io"
 	"net/http"
 	"strings"
 	"time"
 
 	"ibpc-workbench/feishu"
+	"ibpc-workbench/model"
 	"ibpc-workbench/service"
 )
 
+func (h *Handler) writeCommErr(w http.ResponseWriter, err error) {
+	switch {
+	case errors.Is(err, service.ErrCommChatNotFound):
+		h.error(w, http.StatusNotFound, err.Error())
+	case errors.Is(err, service.ErrNotChatMember):
+		h.error(w, http.StatusForbidden, "当前账号不在该飞书沟通群")
+	case errors.Is(err, service.ErrCommChatCollab), errors.Is(err, service.ErrCommChatID):
+		h.error(w, http.StatusBadRequest, err.Error())
+	default:
+		h.error(w, http.StatusServiceUnavailable, "暂时无法核实飞书群成员身份，请重新授权或稍后重试")
+	}
+}
+
 func (h *Handler) handleCommChats(w http.ResponseWriter, r *http.Request) {
-	if r.Method != http.MethodGet && !(r.Method == http.MethodHead && strings.Contains(r.URL.Path, "/resources/")) {
+	reading := r.Method == http.MethodGet || (r.Method == http.MethodHead && strings.Contains(r.URL.Path, "/resources/"))
+	writingList := r.Method == http.MethodPut && r.URL.Path == "/api/comm-chats"
+	markingRead := r.Method == http.MethodPost && strings.HasSuffix(strings.TrimSuffix(r.URL.Path, "/"), "/read")
+	if !reading && !writingList && !markingRead {
 		h.error(w, http.StatusMethodNotAllowed, "请求方法不受支持")
 		return
 	}
@@ -23,25 +42,75 @@ func (h *Handler) handleCommChats(w http.ResponseWriter, r *http.Request) {
 	}
 	openID := userFrom(r).OpenID
 	if r.URL.Path == "/api/comm-chats" {
-		h.json(w, http.StatusOK, map[string]any{"code": 0, "data": h.svc.ListCommChats(pid, openID, h.checkChatMember)})
+		switch r.Method {
+		case http.MethodGet:
+			chats, err := h.svc.ListCommChats(pid, openID, h.checkChatMember)
+			if err != nil {
+				h.writeCommErr(w, err)
+				return
+			}
+			h.json(w, http.StatusOK, map[string]any{"code": 0, "data": chats})
+		case http.MethodPut:
+			var body struct {
+				Chats []model.CommChat `json:"chats"`
+			}
+			if err := json.NewDecoder(r.Body).Decode(&body); err != nil {
+				h.error(w, http.StatusBadRequest, "参数解析失败")
+				return
+			}
+			chats, err := h.svc.SaveUserCommChats(pid, openID, body.Chats, h.checkChatMember)
+			if err != nil {
+				h.writeCommErr(w, err)
+				return
+			}
+			h.json(w, http.StatusOK, map[string]any{"code": 0, "data": chats})
+		default:
+			h.error(w, http.StatusMethodNotAllowed, "请求方法不受支持")
+		}
+		return
+	}
+	if r.URL.Path == "/api/comm-chats/candidates" {
+		if r.Method != http.MethodGet {
+			h.error(w, http.StatusMethodNotAllowed, "请求方法不受支持")
+			return
+		}
+		chats, err := h.svc.ListCommCandidates(openID, h.checkChatMember)
+		if err != nil {
+			h.writeCommErr(w, err)
+			return
+		}
+		h.json(w, http.StatusOK, map[string]any{"code": 0, "data": chats})
 		return
 	}
 
 	parts := strings.Split(strings.TrimPrefix(r.URL.Path, "/api/comm-chats/"), "/")
+	if len(parts) == 2 && parts[1] == "read" {
+		if r.Method != http.MethodPost {
+			h.error(w, http.StatusMethodNotAllowed, "请求方法不受支持")
+			return
+		}
+		var body struct {
+			MessageID string `json:"message_id"`
+		}
+		if err := json.NewDecoder(r.Body).Decode(&body); err != nil && !errors.Is(err, io.EOF) {
+			h.error(w, http.StatusBadRequest, "参数解析失败")
+			return
+		}
+		unread, err := h.svc.MarkCommChatRead(pid, openID, parts[0], body.MessageID, h.checkChatMember)
+		if err != nil {
+			h.writeCommErr(w, err)
+			return
+		}
+		h.json(w, http.StatusOK, map[string]any{"code": 0, "data": map[string]any{"unread": unread}})
+		return
+	}
 	if (len(parts) != 2 && (len(parts) != 5 || parts[3] != "resources")) || parts[1] != "messages" {
 		h.error(w, http.StatusNotFound, "沟通群接口不存在")
 		return
 	}
 	chatID := parts[0]
 	if err := h.svc.RequireCommChat(pid, openID, chatID, h.checkChatMember); err != nil {
-		switch {
-		case errors.Is(err, service.ErrCommChatNotFound):
-			h.error(w, http.StatusNotFound, err.Error())
-		case errors.Is(err, service.ErrNotChatMember):
-			h.error(w, http.StatusForbidden, "当前账号不在该飞书沟通群")
-		default:
-			h.error(w, http.StatusServiceUnavailable, "暂时无法核实飞书群成员身份，请重新授权或稍后重试")
-		}
+		h.writeCommErr(w, err)
 		return
 	}
 

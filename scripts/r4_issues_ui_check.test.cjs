@@ -269,8 +269,8 @@ test('20261119089: New conversation dispatch activates waiting card across 0-mes
 });
 
 test('HTML & CSS wiring and cache-bust version tags', () => {
-  assert.match(html, /\/style\.css\?v=20261126comm1/);
-  assert.match(html, /\/app\.js\?v=20261126card2/);
+  assert.match(html, /\/style\.css\?v=20261126comm2/);
+  assert.match(html, /\/app\.js\?v=20261126comm2/);
   assert.match(html, /\/insights\.js\?v=20261125v7/);
   for (const id of ['glStatusTabs', 'glBtnFilter', 'glFilterBadge', 'glFilterPop', 'glActiveFilters', 'glAssistWelcome']) {
     assert.ok(html.includes(`id="${id}"`), `missing #${id} in web/index.html`);

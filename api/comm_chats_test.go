@@ -77,7 +77,7 @@ func TestCommChatConfigAndProjectScopedAccess(t *testing.T) {
 		mux.ServeHTTP(w, req)
 		return w
 	}
-	// Even the project and system administrators are only members of the second chat.
+	// Membership is personal. Project association and admin role do not grant access.
 	h.checkChatMember = func(openID, chatID string) error {
 		if openID == "" {
 			t.Error("membership check without caller")
@@ -88,18 +88,54 @@ func TestCommChatConfigAndProjectScopedAccess(t *testing.T) {
 		return service.ErrNotChatMember
 	}
 	const base = "/api/comm-chats/oc_mock_comm_1/messages"
+	const allowed = "/api/comm-chats/oc_mock_comm_2/messages"
 	const resource = "/om_oc_mock_comm_1_1/resources/mock_preview?type=image&name=preview.png"
+	put := func(body string, cookie *http.Cookie) *httptest.ResponseRecorder {
+		t.Helper()
+		req := httptest.NewRequest(http.MethodPut, "/api/comm-chats", strings.NewReader(body))
+		req.Header.Set("Content-Type", "application/json")
+		req.Header.Set("X-Workbench-Project", pid)
+		req.AddCookie(cookie)
+		w := httptest.NewRecorder()
+		mux.ServeHTTP(w, req)
+		return w
+	}
 	for _, cookie := range []*http.Cookie{admin, manager, member} {
 		w := request("/api/comm-chats", cookie, true)
-		if w.Code != 200 || !strings.Contains(w.Body.String(), "第二群") ||
-			strings.Contains(w.Body.String(), "新群名") || strings.Contains(w.Body.String(), "oc_mock_comm_1") {
-			t.Fatalf("chat list: %d %s", w.Code, w.Body)
+		if w.Code != 200 || strings.Contains(w.Body.String(), "第二群") || strings.Contains(w.Body.String(), "新群名") ||
+			strings.Contains(w.Body.String(), "oc_mock_comm") {
+			t.Fatalf("untouched personal list: %d %s", w.Code, w.Body)
 		}
-		for _, target := range []string{base, base + resource + "&project_id=" + pid} {
-			if w := request(target, cookie, target == base); w.Code != 403 {
-				t.Fatalf("unguarded %s: %d %s", target, w.Code, w.Body)
-			}
+		if w := request(base, cookie, true); w.Code != 403 {
+			t.Fatalf("unguarded %s: %d %s", base, w.Code, w.Body)
 		}
+	}
+	if w := request("/api/comm-chats/candidates", member, true); w.Code != 200 ||
+		!strings.Contains(w.Body.String(), "内部实施沟通群") || strings.Contains(w.Body.String(), "客户交付沟通群") ||
+		strings.Contains(w.Body.String(), "oc_delivery") || strings.Contains(w.Body.String(), "oc_test") {
+		t.Fatalf("candidates: %d %s", w.Code, w.Body)
+	}
+	if w := put(`{"chats":[{"chat_id":"oc_delivery","name":"协同群"}]}`, admin); w.Code != 400 || !strings.Contains(w.Body.String(), "呆呆鸟协同群") {
+		t.Fatalf("collab pin: %d %s", w.Code, w.Body)
+	}
+	if w := put(`{"chats":[{"chat_id":"oc_mock_comm_1","name":"新群名"}]}`, admin); w.Code != 403 {
+		t.Fatalf("admin pinned a group they are not in: %d %s", w.Code, w.Body)
+	}
+	if w := put(`{"chats":[{"chat_id":"oc_mock_comm_2","name":"第二群"}]}`, admin); w.Code != 200 || !strings.Contains(w.Body.String(), "第二群") {
+		t.Fatalf("admin pin: %d %s", w.Code, w.Body)
+	}
+	if w := put(`{"chats":[{"chat_id":"oc_mock_comm_2","name":"管理员不该改我的"}]}`, manager); w.Code != 200 {
+		t.Fatalf("manager pin: %d %s", w.Code, w.Body)
+	}
+	if w := request("/api/comm-chats", admin, true); strings.Contains(w.Body.String(), "管理员不该改我的") || !strings.Contains(w.Body.String(), "第二群") {
+		t.Fatalf("admin list changed by someone else: %s", w.Body)
+	}
+	if w := request("/api/comm-chats", member, true); strings.Contains(w.Body.String(), "第二群") {
+		t.Fatalf("member inherited another list: %s", w.Body)
+	}
+	stored = storage.NewProjectStore(cfg.Snapshot().Server.DataDir).GetProject(pid)
+	if len(stored.CommChats) != 2 {
+		t.Fatalf("personal list wrote project config: %+v", stored.CommChats)
 	}
 	for _, user := range []*model.WorkbenchUser{
 		{OpenID: model.SeedAdminOpenID, Role: model.RoleAdmin}, {OpenID: testMemberOne, Role: model.RoleMember},
@@ -110,10 +146,16 @@ func TestCommChatConfigAndProjectScopedAccess(t *testing.T) {
 		}
 		event.ChatID = "oc_mock_comm_2"
 		if !h.canReceiveWorkbenchEvent(user, event) {
-			t.Fatalf("SSE denied chat member %+v", user)
+			t.Fatalf("SSE denied pinned member %+v", user)
 		}
 	}
+	if h.canReceiveWorkbenchEvent(&model.WorkbenchUser{OpenID: testMemberTwo, Role: model.RoleMember}, service.WorkbenchEvent{Type: "comm_message", ProjectID: pid, ChatID: "oc_mock_comm_2", MsgID: "om_event"}) {
+		t.Fatal("SSE delivered a chat this person did not select")
+	}
 	h.checkChatMember = func(string, string) error { return nil }
+	if w := put(`{"chats":[{"chat_id":"oc_mock_comm_1","name":"新群名"},{"chat_id":"oc_mock_comm_2","name":"第二群"}]}`, manager); w.Code != 200 {
+		t.Fatalf("pin after rejoining: %d %s", w.Code, w.Body)
+	}
 	if w := request(base+resource+"&project_id="+pid, manager, false); w.Code != 200 ||
 		w.Header().Get("Content-Type") != "image/png" || w.Header().Get("Cache-Control") != "private, no-store" ||
 		!strings.Contains(w.Header().Get("Content-Disposition"), "preview.png") {
@@ -123,12 +165,17 @@ func TestCommChatConfigAndProjectScopedAccess(t *testing.T) {
 	if w := request(base+forged+"&project_id="+pid, manager, false); w.Code != 404 {
 		t.Fatalf("cross chat read: %d %s", w.Code, w.Body)
 	}
-	w = request(base+"?files_only=1", member, true)
+	w = request(base+"?files_only=1", manager, true)
 	if w.Code != 200 || !strings.Contains(w.Body.String(), "验收说明.docx") || strings.Contains(w.Body.String(), "今天已完成") {
 		t.Fatalf("files only: %d %s", w.Code, w.Body)
 	}
-	save(fmt.Sprintf(`{"id":%q,"name":"交付项目","comm_chats":[]}`, pid), manager, 200)
+	if w := put(`{"chats":[]}`, manager); w.Code != 200 {
+		t.Fatalf("clear pins: %d %s", w.Code, w.Body)
+	}
 	if w := request(base, manager, true); w.Code != 404 {
-		t.Fatalf("removed chat remains accessible: %d %s", w.Code, w.Body)
+		t.Fatalf("unselected chat remains accessible: %d %s", w.Code, w.Body)
+	}
+	if w := request(allowed, admin, true); w.Code != 200 {
+		t.Fatalf("admin's own pin was cleared: %d %s", w.Code, w.Body)
 	}
 }
