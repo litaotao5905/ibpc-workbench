@@ -33,6 +33,7 @@ func (h *Handler) handleProjects(w http.ResponseWriter, r *http.Request) {
 				project.MemberRoles = nil
 				project.AppToken, project.TableID, project.GroupChatID = "", "", ""
 				project.BitableSettings = nil
+				project.CommChats = nil
 			}
 			projects = append(projects, projectView{project, admin})
 		}
@@ -69,6 +70,9 @@ func (h *Handler) handleProjects(w http.ResponseWriter, r *http.Request) {
 		}
 		if old != nil {
 			p.UpdatedAt = old.UpdatedAt
+			if p.CommChats == nil {
+				p.CommChats = old.CommChats
+			}
 			// Data-source edits use /api/project-config so role and source changes remain independent.
 			// 协同群首次关联后不可修改；尚未关联的项目允许补关联一次（由 SaveProject 校验）。
 			p.AppToken, p.TableID = old.AppToken, old.TableID
@@ -222,4 +226,30 @@ func (h *Handler) handleFeishuChats(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	h.json(w, http.StatusOK, map[string]interface{}{"code": 0, "data": chats})
+}
+
+func (h *Handler) handleBotChats(w http.ResponseWriter, r *http.Request) {
+	if r.Method != http.MethodGet {
+		h.error(w, http.StatusMethodNotAllowed, "请求方法不受支持")
+		return
+	}
+	user := userFrom(r)
+	allowed := user != nil && user.Role == model.RoleAdmin
+	for _, p := range h.svc.ListProjects() {
+		if allowed {
+			break
+		}
+		allowed = service.CanManageProject(p, user)
+	}
+	if !allowed {
+		h.error(w, http.StatusForbidden, "需要项目管理员权限")
+		return
+	}
+	chats, err := h.svc.ListBotChatOptions()
+	if err != nil {
+		h.serviceError(w, http.StatusBadGateway, "读取机器人所在群失败：", err)
+		return
+	}
+	w.Header().Set("Cache-Control", "private, no-store")
+	h.json(w, http.StatusOK, map[string]any{"code": 0, "data": chats})
 }

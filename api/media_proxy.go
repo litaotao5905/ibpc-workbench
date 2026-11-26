@@ -52,7 +52,7 @@ func serveFileResource(w http.ResponseWriter, r *http.Request, res *service.Mess
 	}
 	hdr.Set("Content-Type", ct)
 	hdr.Set("Content-Disposition", disposition)
-	if !strings.HasPrefix(r.URL.Path, "/api/conversations/") && strings.HasPrefix(ct, "image/") && strings.HasPrefix(disposition, "inline") {
+	if !strings.HasPrefix(r.URL.Path, "/api/conversations/") && !strings.HasPrefix(r.URL.Path, "/api/comm-chats/") && strings.HasPrefix(ct, "image/") && strings.HasPrefix(disposition, "inline") {
 		hdr.Set("Cache-Control", "private, max-age=3600")
 	} else {
 		hdr.Set("Cache-Control", "private, no-store")

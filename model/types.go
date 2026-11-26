@@ -272,6 +272,7 @@ type Conversation struct {
 
 // Message 表示会话内的一条对话消息
 type Message struct {
+	SenderID       string    `json:"-"`
 	ID             string    `json:"id"`                      // 消息ID
 	ConversationID string    `json:"conversation_id"`         // 归属会话ID
 	TaskCode       string    `json:"task_code"`               // 冗余开发编号
@@ -552,30 +553,37 @@ type WorkspaceLink struct {
 	AddedAt  time.Time `json:"added_at"`
 }
 
+// CommChat 是项目关联的飞书沟通群。
+type CommChat struct {
+	ChatID string `json:"chat_id"`
+	Name   string `json:"name,omitempty"`
+}
+
 // Project 项目（类租户架构）：支持多项目隔离，每个项目独立配置飞书群、多维表格与工作区默认文件
 type Project struct {
-	ID              string                  `json:"id"`
-	Name            string                  `json:"name"`
-	Description     string                  `json:"description,omitempty"`
-	Icon            string                  `json:"icon,omitempty"`
-	GroupChatID     string                  `json:"group_chat_id,omitempty"`
-	GroupName       string                  `json:"group_name,omitempty"`
-	AppToken        string                  `json:"app_token,omitempty"`
-	TableID         string                  `json:"table_id,omitempty"`
-	BackgroundFiles []ProjectBackground     `json:"background_files,omitempty"`
-	GlobalLinks     []WorkspaceLink         `json:"global_links,omitempty"`
-	MemberIDs       []string                `json:"member_ids,omitempty"`
-	MemberRoles     map[string]string       `json:"member_roles,omitempty"`
-	InsightMemberIDs []string             `json:"insight_member_ids,omitempty"`
-	AdminIDs        []string                `json:"admin_ids,omitempty"`
-	MembersManaged  bool                    `json:"members_managed,omitempty"`
+	ID                    string                  `json:"id"`
+	Name                  string                  `json:"name"`
+	Description           string                  `json:"description,omitempty"`
+	Icon                  string                  `json:"icon,omitempty"`
+	GroupChatID           string                  `json:"group_chat_id,omitempty"`
+	GroupName             string                  `json:"group_name,omitempty"`
+	CommChats             []CommChat              `json:"comm_chats,omitempty"`
+	AppToken              string                  `json:"app_token,omitempty"`
+	TableID               string                  `json:"table_id,omitempty"`
+	BackgroundFiles       []ProjectBackground     `json:"background_files,omitempty"`
+	GlobalLinks           []WorkspaceLink         `json:"global_links,omitempty"`
+	MemberIDs             []string                `json:"member_ids,omitempty"`
+	MemberRoles           map[string]string       `json:"member_roles,omitempty"`
+	InsightMemberIDs      []string                `json:"insight_member_ids,omitempty"`
+	AdminIDs              []string                `json:"admin_ids,omitempty"`
+	MembersManaged        bool                    `json:"members_managed,omitempty"`
 	RepoURL               string                  `json:"repo_url,omitempty"`
 	ServerHost            string                  `json:"server_host,omitempty"`
 	DriveCacheFolderToken string                  `json:"drive_cache_folder_token,omitempty"`
 	DriveCacheFolderURL   string                  `json:"drive_cache_folder_url,omitempty"`
 	BitableSettings       *ProjectBitableSettings `json:"bitable_settings,omitempty"`
-	CreatedAt       time.Time               `json:"created_at"`
-	UpdatedAt       time.Time               `json:"updated_at"`
+	CreatedAt             time.Time               `json:"created_at"`
+	UpdatedAt             time.Time               `json:"updated_at"`
 }
 
 type ProjectBackground struct {

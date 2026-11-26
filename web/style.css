@@ -3745,3 +3745,57 @@ body.has-no-project #navLists { display: none; }
     outline-offset: 2px;
   }
 }
+
+.comm-panel { padding: 0 12px 12px; }
+.comm-toolbar {
+  position: sticky;
+  top: 0;
+  z-index: 1;
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  flex-wrap: wrap;
+  gap: 8px;
+  padding: 10px 0;
+  border-bottom: 1px solid var(--border);
+  background: var(--surface);
+}
+.comm-toolbar select, .comm-badge { max-width: 100%; min-width: 0; font-size: 13px; }
+.comm-badge {
+  padding: 4px 8px;
+  border: 1px solid var(--border);
+  border-radius: 6px;
+  overflow-wrap: anywhere;
+}
+.comm-actions { display: flex; align-items: center; gap: 8px; margin-left: auto; font-size: 12px; }
+.comm-actions label { display: flex; align-items: center; gap: 4px; white-space: nowrap; }
+.comm-panel button {
+  border: 1px solid var(--border);
+  border-radius: 6px;
+  background: var(--surface);
+  color: inherit;
+  cursor: pointer;
+  padding: 4px 8px;
+}
+.comm-panel button:disabled { opacity: .55; cursor: default; }
+.comm-message { padding: 12px 0; border-bottom: 1px solid var(--border); min-width: 0; }
+.comm-message header { display: flex; align-items: baseline; flex-wrap: wrap; gap: 6px 10px; font-size: 13px; font-weight: 600; }
+.comm-message time { color: var(--text-3); font-weight: 400; font-size: 12px; }
+.comm-content { margin-top: 8px; overflow-wrap: anywhere; font-size: 13px; }
+.comm-content p { margin: 0 0 6px; }
+.comm-content img { max-width: 100%; max-height: 160px; }
+.comm-files { list-style: none; margin: 8px 0 0; padding: 0; display: grid; gap: 5px; }
+.comm-file {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  padding: 5px 6px;
+  border: 1px solid var(--border);
+  border-radius: 6px;
+  cursor: grab;
+}
+.comm-file a { display: flex; align-items: center; gap: 6px; flex: 1; min-width: 0; overflow-wrap: anywhere; }
+.comm-file img { width: 36px; height: 30px; object-fit: cover; border-radius: 3px; }
+.comm-more { display: block; margin: 12px auto 0; }
+.pm-comm-manual, .pm-comm-chats { display: flex; flex-wrap: wrap; gap: 6px; margin-top: 6px; }
+.pm-comm-manual input { flex: 1 1 120px; min-width: 0; }

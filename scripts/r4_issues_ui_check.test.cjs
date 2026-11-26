@@ -269,8 +269,8 @@ test('20261119089: New conversation dispatch activates waiting card across 0-mes
 });
 
 test('HTML & CSS wiring and cache-bust version tags', () => {
-  assert.match(html, /\/style\.css\?v=20261125s1/);
-  assert.match(html, /\/app\.js\?v=20261126s1/);
+  assert.match(html, /\/style\.css\?v=20261126comm1/);
+  assert.match(html, /\/app\.js\?v=20261126comm1/);
   assert.match(html, /\/insights\.js\?v=20261125v7/);
   for (const id of ['glStatusTabs', 'glBtnFilter', 'glFilterBadge', 'glFilterPop', 'glActiveFilters', 'glAssistWelcome']) {
     assert.ok(html.includes(`id="${id}"`), `missing #${id} in web/index.html`);
@@ -432,6 +432,7 @@ test('20261124115: personal project workspace shares changes across both entry p
     devItemOf: t => ({ list_id: 'dev', record_id: t.id, title: t.title }),
     el: { viewSettings: { querySelector: () => ({ dataset: { tab: 'projectCfg' } }) }, btnSaveAllSettings: {} },
     bindProjectCredentials() {},
+    resetCommChats() {},
     pcCopyDevProfile() {},
     showToast(message, type) { if (type === 'error') toasts.push(message); },
     document: {
@@ -565,6 +566,7 @@ test('会话推送合并在途刷新，断线后恢复快速轮询', async () =>
   const ctx = vm.createContext({
     state: { currentProject: { id: 'project_a' }, currentView: 'conversations', selectedConvId: 'conv_a' },
     EventSource: FakeEventSource,
+    WS: { tab: 'detail' },
     document: { hidden: false },
     Date: { now: () => now },
     MSG_POLL_SSE_INTERVAL: 30000,

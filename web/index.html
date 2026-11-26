@@ -6,8 +6,8 @@
   <meta name="format-detection" content="telephone=no">
   <meta name="theme-color" content="#F3F4F6">
   <title>iBPC 开发工作台</title>
-  <link rel="stylesheet" href="/style.css?v=20261125s1">
-  <link rel="stylesheet" href="/mobile.css?v=20261123s2">
+  <link rel="stylesheet" href="/style.css?v=20261126comm1">
+  <link rel="stylesheet" href="/mobile.css?v=20261126comm1">
   <link rel="stylesheet" href="/project-memory.css?v=20261120r9">
   <link rel="stylesheet" href="/insights.css?v=20261125v6">
   <link rel="icon" type="image/png" sizes="32x32" href="/favicon-workbench.png?v=20261123brand">
@@ -826,10 +826,12 @@
               <button type="button" class="detail-tab active" data-dtab="detail">详情</button>
               <button type="button" class="detail-tab" data-dtab="workspace">工作区</button>
               <button type="button" class="detail-tab" data-dtab="files" id="detailTabFiles">文件 <span id="filesTabCount">(0)</span></button>
+              <button type="button" class="detail-tab" data-dtab="comm" id="detailTabComm">沟通群</button>
             </div>
             <div class="detail-panel-body" id="detailPanelBody"></div>
             <div class="detail-panel-body ws-panel" id="workspacePanel" hidden></div>
             <div class="detail-panel-body files-panel" id="filesPanel" hidden></div>
+            <div class="detail-panel-body comm-panel" id="commPanel" hidden></div>
           </aside>
         </div>
       </section>
@@ -1337,6 +1339,19 @@
                       </div>
                       <div class="proj-group-fixed" id="projFGroupFixed" hidden></div>
                     </div>
+                    <div class="form-group span-2">
+                      <label for="projCommSearch">关联沟通群 <span class="label-sub">选填，可随时增删，不含呆呆鸟协同群</span></label>
+                      <div class="pm-lookup">
+                        <input type="search" id="projCommSearch" placeholder="搜索机器人所在群" autocomplete="off" aria-controls="projCommCandidates" aria-expanded="false" />
+                        <div id="projCommCandidates" class="pm-candidates" hidden></div>
+                      </div>
+                      <div class="pm-comm-manual">
+                        <input type="text" id="projCommID" placeholder="oc_… 群 ID" aria-label="沟通群 ID" />
+                        <input type="text" id="projCommName" placeholder="群名称（选填）" aria-label="沟通群名称" />
+                        <button type="button" class="btn btn-sm" id="projCommAdd">手动添加</button>
+                      </div>
+                      <div class="pm-comm-chats" id="projCommChats" aria-label="已关联沟通群"></div>
+                    </div>
                   </div>
                   <section class="form-section">
                     <div class="form-group">
@@ -1631,7 +1646,7 @@
     <div class="img-viewer-cap" id="imgViewerCap"></div>
   </div>
 
-  <script src="/file-preview.js?v=20261119drive1"></script>
+  <script src="/file-preview.js?v=20261126comm1"></script>
   <!-- 方案 C：列表会话右键 / 触屏长按弹出的自定义菜单。放在正文根层，避免被可滚动列表裁切。 -->
   <div id="convContextMenu" class="conv-context-menu" role="menu" aria-label="会话操作" hidden>
     <button type="button" id="convContextPin" class="conv-context-option" role="menuitem" data-pin-conv="">
@@ -1641,7 +1656,7 @@
   </div>
   <script src="/ticket-assistant.js?v=20261119ticket2"></script>
   <script src="/project-memory.js?v=202611209"></script>
-  <script src="/app.js?v=20261126s1"></script>
+  <script src="/app.js?v=20261126comm1"></script>
   <script src="/insights.js?v=20261125v7"></script>
   <script src="/mobile.js?v=20261115q78b"></script>
   <dialog id="convSnapshotDialog" class="snap-dialog" aria-labelledby="convSnapshotTitle">

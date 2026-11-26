@@ -23,7 +23,7 @@ func projectScopedRoute(path string) bool {
 		"/api/auth/me", "/api/auth/logout", "/api/system-config", "/api/personal-config",
 		"/api/ai-config", "/api/ai-config/test", "/api/admin/users", "/api/admin/users/",
 		"/api/projects", "/api/projects/global-links", "/api/projects/global-links/remove",
-		"/api/project-users", "/api/feishu/chats",
+		"/api/project-users", "/api/feishu/chats", "/api/feishu/bot-chats",
 		"/api/feishu/auth/status", "/api/feishu/oauth/url", "/api/feishu/oauth/callback",
 		"/api/feishu/auth/token", "/api/feishu/auth/clear", "/api/project-profile/copy",
 		"/api/config-center/":
@@ -49,8 +49,8 @@ func (h *Handler) projectRoute(pattern string, fn func(*Handler, http.ResponseWr
 			if id == "" {
 				id = queryID
 			}
-		} else if id == "" && (r.Method == http.MethodGet || (pattern == "/api/project-background/" && r.Method == http.MethodHead)) &&
-			(pattern == "/api/project-background/" || pattern == "/api/media-proxy" || (pattern == "/api/lists/" && strings.Contains(r.URL.Path, "/record-link/")) || (pattern == "/api/conversations/" && strings.Contains(r.URL.Path, "/resources/"))) {
+		} else if id == "" && (r.Method == http.MethodGet || (pattern == "/api/project-background/" && r.Method == http.MethodHead) || (pattern == "/api/comm-chats/" && r.Method == http.MethodHead)) &&
+			(pattern == "/api/project-background/" || pattern == "/api/media-proxy" || (pattern == "/api/lists/" && strings.Contains(r.URL.Path, "/record-link/")) || ((pattern == "/api/conversations/" || pattern == "/api/comm-chats/") && strings.Contains(r.URL.Path, "/resources/"))) {
 			id = strings.TrimSpace(r.URL.Query().Get("project_id"))
 		}
 		if id == "" {
@@ -81,7 +81,7 @@ func (h *Handler) projectRoute(pattern string, fn func(*Handler, http.ResponseWr
 			h.error(w, http.StatusInternalServerError, "加载项目失败")
 			return
 		}
-		child := &Handler{svc: ws, cfg: cfg, project: p, assumeUser: h.assumeUser}
+		child := &Handler{svc: ws, cfg: cfg, project: p, assumeUser: h.assumeUser, checkChatMember: h.checkChatMember}
 		child.guard(func(w http.ResponseWriter, r *http.Request) { fn(child, w, r) }, false)(w, r)
 	}
 }

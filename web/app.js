@@ -1108,6 +1108,7 @@ async function init() {
   installDelegatedHandlers();
   installWorkspaceHandlers();
   installFilesHandlers();
+  installCommChatHandlers();
   initFilePreview();
   restoreDetailTab();
   installWorkspaceDrag();
@@ -1505,6 +1506,7 @@ function switchView(viewName, opts = {}) {
     } else if (viewName === 'insights') {
       if (typeof insightOpen === 'function') void insightOpen();
     } else if (viewName === 'conversations') {
+      if (WS.tab === 'comm') void loadCommChats();
       loadAllConversations();
       renderTaskDetailSidebar();
     }
@@ -5051,6 +5053,7 @@ const WS = { kids: {}, open: {}, links: {}, linkRequests: {}, nodes: {}, busy: {
 function wsCurrentProjectId() { return state.currentProject?.id || 'default'; }
 
 function wsResetProject() {
+  resetCommChats();
   closeWsPicker();
   Object.assign(WS, { kids: {}, open: {}, links: {}, linkRequests: {}, nodes: {}, busy: {} });
 }
@@ -5092,26 +5095,252 @@ function wsSectionLinks(scope) {
 
 const DETAIL_TAB_KEY = 'ibpc_detail_tab';
 function applyDetailTab(tab) {
-  if (tab && ['detail', 'workspace', 'files'].includes(tab)) {
+  if (tab && ['detail', 'workspace', 'files', 'comm'].includes(tab)) {
     WS.tab = tab;
     try { localStorage.setItem(DETAIL_TAB_KEY, tab); } catch (e) { /* 忽略 */ }
   }
   const ws = WS.tab === 'workspace';
   const files = WS.tab === 'files';
   document.querySelectorAll('#detailTabs .detail-tab').forEach(b => b.classList.toggle('active', b.dataset.dtab === WS.tab));
-  if (el.detailPanelBody) el.detailPanelBody.hidden = ws || files;
+  const comm = WS.tab === 'comm';
+  if (el.detailPanelBody) el.detailPanelBody.hidden = ws || files || comm;
   const panel = document.getElementById('workspacePanel');
   if (panel) panel.hidden = !ws;
   const fp = document.getElementById('filesPanel');
   if (fp) fp.hidden = !files;
   if (ws) renderWorkspace();
   if (files) renderConvFiles();
+  const cp = document.getElementById('commPanel');
+  if (cp) cp.hidden = !comm;
+  if (comm) void loadCommChats();
 }
 function restoreDetailTab() {
   let t = '';
   try { t = localStorage.getItem(DETAIL_TAB_KEY) || ''; } catch (e) { t = ''; }
-  if (['detail', 'workspace', 'files'].includes(t)) WS.tab = t;
+  if (['detail', 'workspace', 'files', 'comm'].includes(t)) WS.tab = t;
   applyDetailTab();
+}
+
+// ================= 沟通群 =================
+const COMM_FILES_ONLY_KEY = 'ibpc_comm_files_only';
+const commChat = { filesOnly: false, request: 0, listRequest: 0 };
+try { commChat.filesOnly = localStorage.getItem(COMM_FILES_ONLY_KEY) === '1'; } catch (e) { /* 忽略 */ }
+
+function resetCommChats() {
+  commChat.listRequest++;
+  commChat.projectId = '';
+  commChat.chats = [];
+  commChat.listLoading = false;
+  selectCommChat('');
+}
+
+function selectCommChat(chatId) {
+  Object.assign(commChat, {
+    request: commChat.request + 1, chatId, messages: [], attachments: [], cursor: '',
+    hasMore: false, loading: false, eventPending: false, error: '',
+  });
+  const panel = document.getElementById('commPanel');
+  if (panel) panel.scrollTop = 0;
+  renderCommChats();
+}
+
+async function loadCommChats(refresh = false) {
+  if (!state.sessionUser || !state.currentProject) return;
+  const projectId = currentEventProjectID();
+  if (commChat.projectId !== projectId) resetCommChats();
+  commChat.projectId = projectId;
+  const request = ++commChat.listRequest;
+  commChat.listLoading = true;
+  commChat.error = '';
+  renderCommChats();
+  const active = () => request === commChat.listRequest && projectId === currentEventProjectID();
+  try {
+    const { json } = await apiFetch('/api/comm-chats', {projectId});
+    if (!active()) return;
+    if (json.code !== 0) throw new Error(json.msg || '读取沟通群失败');
+    commChat.chats = json.data || [];
+    if (!commChat.chats.some(c => c.chat_id === commChat.chatId)) {
+      selectCommChat(commChat.chats[0]?.chat_id || '');
+    }
+    commChat.listLoading = false;
+    if (commChat.chatId) await loadCommChatMessages({refresh, replace: true});
+  } catch (err) {
+    if (!active()) return;
+    commChat.chats = [];
+    selectCommChat('');
+    commChat.error = err.message;
+  } finally {
+    if (active()) { commChat.listLoading = false; renderCommChats(); }
+  }
+}
+
+async function loadCommChatMessages({cursor = '', refresh = false, replace = false} = {}) {
+  const { projectId, chatId, filesOnly } = commChat;
+  if (!chatId || projectId !== currentEventProjectID() || (commChat.loading && !replace)) return;
+  const request = ++commChat.request;
+  const active = () => request === commChat.request && projectId === currentEventProjectID();
+  commChat.loading = true;
+  commChat.error = '';
+  renderCommChats();
+  try {
+    const q = new URLSearchParams({ files_only: filesOnly ? '1' : '0', cursor, refresh: refresh ? '1' : '0' });
+    const { json, status } = await apiFetch('/api/comm-chats/' + encodeURIComponent(chatId) + '/messages?' + q, { projectId, timeout: 110000 });
+    if (!active()) return;
+    if (status === 403 || status === 404 || status === 503) {
+      commChat.messages = [];
+      commChat.cursor = '';
+      commChat.hasMore = false;
+      commChat.chats = commChat.chats.filter(c => c.chat_id !== chatId);
+      commChat.chatId = '';
+      commChat.eventPending = false;
+      if (commChat.chats.length) {
+        selectCommChat(commChat.chats[0].chat_id);
+        void loadCommChatMessages();
+        return;
+      }
+    }
+    if (json.code !== 0) throw new Error(json.msg || '读取沟通群消息失败');
+    commChat.messages = json.data.messages || [];
+    commChat.cursor = json.data.next_cursor || '';
+    commChat.hasMore = json.data.has_more;
+  } catch (err) {
+    if (active()) commChat.error = err.message;
+  } finally {
+    if (active()) {
+      commChat.loading = false;
+      renderCommChats();
+      if (commChat.eventPending) {
+        commChat.eventPending = false;
+        void loadCommChatMessages();
+      }
+    }
+  }
+}
+
+function commResourceURL(url) {
+  if (!url.startsWith('/api/comm-chats/')) return url;
+  const [path, query] = url.split('?');
+  const q = new URLSearchParams(query);
+  q.set('project_id', commChat.projectId);
+  return path + '?' + q;
+}
+
+function commAttachmentHTML(file) {
+  if (!isSafeUrl(file.url)) return '';
+  const name = file.name || '附件';
+  const item = { ...file, name, url: commResourceURL(file.url) };
+  const index = commChat.attachments.push(item) - 1;
+  const [icon] = cfIcon(item);
+  const kind = filePreviewKind(item);
+  const href = escapeHTML(kind ? item.url : feishuOpenURL(item.url));
+  const thumb = file.kind === 'image'
+    ? `<img src="${escapeHTML(item.url)}" alt="" loading="lazy" draggable="false">`
+    : `<span aria-hidden="true">${icon}</span>`;
+  return `<li class="comm-file" draggable="true" data-comm-file="${index}">
+    <a href="${href}" data-comm-preview="${kind}" target="_blank" rel="noopener noreferrer" draggable="false">${thumb}<span>${escapeHTML(name)}</span></a>
+    <button type="button" data-comm-add aria-label="添加 ${escapeHTML(name)} 到会话附件" title="添加到会话附件">+</button>
+  </li>`;
+}
+
+function renderCommChats() {
+  const panel = document.getElementById('commPanel');
+  if (!panel) return;
+  const { chats = [], chatId, messages = [], filesOnly, loading, listLoading, error } = commChat;
+  const current = chats.find(chat => chat.chat_id === chatId);
+  const picker = chats.length > 1
+    ? `<select data-comm-chat aria-label="切换沟通群">${!current ? '<option value="">选择沟通群</option>' : ''}${chats.map(chat =>
+      `<option value="${escapeHTML(chat.chat_id)}"${chat.chat_id === chatId ? ' selected' : ''}>${escapeHTML(chat.name || chat.chat_id)}</option>`).join('')}</select>`
+    : current ? `<span class="comm-badge">${escapeHTML(current.name || current.chat_id)}</span>` : '';
+  const head = `<div class="comm-toolbar">${picker}<div class="comm-actions">
+    <label><input type="checkbox" data-comm-files ${filesOnly ? 'checked' : ''}> 仅查看文件</label>
+    <button type="button" data-comm-refresh ${listLoading ? 'disabled' : ''}>刷新</button>
+  </div></div>`;
+  commChat.attachments = [];
+  const visible = filesOnly ? messages.filter(msg => msg.files?.length) : messages;
+  const rows = visible.map(msg => {
+    let content = msg.content || '';
+    for (const file of msg.files || []) {
+      if (file.kind !== 'link') content = content.replaceAll(file.url, commResourceURL(file.url));
+    }
+    return `<article class="comm-message">
+      <header><span>${escapeHTML(msg.sender_name || '飞书成员')}</span><time datetime="${escapeHTML(msg.created_at)}">${escapeHTML(formatTime(msg.created_at))}</time></header>
+      ${!filesOnly && content ? `<div class="comm-content">${renderMarkdown(content)}</div>` : ''}
+      ${msg.files?.length ? `<ul class="comm-files">${msg.files.map(commAttachmentHTML).join('')}</ul>` : ''}
+    </article>`;
+  }).join('');
+  const status = error || (listLoading || loading ? '加载中…'
+    : !chats.length ? '暂无可查看的沟通群，请确认已加入项目关联的飞书沟通群。'
+    : !chatId ? '请选择沟通群' : !visible.length ? (filesOnly ? '已加载的消息中暂无文件' : '这个沟通群还没有消息') : '');
+  const scroll = panel.scrollTop;
+  panel.innerHTML = head + (status ? `<div class="cf-empty" role="status">${escapeHTML(status)}</div>` : '') + rows +
+    (commChat.hasMore ? `<button class="comm-more" type="button" data-comm-more ${loading ? 'disabled' : ''}>加载更早消息</button>` : '');
+  panel.scrollTop = scroll;
+}
+
+async function addCommChatAttachment(file) {
+  if (!file) return;
+  const convId = state.selectedConvId;
+  const projectId = currentEventProjectID();
+  if (!convId || !el.chatInput || el.chatInput.disabled) {
+    showToast('请先打开一个可发送消息的会话', 'info');
+    return;
+  }
+  if (file.kind === 'link') {
+    if (!pendingRefs.some(r => r.url === file.url)) pendingRefs.push({ name: file.name, url: file.url });
+    renderAttachChips();
+    return;
+  }
+  try {
+    const response = await fetch(file.url);
+    if (!response.ok) {
+      const error = await response.json().catch(() => ({}));
+      throw new Error(error.msg || `HTTP ${response.status}`);
+    }
+    const blob = await response.blob();
+    if (state.selectedConvId !== convId || currentEventProjectID() !== projectId || el.chatInput.disabled) {
+      showToast('会话已切换，请重新添加附件', 'info');
+      return;
+    }
+    addPendingFiles([new File([blob], file.name, {type: blob.type})]);
+  } catch (err) {
+    showToast('添加沟通群附件失败：' + err.message, 'error');
+  }
+}
+
+function installCommChatHandlers() {
+  const panel = document.getElementById('commPanel');
+  panel.addEventListener('change', event => {
+    if (event.target.matches('[data-comm-chat]')) {
+      selectCommChat(event.target.value);
+      void loadCommChatMessages();
+    } else if (event.target.matches('[data-comm-files]')) {
+      commChat.filesOnly = event.target.checked;
+      try { localStorage.setItem(COMM_FILES_ONLY_KEY, commChat.filesOnly ? '1' : '0'); } catch (e) { /* 忽略 */ }
+      void loadCommChatMessages({replace: true});
+    }
+  });
+  const fileFor = target => {
+    const row = target.closest('[data-comm-file]');
+    return row && commChat.attachments[Number(row.dataset.commFile)];
+  };
+  panel.addEventListener('click', event => {
+    const file = fileFor(event.target);
+    const preview = event.target.closest('[data-comm-preview]');
+    if (event.target.closest('[data-comm-add]')) void addCommChatAttachment(file);
+    else if (file && preview?.dataset.commPreview) {
+      event.preventDefault();
+      void openFilePreview(file, preview.dataset.commPreview);
+    } else if (event.target.closest('[data-comm-refresh]')) void loadCommChats(true);
+    else if (event.target.closest('[data-comm-more]')) void loadCommChatMessages({cursor: commChat.cursor});
+  });
+  panel.addEventListener('dragstart', event => {
+    const file = fileFor(event.target);
+    if (!file || !event.dataTransfer) return;
+    event.dataTransfer.setData(WS_DRAG_MIME, JSON.stringify({
+      from: 'comm', url: file.url, projectId: commChat.projectId, chatId: commChat.chatId,
+    }));
+    event.dataTransfer.effectAllowed = 'copy';
+  });
 }
 
 // ================= 文件页签：本会话消息里出现过的飞书云文档链接与附件（数据来自工作台已同步的消息） =================
@@ -5969,6 +6198,12 @@ function initAttachments() {
       e.preventDefault();
       let it = null;
       try { it = JSON.parse(raw); } catch (x) { /* ignore */ }
+      if (it?.from === 'comm') {
+        if (it.projectId === commChat.projectId && it.chatId === commChat.chatId) {
+          void addCommChatAttachment(commChat.attachments.find(file => file.url === it.url));
+        }
+        return;
+      }
       if (it && it.url && isSafeUrl(it.url) && (it.from === 'ws' || (it.from === 'chat' && it.kind === 'link')) && !el.chatInput.disabled) {
         if (!pendingRefs.some(r => r.url === it.url)) pendingRefs.push({ name: it.name || '飞书文件', url: it.url });
         renderAttachChips();
@@ -6086,6 +6321,7 @@ function connectWorkbenchEvents() {
   const align = () => {
     void loadConversationMessages(state.selectedConvId, true, true, false);
     void pollConversationList(true);
+    if (state.currentView === 'conversations' && WS.tab === 'comm') void loadCommChats(true);
   };
   source.onopen = align;
   source.onerror = () => {
@@ -6108,6 +6344,13 @@ function connectWorkbenchEvents() {
   };
   source.addEventListener('message', onChange);
   source.addEventListener('conv_list', onChange);
+  source.addEventListener('comm_message', event => {
+    const data = JSON.parse(event.data);
+    if (state.currentView === 'conversations' && WS.tab === 'comm' && data.project_id === currentEventProjectID() && data.chat_id === commChat.chatId) {
+      if (commChat.loading) commChat.eventPending = true;
+      else void loadCommChatMessages();
+    }
+  });
 }
 
 // 只轮询当前打开的会话，页面隐藏时暂停。
@@ -11108,6 +11351,7 @@ async function loadProjects() {
     wsResetProject();
   }
   if (WS.tab === 'workspace') renderWorkspace();
+  if (WS.tab === 'comm') void loadCommChats();
   memoryWorkspace?.scopeChanged();
   if (glEditState.draft && !glTicketInScope(glEditState.draft)) glCloseEdit({scopeChanged: true});
   applySessionChrome();
@@ -11186,8 +11430,84 @@ function pmShowTab(tab) {
   if (tab === 'env') pmRenderEnv();
 }
 
+function pmResetCommChats(project) {
+  PM.commChats = (project?.comm_chats || []).slice();
+  const search = document.getElementById('projCommSearch');
+  search.value = '';
+  search.dataset.selectedId = '';
+  setProjectLookupOpen(search, false);
+  document.getElementById('projCommID').value = '';
+  document.getElementById('projCommName').value = '';
+  pmRenderCommTags();
+}
+
+function pmRenderCommTags() {
+  document.getElementById('projCommChats').innerHTML = PM.commChats.map(chat =>
+    `<span class="attach-chip"><span class="nm" title="${escapeHTML(chat.chat_id)}">${escapeHTML(chat.name || chat.chat_id)}</span>
+      <button class="x" type="button" data-pm-comm-remove="${escapeHTML(chat.chat_id)}" aria-label="移除 ${escapeHTML(chat.name || chat.chat_id)}">×</button></span>`).join('');
+}
+
+function pmAddCommChat(chatID, name) {
+  const chatId = chatID.trim();
+  if (!/^oc_[A-Za-z0-9_-]+$/.test(chatId)) {
+    showToast('请输入以 oc_ 开头的飞书群 ID', 'info');
+    return false;
+  }
+  if (!PM.commChats.some(chat => chat.chat_id === chatId)) {
+    PM.commChats.push({ chat_id: chatId, name: name.trim() });
+    pmRenderCommTags();
+  }
+  return true;
+}
+
+function pmRenderCommOptions() {
+  const input = document.getElementById('projCommSearch');
+  const choices = (PM.botChats || []).filter(chat => !PM.commChats.some(c => c.chat_id === chat.chat_id))
+    .map(chat => ({ id: chat.chat_id, label: chat.name || chat.chat_id }));
+  const empty = PM.botChatsLoading ? '正在加载机器人所在群…'
+    : PM.botChats ? '没有匹配的候选群，可手动输入群 ID' : '群列表暂不可用，可手动输入群 ID';
+  renderProjectLookup(input, choices, empty);
+}
+
+async function pmLoadBotChats() {
+  if (PM.botChatsLoading || PM.botChats) return;
+  PM.botChatsLoading = true;
+  pmRenderCommOptions();
+  try {
+    const { json } = await apiFetch('/api/feishu/bot-chats');
+    PM.botChats = json.code === 0 ? json.data || [] : null;
+  } catch (err) {
+    PM.botChats = null;
+  } finally {
+    PM.botChatsLoading = false;
+    pmRenderCommOptions();
+  }
+}
+
+function bindPMCommChats() {
+  const search = document.getElementById('projCommSearch');
+  bindProjectLookup(search, pmRenderCommOptions, pmLoadBotChats, chatId => {
+    const chat = PM.botChats?.find(item => item.chat_id === chatId);
+    if (chat) pmAddCommChat(chatId, chat.name || '');
+    search.value = '';
+    search.dataset.selectedId = '';
+  });
+  const id = document.getElementById('projCommID');
+  const name = document.getElementById('projCommName');
+  document.getElementById('projCommAdd').addEventListener('click', () => {
+    if (pmAddCommChat(id.value, name.value)) id.value = name.value = '';
+  });
+  document.getElementById('projCommChats').addEventListener('click', event => {
+    const remove = event.target.closest('[data-pm-comm-remove]');
+    if (!remove) return;
+    PM.commChats = PM.commChats.filter(chat => chat.chat_id !== remove.dataset.pmCommRemove);
+    pmRenderCommTags();
+  });
+}
+
 function pmRenderBasic() {
   const p = pmProject();
+  pmResetCommChats(p);
   document.getElementById('projFName').value = PM.creating ? '' : (p?.name || '');
   document.getElementById('projFDesc').value = PM.creating ? '' : (p?.description || '');
   PM.backgroundPending = [];
@@ -11240,7 +11560,7 @@ function renderProjectLookup(input, options, emptyText) {
     : `<div class="ws-hint" role="status">${escapeHTML(emptyText)}</div>`;
 }
 
-function bindProjectLookup(input, render, onFocus) {
+function bindProjectLookup(input, render, onFocus, onSelect) {
   const wrap = input.closest('.pm-lookup');
   const box = projectLookupBox(input);
   const filter = () => {
@@ -11262,6 +11582,7 @@ function bindProjectLookup(input, render, onFocus) {
     input.dataset.selectedId = choice.dataset.lookupId;
     setProjectLookupOpen(input, false);
     input.focus();
+    onSelect?.(input.dataset.selectedId);
   });
   wrap.addEventListener('focusout', event => {
     if (!wrap.contains(event.relatedTarget)) setProjectLookupOpen(input, false);
@@ -11394,6 +11715,7 @@ async function pmSaveProject(patch, okText, files = []) {
       if (PM.creating) { PM.creating = false; PM.selectedId = json.data?.id || ''; }
       PM.chats = null;
     }
+    PM.botChats = null;
     showToast(okText || '已保存', 'success');
     state.personOptionsCache = {};
     await loadProjects();
@@ -11409,7 +11731,7 @@ async function pmSubmitBasic(e) {
   if (PM.savingBasic) return;
   const name = document.getElementById('projFName').value.trim();
   if (!name) { showToast('项目名称不能为空', 'info'); return; }
-  const patch = { name, description: document.getElementById('projFDesc').value.trim() };
+  const patch = { name, description: document.getElementById('projFDesc').value.trim(), comm_chats: PM.commChats.slice() };
   const picker = document.getElementById('projGroupPicker');
   if (!picker.hidden) {
     const groupInput = document.getElementById('projGroupSearch');
@@ -11649,6 +11971,7 @@ function bindProjectHandlers() {
     if (PM.tab === 'members' && JSON.stringify(PM.users || []) !== prev) pmRenderMembers();
   });
   bindProjectLookup(document.getElementById('projGroupSearch'), pmRenderChatOptions, pmLoadChats);
+  bindPMCommChats();
   document.getElementById('projMemberAddForm')?.addEventListener('submit', pmAddMember);
   const memberTable = document.getElementById('projMemberTable');
   memberTable?.addEventListener('change', pmMemberTableAction);

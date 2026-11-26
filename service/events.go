@@ -126,7 +126,7 @@ func (s *WorkbenchService) StartFeishuEvents(ctx context.Context) {
 			case <-ctx.Done():
 				return
 			case event := <-incoming:
-				if event.NeedsFetch() && (event.RootID != "" || event.ParentID != "" || event.ThreadID != "") {
+				if event.NeedsFetch() {
 					select {
 					case details <- event:
 					default:
@@ -168,6 +168,7 @@ func (s *WorkbenchService) handleFeishuMessage(event feishu.ReceivedMessage) {
 		}
 		project.applyFeishuMessage(event)
 	}
+	s.applyCommChatEvent(event)
 }
 
 func (s *WorkbenchService) applyFeishuMessage(event feishu.ReceivedMessage) {
@@ -220,4 +221,32 @@ func (s *WorkbenchService) publishEvent(kind, chatID, convID, msgID string) {
 		projectID = "default"
 	}
 	s.eventHub().publish(WorkbenchEvent{Type: kind, ProjectID: projectID, ConvID: convID, MsgID: msgID, ChatID: chatID})
+}
+
+func (s *WorkbenchService) applyCommChatEvent(event feishu.ReceivedMessage) {
+	if event.ChatID == "" || !feishu.ValidResourceID(event.MessageID) || s.isCollaborationChat(event.ChatID) {
+		return
+	}
+	var projects []string
+	for _, p := range s.ListProjects() {
+		if hasCommChat(p, event.ChatID) {
+			projects = append(projects, p.ID)
+		}
+	}
+	if len(projects) == 0 {
+		return
+	}
+	msg, err := s.imService.ParseReceivedMessage(event)
+	if err != nil {
+		log.Printf("⚠️ 补拉沟通群消息失败 (%s): %v", event.MessageID, err)
+		return
+	}
+	message := feishu.NewCommChatMessage(event.ChatID, msg)
+	cache := s.commChatBucket(event.ChatID)
+	cache.Lock()
+	cache.merge(event.ChatID, []model.CommChatMessage{message})
+	cache.Unlock()
+	for _, pid := range projects {
+		s.eventHub().publish(WorkbenchEvent{Type: "comm_message", ProjectID: pid, ChatID: event.ChatID, MsgID: event.MessageID})
+	}
 }

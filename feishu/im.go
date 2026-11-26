@@ -254,12 +254,16 @@ func (s *IMService) ListChatMembers(chatID string) ([]ChatMember, error) {
 }
 
 func (s *IMService) fetchChatsPage(pageToken string) ([]ChatInfo, string, bool, error) {
+	return fetchChatsPage(pageToken, s.client.DoUserRequest)
+}
+
+func fetchChatsPage(pageToken string, request func(string, string, any) ([]byte, error)) ([]ChatInfo, string, bool, error) {
 	q := url.Values{}
 	q.Set("page_size", "100")
 	if pageToken != "" {
 		q.Set("page_token", pageToken)
 	}
-	respBytes, err := s.client.DoUserRequest("GET", "/open-apis/im/v1/chats?"+q.Encode(), nil)
+	respBytes, err := request("GET", "/open-apis/im/v1/chats?"+q.Encode(), nil)
 	if err != nil {
 		return nil, "", false, fmt.Errorf("查询飞书群列表失败: %w", err)
 	}
@@ -648,6 +652,10 @@ func (s *IMService) listMessages(q url.Values, maxPages int) ([]rawFeishuMessage
 
 // fetchMessagePage 请求「获取会话历史消息」的一页
 func (s *IMService) fetchMessagePage(q url.Values, pageToken string) ([]rawFeishuMessage, bool, string, error) {
+	return fetchMessagePage(q, pageToken, s.client.DoUserRequest)
+}
+
+func fetchMessagePage(q url.Values, pageToken string, request func(string, string, any) ([]byte, error)) ([]rawFeishuMessage, bool, string, error) {
 	// 默认返回的卡片 content 是「请升级至最新版本客户端」降级内容，必须显式要求完整卡片 JSON
 	q.Set(cardMsgContentTypeKey, cardMsgContentTypeVal)
 	if pageToken != "" {
@@ -655,7 +663,7 @@ func (s *IMService) fetchMessagePage(q url.Values, pageToken string) ([]rawFeish
 	} else {
 		q.Del("page_token")
 	}
-	respBytes, err := s.client.DoUserRequest("GET", "/open-apis/im/v1/messages?"+q.Encode(), nil)
+	respBytes, err := request("GET", "/open-apis/im/v1/messages?"+q.Encode(), nil)
 	if err != nil {
 		return nil, false, "", err
 	}
@@ -931,6 +939,7 @@ func (s *IMService) FetchThreadLatest(threadID string) (string, time.Time, error
 }
 
 type rawFeishuMessage struct {
+	ChatID         string `json:"chat_id"`
 	Deleted        bool   `json:"deleted"`
 	MessageID      string `json:"message_id"`
 	RootID         string `json:"root_id"`
@@ -1031,6 +1040,7 @@ func (s *IMService) parseFeishuMessage(raw rawFeishuMessage) *model.Message {
 	msg := &model.Message{
 		ID:          raw.MessageID,
 		FeishuMsgID: raw.MessageID,
+		SenderID:    raw.Sender.ID,
 		MsgType:     raw.MsgType,
 		ReplyTo:     replyToID(raw),
 	}
@@ -1091,14 +1101,10 @@ const MaxResourceBytes = 20 << 20
 // DownloadMessageResource 以开发者本人身份下载消息中的图片/文件（GET /open-apis/im/v1/messages/{message_id}/resources/{file_key}?type=image|file）。
 // 合并转发内的资源须传顶层容器 message_id；表情包不可下载。返回资源字节与飞书返回的 Content-Type。
 func (s *IMService) DownloadMessageResource(messageID, key, typ string) ([]byte, string, error) {
-	if !ValidResourceID(messageID) || !ValidResourceID(key) {
-		return nil, "", fmt.Errorf("非法的消息 ID 或资源 key")
+	path, err := messageResourcePath(messageID, key, typ)
+	if err != nil {
+		return nil, "", err
 	}
-	if typ != ResTypeImage && typ != ResTypeFile {
-		return nil, "", fmt.Errorf("不支持的资源类型: %s", typ)
-	}
-	path := fmt.Sprintf("/open-apis/im/v1/messages/%s/resources/%s?type=%s",
-		url.PathEscape(messageID), url.PathEscape(key), url.QueryEscape(typ))
 	data, ctype, err := s.client.DoUserRequestRaw("GET", path, MaxResourceBytes)
 	if err != nil {
 		return nil, "", fmt.Errorf("下载消息资源失败: %w", err)

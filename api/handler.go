@@ -183,6 +183,9 @@ func (h *Handler) RegisterRoutes(mux *http.ServeMux) {
 		{"/api/projects/global-links", (*Handler).handleProjectGlobalLinkAdd, false},
 		{"/api/projects/global-links/remove", (*Handler).handleProjectGlobalLinkRemove, false},
 		{"/api/project-users", (*Handler).handleProjectUsers, false},
+		{"/api/comm-chats", (*Handler).handleCommChats, false},
+		{"/api/comm-chats/", (*Handler).handleCommChats, false},
+		{"/api/feishu/bot-chats", (*Handler).handleBotChats, false},
 		{"/api/feishu/chats", (*Handler).handleFeishuChats, false},
 		{"/api/lists-reorder", (*Handler).handleListsReorder, false},
 		// 个人中心 · 项目配置：我的提示词 / 我的 Skill（按项目，X-Workbench-Project 指定）、跨项目复制开发机与 Git
@@ -413,7 +416,7 @@ func (h *Handler) guard(next http.HandlerFunc, public bool) http.HandlerFunc {
 			next(w, r)
 			return
 		}
-		if r.URL.Path == "/api/events" || isLocalRead(r) || isMediaRead(r) || ((r.Method == http.MethodGet || r.Method == http.MethodHead) && strings.HasPrefix(r.URL.Path, "/api/project-background/")) || (r.Method == http.MethodPost && r.URL.Path == "/api/feishu/auth/token") {
+		if r.URL.Path == "/api/events" || r.URL.Path == "/api/feishu/bot-chats" || r.URL.Path == "/api/comm-chats" || strings.HasPrefix(r.URL.Path, "/api/comm-chats/") || isLocalRead(r) || isMediaRead(r) || ((r.Method == http.MethodGet || r.Method == http.MethodHead) && strings.HasPrefix(r.URL.Path, "/api/project-background/")) || (r.Method == http.MethodPost && r.URL.Path == "/api/feishu/auth/token") {
 			next(w, r)
 			return
 		}

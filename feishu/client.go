@@ -921,3 +921,26 @@ func (c *Client) multipartWithToken(path string, fields map[string]string, fileF
 	}
 	return respData, nil
 }
+
+// DoTenantRequestRaw downloads a bounded binary response with the application's token.
+func (c *Client) DoTenantRequestRaw(method, path string, maxBytes int64) ([]byte, string, error) {
+	token, err := c.GetTenantAccessToken()
+	if err != nil {
+		return nil, "", err
+	}
+	data, contentType, err := c.doRawWithToken(method, path, token, maxBytes)
+	if !isTokenInvalidErr(err) {
+		return data, contentType, err
+	}
+	c.tokenMu.Lock()
+	if c.tenantToken == token {
+		c.tenantToken = ""
+		c.tokenExpiry = time.Time{}
+	}
+	c.tokenMu.Unlock()
+	token, err = c.GetTenantAccessToken()
+	if err != nil {
+		return nil, "", err
+	}
+	return c.doRawWithToken(method, path, token, maxBytes)
+}

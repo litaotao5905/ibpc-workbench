@@ -75,6 +75,9 @@ type WorkbenchService struct {
 	driveSecure     *feishu.DriveSecureService
 	simulator       *feishu.Simulator
 
+	projectChatSaveMu sync.Mutex
+	commChats         sync.Map // chat ID → *commChatCache (root service)
+
 	// createDevDoc 创建个人凭据私密云文档（默认 driveSecure.CreateEncryptedDevEnvDoc；测试可替换以避免依赖真实飞书）
 	createDevDoc func(task *model.Task, dev *model.DeveloperProfile) (*feishu.SecureDocResult, error)
 	updateDevDoc func(token, url, owner string, dev *model.DeveloperProfile) (*feishu.SecureDocResult, error)

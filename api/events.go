@@ -7,6 +7,7 @@ import (
 	"net/http"
 	"time"
 
+	"ibpc-workbench/model"
 	"ibpc-workbench/service"
 )
 
@@ -70,26 +71,18 @@ func (h *Handler) handleEvents(w http.ResponseWriter, r *http.Request) {
 			if !ok || user.OpenID != openID {
 				return
 			}
-			if !service.CanAccessProject(h.svc.GetProject(event.ProjectID), user) {
+			if !h.canReceiveWorkbenchEvent(user, event) {
 				continue
 			}
-			project, _, err := h.svc.ProjectService(event.ProjectID)
-			if err != nil {
-				continue
+			var payload any = event
+			if event.Type == "comm_message" {
+				payload = struct {
+					ProjectID string `json:"project_id"`
+					ChatID    string `json:"chat_id"`
+					MsgID     string `json:"msg_id"`
+				}{event.ProjectID, event.ChatID, event.MsgID}
 			}
-			if !project.ViewerScopeMockMode() {
-				check := h.checkChatMember
-				if check == nil {
-					check = project.RequireChatMember
-				}
-				if event.ConvID != "" && project.ConversationUnavailable(event.ConvID, openID) {
-					continue
-				}
-				if err := check(openID, event.ChatID); err != nil {
-					continue
-				}
-			}
-			data, err := json.Marshal(event)
+			data, err := json.Marshal(payload)
 			if err != nil {
 				continue
 			}
@@ -98,4 +91,27 @@ func (h *Handler) handleEvents(w http.ResponseWriter, r *http.Request) {
 			}
 		}
 	}
+}
+
+func (h *Handler) canReceiveWorkbenchEvent(user *model.WorkbenchUser, event service.WorkbenchEvent) bool {
+	if !service.CanAccessProject(h.svc.GetProject(event.ProjectID), user) {
+		return false
+	}
+	project, _, err := h.svc.ProjectService(event.ProjectID)
+	if err != nil {
+		return false
+	}
+	openID := user.OpenID
+	if event.Type == "comm_message" {
+		return project.RequireCommChat(event.ProjectID, openID, event.ChatID, h.checkChatMember) == nil
+	}
+	if project.ViewerScopeMockMode() {
+		return true
+	}
+	check := h.checkChatMember
+	if check == nil {
+		check = project.RequireChatMember
+	}
+	return (event.ConvID == "" || !project.ConversationUnavailable(event.ConvID, openID)) &&
+		check(openID, event.ChatID) == nil
 }

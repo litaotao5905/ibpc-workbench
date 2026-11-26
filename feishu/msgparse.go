@@ -615,6 +615,10 @@ func renderCardElement(el map[string]any) string {
 		return "---"
 	case "table":
 		return renderCardTable(el)
+	case "media":
+		key, _ := el["file_key"].(string)
+		name, _ := el["file_name"].(string)
+		return fileMarkdown(key, name, "视频文件")
 	case "img", "image":
 		key, _ := el["img_key"].(string)
 		if key == "" {
@@ -636,7 +640,11 @@ func renderCardElement(el map[string]any) string {
 		return strings.Join(parts, " ")
 	case "chart":
 		return "[图表]"
-	case "button", "action", "select_static", "multi_select_static", "select_person", "multi_select_person",
+	case "button":
+		return renderCardDocumentButton(el)
+	case "action":
+		return joinBlocks(el["actions"])
+	case "select_static", "multi_select_static", "select_person", "multi_select_person",
 		"overflow", "date_picker", "picker_time", "picker_datetime", "input", "checker":
 		return "" // 交互组件里的文字忽略
 	}

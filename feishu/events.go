@@ -34,7 +34,7 @@ func (s *IMService) ParseReceivedMessage(event ReceivedMessage) (*model.Message,
 		return nil, err
 	}
 	for _, item := range items {
-		if item.MessageID != event.MessageID || item.Deleted {
+		if item.MessageID != event.MessageID || item.Deleted || (item.ChatID != "" && item.ChatID != event.ChatID) {
 			continue
 		}
 		msg := s.parseFeishuMessage(item)

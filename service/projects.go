@@ -37,6 +37,8 @@ func (s *WorkbenchService) SaveProjectBackground(actor Actor, p *model.Project, 
 	if actor.OpenID == "" {
 		return ErrNoActor
 	}
+	s.projectChatSaveMu.Lock()
+	defer s.projectChatSaveMu.Unlock()
 	p.GroupChatID, p.GroupName = strings.TrimSpace(p.GroupChatID), strings.TrimSpace(p.GroupName)
 	if old := s.GetProject(p.ID); p.ID != "" && old != nil {
 		if old.GroupChatID != "" {
@@ -55,6 +57,9 @@ func (s *WorkbenchService) SaveProjectBackground(actor Actor, p *model.Project, 
 		if owner := s.projectOwningChat(p.GroupChatID, p.ID); owner != "" {
 			return fmt.Errorf("该飞书群已关联项目「%s」，一个群只能关联一个项目", owner)
 		}
+	}
+	if err := s.normalizeCommChats(p); err != nil {
+		return err
 	}
 	return s.saveProjectWithUploads(p, files, remove)
 }
@@ -342,4 +347,65 @@ func (s *WorkbenchService) GetMergedWorkspaceLinks(actor Actor, projectID, scope
 		}
 	}
 	return append(merged, personal...), nil
+}
+
+func (s *WorkbenchService) isCollaborationChat(chatID string) bool {
+	root := s.commChatRoot()
+	if chatID == "" {
+		return false
+	}
+	if strings.TrimSpace(root.cfg.Snapshot().Feishu.GroupChatID) == chatID {
+		return true
+	}
+	for _, p := range root.ListProjects() {
+		if strings.TrimSpace(p.GroupChatID) == chatID {
+			return true
+		}
+	}
+	return false
+}
+
+func (s *WorkbenchService) normalizeCommChats(p *model.Project) error {
+	seen := make(map[string]bool)
+	var chats []model.CommChat
+	for _, chat := range p.CommChats {
+		chat.ChatID, chat.Name = strings.TrimSpace(chat.ChatID), strings.TrimSpace(chat.Name)
+		if chat.ChatID == "" || seen[chat.ChatID] {
+			continue
+		}
+		if chat.ChatID == p.GroupChatID || s.isCollaborationChat(chat.ChatID) {
+			return fmt.Errorf("呆呆鸟协同群（%s）不能添加为关联沟通群", chat.ChatID)
+		}
+		if !feishu.ValidResourceID(chat.ChatID) {
+			return fmt.Errorf("沟通群 ID 无效：%s", chat.ChatID)
+		}
+		seen[chat.ChatID] = true
+		chats = append(chats, chat)
+	}
+	p.CommChats = chats
+	return nil
+}
+
+func (s *WorkbenchService) ListBotChatOptions() ([]model.CommChat, error) {
+	chats := mockCommChats()
+	if !s.cfg.Snapshot().Server.Mock {
+		items, err := s.imService.ListBotChats()
+		if err != nil {
+			return nil, err
+		}
+		chats = make([]model.CommChat, 0, len(items))
+		for _, item := range items {
+			chats = append(chats, model.CommChat{ChatID: strings.TrimSpace(item.ChatID), Name: strings.TrimSpace(item.Name)})
+		}
+	}
+	out := make([]model.CommChat, 0, len(chats))
+	seen := make(map[string]bool)
+	for _, chat := range chats {
+		if chat.ChatID == "" || seen[chat.ChatID] || s.isCollaborationChat(chat.ChatID) {
+			continue
+		}
+		seen[chat.ChatID] = true
+		out = append(out, chat)
+	}
+	return out, nil
 }
