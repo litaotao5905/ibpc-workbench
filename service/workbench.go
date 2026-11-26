@@ -1202,8 +1202,12 @@ func (s *WorkbenchService) runThreadSync(conv model.Conversation, openID string,
 		s.endThreadFetch(conv.ID)
 	}()
 
+	var fetchCard func(string) (*model.Message, error)
+	if s.imService != nil {
+		fetchCard = s.imService.FetchMessageByIDAsBot
+	}
 	remote, err := func() ([]*model.Message, error) {
-		if openID != "" && s.fetchThreadMessages != nil && s.fetchThreadIncremental != nil &&
+		if s.imService != nil && openID != "" && s.fetchThreadMessages != nil && s.fetchThreadIncremental != nil &&
 			reflect.ValueOf(s.fetchThreadMessages).Pointer() == reflect.ValueOf(s.imService.FetchThreadMessages).Pointer() &&
 			reflect.ValueOf(s.fetchThreadIncremental).Pointer() == reflect.ValueOf(s.imService.FetchThreadIncremental).Pointer() {
 			im, err := s.actorIMFor(openID)
@@ -1211,6 +1215,7 @@ func (s *WorkbenchService) runThreadSync(conv model.Conversation, openID string,
 				return nil, err
 			}
 			if incremental {
+				fetchCard = im.FetchMessageByID
 				return im.FetchThreadIncremental(conv.ThreadID, conv.RootMessageID, since, includeRoot)
 			}
 			return im.FetchThreadMessages(conv.ThreadID, conv.RootMessageID)
@@ -1251,10 +1256,22 @@ func (s *WorkbenchService) runThreadSync(conv model.Conversation, openID string,
 		}
 		return
 	}
-	if len(remote) == 0 {
-		return
+	if incremental && fetchCard != nil {
+		seen := make(map[string]bool, len(remote))
+		for _, msg := range remote {
+			if msg != nil {
+				id := msg.FeishuMsgID
+				if id == "" {
+					id = msg.ID
+				}
+				seen[id] = true
+			}
+		}
+		remote = append(remote, s.refreshActiveBotCards(conv.ID, seen, fetchCard)...)
 	}
-	s.mergeRemoteMessages(&conv, remote, false)
+	if len(remote) > 0 {
+		s.mergeRemoteMessages(&conv, remote, false)
+	}
 }
 
 // TriggerNewMessageCheck 触发一次其他会话的「有无新消息」低频检查：30 秒节流 + 单飞，在后台 goroutine 执行，立即返回。

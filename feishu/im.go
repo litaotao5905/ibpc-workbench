@@ -685,6 +685,27 @@ func fetchMessagePage(q url.Values, pageToken string, request func(string, strin
 	return resp.Data.Items, resp.Data.HasMore, resp.Data.PageToken, nil
 }
 
+// FetchMessageByIDAsBot 使用应用身份拉取单条消息的最新状态。
+func (s *IMService) FetchMessageByIDAsBot(messageID string) (*model.Message, error) {
+	if messageID == "" {
+		return nil, nil
+	}
+	items, err := fetchMessageItems(messageID, s.client.DoTenantRequest)
+	if err != nil || len(items) == 0 {
+		return nil, err
+	}
+	return s.parseFeishuMessage(items[0]), nil
+}
+
+// FetchMessageByID 使用用户身份拉取单条消息的最新状态。
+func (s *IMService) FetchMessageByID(messageID string) (*model.Message, error) {
+	raw, err := s.fetchRawMessage(messageID)
+	if err != nil || raw == nil {
+		return nil, err
+	}
+	return s.parseFeishuMessage(*raw), nil
+}
+
 // fetchRawMessage 拉取单条消息。消息不存在时返回 (nil, nil)。
 func (s *IMService) fetchRawMessage(messageID string) (*rawFeishuMessage, error) {
 	if messageID == "" {
@@ -1089,7 +1110,7 @@ func (s *IMService) parseFeishuMessage(raw rawFeishuMessage) *model.Message {
 	}
 	if raw.MsgType == "interactive" {
 		msg.IsCard = true
-		msg.CardTemplate = "blue"
+		msg.CardTemplate = cardTemplate(raw.Body.Content)
 	}
 
 	return msg

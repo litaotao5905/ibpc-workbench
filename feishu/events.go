@@ -83,7 +83,10 @@ func receiveMessage(data *larkim.P2MessageReceiveV1Data) ReceivedMessage {
 
 // ListenMessageEvents 随 ctx 接收群消息事件，连接及重连由飞书 SDK 管理。
 func ListenMessageEvents(ctx context.Context, cfg config.FeishuConfig, ready func(bool), handle func(ReceivedMessage) error) error {
-	dispatch := dispatcher.NewEventDispatcher("", "").OnP2MessageReceiveV1(func(_ context.Context, event *larkim.P2MessageReceiveV1) error {
+	dispatch := dispatcher.NewEventDispatcher("", "").
+		OnP2ChatMemberBotAddedV1(func(context.Context, *larkim.P2ChatMemberBotAddedV1) error { return nil }).
+		OnP2ChatMemberBotDeletedV1(func(context.Context, *larkim.P2ChatMemberBotDeletedV1) error { return nil })
+	dispatch.OnP2MessageReceiveV1(func(_ context.Context, event *larkim.P2MessageReceiveV1) error {
 		if ctx.Err() != nil || event == nil || event.Event == nil || event.Event.Message == nil {
 			return nil
 		}

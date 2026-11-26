@@ -4,7 +4,9 @@ import (
 	"context"
 	"fmt"
 	"log"
+	"strings"
 	"sync"
+	"time"
 
 	"ibpc-workbench/feishu"
 	"ibpc-workbench/model"
@@ -183,6 +185,10 @@ func (s *WorkbenchService) applyFeishuMessage(event feishu.ReceivedMessage) {
 			return
 		}
 		s.mergeRemoteMessages(conv, []*model.Message{message}, true)
+		refreshed := s.refreshActiveBotCards(conv.ID, map[string]bool{event.MessageID: true}, s.imService.FetchMessageByIDAsBot)
+		if len(refreshed) > 0 {
+			s.mergeRemoteMessages(conv, refreshed, true)
+		}
 		return
 	}
 	if event.ParentID == "" && (event.RootID == "" || event.RootID == event.MessageID) {
@@ -192,6 +198,48 @@ func (s *WorkbenchService) applyFeishuMessage(event feishu.ReceivedMessage) {
 		s.topicMu.Unlock()
 		s.publishEvent("conv_list", event.ChatID, "", event.MessageID)
 	}
+}
+
+// IsActiveBotStatusCard 判断机器人卡片是否仍处于运行或等待状态。
+func IsActiveBotStatusCard(msg *model.Message) bool {
+	if msg == nil || msg.SenderType != "bot" || (msg.MsgType != "interactive" && !msg.IsCard) {
+		return false
+	}
+	for _, status := range []string{"运行结束", "运行出错", "已停止"} {
+		if strings.Contains(msg.Content, status) {
+			return false
+		}
+	}
+	for _, status := range []string{"运行中", "排队", "已收到", "启动中", "停止中", "等待后台任务"} {
+		if strings.Contains(msg.Content, status) {
+			return true
+		}
+	}
+	return false
+}
+
+func (s *WorkbenchService) refreshActiveBotCards(convID string, seen map[string]bool, fetch func(string) (*model.Message, error)) []*model.Message {
+	msgs := s.store.GetMessagesByConversationID(convID)
+	cutoff := time.Now().Add(-15 * time.Minute)
+	var refreshed []*model.Message
+	attempts := 0
+	for i := len(msgs) - 1; i >= max(0, len(msgs)-10) && attempts < 3; i-- {
+		card := msgs[i]
+		if !IsActiveBotStatusCard(card) || card.CreatedAt.Before(cutoff) || card.FeishuMsgID == "" || seen[card.FeishuMsgID] {
+			continue
+		}
+		seen[card.FeishuMsgID] = true
+		attempts++
+		msg, err := fetch(card.FeishuMsgID)
+		if err != nil {
+			log.Printf("⚠️ 刷新机器人状态卡失败 (会话 %s, 消息 %s): %v", convID, card.FeishuMsgID, err)
+			continue
+		}
+		if msg != nil {
+			refreshed = append(refreshed, msg)
+		}
+	}
+	return refreshed
 }
 
 func (s *WorkbenchService) mergeRemoteMessages(conv *model.Conversation, messages []*model.Message, fromEvent bool) {

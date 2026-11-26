@@ -9,6 +9,8 @@ import (
 	"sync/atomic"
 	"testing"
 	"time"
+
+	"ibpc-workbench/model"
 )
 
 // 拉话题消息时列表接口与单条接口都必须带 card_msg_content_type=user_card_content，卡片解析为完整 Markdown
@@ -214,5 +216,53 @@ func TestFetchThreadIncremental_FetchesMissingRoot(t *testing.T) {
 	}
 	if len(msgs) != 2 || msgs[0].ID != "om_root" || msgs[1].ID != "om_2" {
 		t.Fatalf("应同时包含回复和根消息: %+v", msgs)
+	}
+}
+
+func TestFetchMessageByID(t *testing.T) {
+	var tenantCalls int32
+	mux := http.NewServeMux()
+	mux.HandleFunc("/open-apis/auth/v3/tenant_access_token/internal", tenantHandler(&tenantCalls))
+	mux.HandleFunc("/open-apis/im/v1/messages/", func(w http.ResponseWriter, r *http.Request) {
+		if r.Method != http.MethodGet || r.URL.Query().Get(cardMsgContentTypeKey) != cardMsgContentTypeVal {
+			t.Errorf("unexpected request: %s %s", r.Method, r.URL)
+		}
+		var items []any
+		switch r.URL.Path {
+		case "/open-apis/im/v1/messages/om_bot":
+			if r.Header.Get("Authorization") != "Bearer t-tenant" {
+				t.Errorf("expected tenant token, got %s", r.Header.Get("Authorization"))
+			}
+		case "/open-apis/im/v1/messages/om_user":
+			if r.Header.Get("Authorization") != "Bearer "+testUserAccessToken {
+				t.Errorf("expected user token, got %s", r.Header.Get("Authorization"))
+			}
+		}
+		id := strings.TrimPrefix(r.URL.Path, "/open-apis/im/v1/messages/")
+		if id != "om_missing" {
+			items = []any{map[string]any{
+				"message_id": id, "msg_type": "interactive",
+				"sender": map[string]any{"id": "cli_bot", "sender_type": "app"},
+				"body":   map[string]any{"content": `{"header":{"template":"green","title":{"content":"✅ Codex · 运行结束"}}}`},
+			}}
+		}
+		writeJSON(w, 200, map[string]any{"code": 0, "data": map[string]any{"items": items}})
+	})
+	srv := httptest.NewServer(mux)
+	defer srv.Close()
+	cfg := newTestConfig(srv.URL)
+	s := NewIMService(newUserAuthedClient(cfg), cfg)
+
+	for id, fetch := range map[string]func(string) (*model.Message, error){
+		"om_bot":  s.FetchMessageByIDAsBot,
+		"om_user": s.FetchMessageByID,
+	} {
+		msg, err := fetch(id)
+		if err != nil || msg == nil || msg.FeishuMsgID != id || msg.CardTemplate != "green" || msg.Content != "**✅ Codex · 运行结束**" {
+			t.Fatalf("fetch %s: msg=%+v err=%v", id, msg, err)
+		}
+		if msg, err := fetch("om_missing"); msg != nil || err != nil {
+			t.Fatalf("missing message: msg=%+v err=%v", msg, err)
+		}
 	}
 }

@@ -1,9 +1,11 @@
 package service
 
 import (
+	"encoding/json"
 	"io"
 	"net/http"
 	"net/http/httptest"
+	"strconv"
 	"testing"
 	"time"
 
@@ -73,5 +75,96 @@ func TestFeishuEventRoutesToChildAndKeepsColdHistory(t *testing.T) {
 	event = nextWorkbenchEvent(t, events)
 	if event.Type != "conv_list" || event.ProjectID != "child" || !child.topicDirty {
 		t.Fatalf("新话题未标记子项目列表待刷新: %+v", event)
+	}
+}
+
+func TestRefreshActiveBotStatusCard(t *testing.T) {
+	for _, mode := range []string{"event", "incremental"} {
+		t.Run(mode, func(t *testing.T) {
+			svc, store, cfg := newMockServiceWithCfg(t)
+			now := time.Now().Truncate(time.Millisecond)
+			cardAt := now.Add(-5 * time.Minute)
+			mux := http.NewServeMux()
+			mux.HandleFunc("/open-apis/auth/v3/tenant_access_token/internal", func(w http.ResponseWriter, r *http.Request) {
+				_, _ = io.WriteString(w, `{"code":0,"tenant_access_token":"tenant_test","expire":7200}`)
+			})
+			mux.HandleFunc("/open-apis/im/v1/messages/", func(w http.ResponseWriter, r *http.Request) {
+				if r.Header.Get("Authorization") != "Bearer tenant_test" {
+					t.Errorf("expected tenant token, got %s", r.Header.Get("Authorization"))
+				}
+				var id, msgType, sender, content string
+				var at time.Time
+				switch r.URL.Path {
+				case "/open-apis/im/v1/messages/om_reply":
+					id, msgType, sender, at = "om_reply", "text", "user", now
+					content = `{"text":"最终回复"}`
+				case "/open-apis/im/v1/messages/om_card":
+					id, msgType, sender, at = "om_card", "interactive", "app", cardAt
+					content = `{"header":{"template":"green","title":{"content":"✅ Codex · 运行结束"}}}`
+				default:
+					t.Errorf("unexpected request: %s", r.URL)
+					http.NotFound(w, r)
+					return
+				}
+				item := map[string]any{
+					"message_id": id, "msg_type": msgType, "create_time": strconv.FormatInt(at.UnixMilli(), 10),
+					"sender": map[string]string{"id": "sender", "sender_type": sender},
+					"body":   map[string]string{"content": content},
+				}
+				if err := json.NewEncoder(w).Encode(map[string]any{"code": 0, "data": map[string]any{"items": []any{item}}}); err != nil {
+					t.Error(err)
+				}
+			})
+			upstream := httptest.NewServer(mux)
+			defer upstream.Close()
+			cfg.Server.Mock = false
+			cfg.Feishu.AppSecret = "test-secret"
+			cfg.Feishu.BaseURL = upstream.URL
+
+			const convID = "conv_card"
+			addRemoteConv(t, store, convID, "om_root", "omt_card", cardAt)
+			if _, err := store.MergeConversationMessages(convID, []*model.Message{
+				{ID: "om_expired", CreatedAt: now.Add(-16 * time.Minute), SenderType: "bot", IsCard: true, Content: "排队"},
+				{ID: "om_card", CreatedAt: cardAt, SenderType: "bot", MsgType: "interactive", Content: "**🤖 Codex · 运行中**", CardTemplate: "blue"},
+				{ID: "om_recent", CreatedAt: now, SenderType: "bot", IsCard: true, Content: "运行结束"},
+			}); err != nil {
+				t.Fatal(err)
+			}
+			events, unsubscribe := svc.SubscribeEvents()
+			defer unsubscribe()
+			if mode == "event" {
+				event := feishu.ReceivedMessage{ChatID: "oc_mock", RootID: "om_root", MessageID: "om_reply"}
+				svc.applyFeishuMessage(event)
+				if got := nextWorkbenchEvent(t, events); got.Type != "message" || got.MsgID != "om_reply" {
+					t.Fatalf("unexpected reply event: %+v", got)
+				}
+			} else {
+				svc.fetchThreadIncremental = func(_, _ string, since time.Time, _ bool) ([]*model.Message, error) {
+					if !since.Equal(now.Add(-2*time.Minute)) || !cardAt.Before(since) {
+						t.Errorf("expected card before incremental cursor, card=%v cursor=%v", cardAt, since)
+					}
+					return nil, nil
+				}
+				if _, syncing := svc.GetConversationMessages(convID, ""); !syncing {
+					t.Fatal("expected incremental sync")
+				}
+				waitThreadIdle(t, svc, convID)
+			}
+			if got := nextWorkbenchEvent(t, events); got.Type != "message" || got.ConvID != convID || got.MsgID != "om_card" {
+				t.Fatalf("unexpected refreshed card event: %+v", got)
+			}
+			msgs := store.GetMessagesByConversationID(convID)
+			if card := msgs[1]; card.FeishuMsgID != "om_card" || card.Content != "**✅ Codex · 运行结束**" || card.CardTemplate != "green" {
+				t.Fatalf("expected updated card in place, got %+v", card)
+			}
+			if mode == "event" {
+				svc.applyFeishuMessage(feishu.ReceivedMessage{ChatID: "oc_mock", RootID: "om_root", MessageID: "om_reply"})
+				select {
+				case got := <-events:
+					t.Fatalf("unchanged messages should not publish an event: %+v", got)
+				default:
+				}
+			}
+		})
 	}
 }

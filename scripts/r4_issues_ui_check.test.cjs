@@ -270,7 +270,7 @@ test('20261119089: New conversation dispatch activates waiting card across 0-mes
 
 test('HTML & CSS wiring and cache-bust version tags', () => {
   assert.match(html, /\/style\.css\?v=20261126comm1/);
-  assert.match(html, /\/app\.js\?v=20261126comm1/);
+  assert.match(html, /\/app\.js\?v=20261126card1/);
   assert.match(html, /\/insights\.js\?v=20261125v7/);
   for (const id of ['glStatusTabs', 'glBtnFilter', 'glFilterBadge', 'glFilterPop', 'glActiveFilters', 'glAssistWelcome']) {
     assert.ok(html.includes(`id="${id}"`), `missing #${id} in web/index.html`);
@@ -579,6 +579,8 @@ test('会话推送合并在途刷新，断线后恢复快速轮询', async () =>
     pollConversationList: push => listLoads.push(push),
   });
   vm.runInContext(extractSlice('const activeMessageLoads', 'async function fetchConversationMessages'), ctx);
+  vm.runInContext(extractSlice('function sanitizeMessageContent', '// 格式化消息内容'), ctx);
+  vm.runInContext(extractSlice('const BOT_CARD_STATUS', 'function botCardHTML'), ctx);
   vm.runInContext(extractSlice('function connectWorkbenchEvents', '// 每 30 秒拉一次会话列表'), ctx);
 
   ctx.connectWorkbenchEvents();
@@ -616,4 +618,66 @@ test('会话推送合并在途刷新，断线后恢复快速轮询', async () =>
   assert.equal(messageLoads.length, 5);
   finishLoad();
   await fastPoll;
+});
+
+test('bot status cards recognize tool names and only recent pending replies', () => {
+  const now = 1800000000000;
+  const ctx = vm.createContext({ Date: class extends Date { static now() { return now; } } });
+  vm.runInContext(extractSlice('function sanitizeMessageContent', '// 格式化消息内容'), ctx);
+  vm.runInContext(extractSlice('const BOT_CARD_STATUS', 'function botCardHTML'), ctx);
+  const running = '**🤖 Codex · 运行中**\n\n执行任务';
+  const done = '**✅ Codex · 运行结束**';
+  assert.equal(ctx.botCardKind(running), 'running');
+  assert.equal(ctx.botCardKind(done), 'done');
+  assert.equal(ctx.botCardKind('**Claude Code · 运行中**'), 'running');
+  assert.equal(ctx.botCardKind('**Codex · 结果摘要**'), '');
+  assert.equal(ctx.botCardKind('消息正文\n**Codex · 运行中**'), '');
+
+  const card = { sender_type: 'bot', content: running, created_at: new Date(now - 60_000).toISOString() };
+  assert.equal(ctx.hasActiveBotCard([card]), true);
+  assert.equal(ctx.hasActiveBotCard([{ ...card, created_at: new Date(now - 900_001).toISOString() }]), false);
+  assert.equal(ctx.hasActiveBotCard([{ ...card, created_at: 'invalid' }]), false);
+  assert.equal(ctx.hasActiveBotCard([{ ...card, sender_type: 'user' }]), false);
+  for (const content of [done, '**Codex · 运行出错**', '**Codex · 已停止**']) {
+    assert.equal(ctx.hasActiveBotCard([{ ...card, content }]), false);
+  }
+  for (const status of ['排队', '已收到', '启动中', '停止中', '等待后台任务']) {
+    assert.equal(ctx.hasActiveBotCard([{ ...card, content: `**Codex · ${status}**` }]), true);
+  }
+  assert.equal(ctx.hasActiveBotCard([card, ...Array(10).fill({ ...card, content: done })]), false);
+});
+
+test('connected conversation polls active cards at 5s and completed cards at 30s', async () => {
+  let now = 1800000000000;
+  let calls = 0;
+  const card = { sender_type: 'bot', content: '**Codex · 运行中**', created_at: new Date(now).toISOString() };
+  const ctx = vm.createContext({
+    state: { currentView: 'conversations', selectedConvId: 'conv_a', eventWSReady: true, messages: [card] },
+    document: { hidden: false },
+    Date: class extends Date { static now() { return now; } },
+    activeMessageLoads: new Map(),
+    activeMessageLoadKey: () => 'conv_a',
+    currentEventProjectID: () => 'project_a',
+    lastMsgPollAt: now,
+    MSG_POLL_INTERVAL: 5000,
+    MSG_POLL_SSE_INTERVAL: 30000,
+    loadConversationMessages: async () => { calls++; },
+  });
+  vm.runInContext(extractSlice('function sanitizeMessageContent', '// 格式化消息内容'), ctx);
+  vm.runInContext(extractSlice('const BOT_CARD_STATUS', 'function botCardHTML'), ctx);
+  vm.runInContext(extractSlice('async function pollActiveConversation()', '// 每 30 秒拉一次会话列表'), ctx);
+  now += 4000;
+  await ctx.pollActiveConversation();
+  assert.equal(calls, 0);
+  now += 1000;
+  await ctx.pollActiveConversation();
+  assert.equal(calls, 1);
+
+  card.content = '**✅ Codex · 运行结束**';
+  now += 5000;
+  await ctx.pollActiveConversation();
+  assert.equal(calls, 1);
+  now += 25000;
+  await ctx.pollActiveConversation();
+  assert.equal(calls, 2);
 });

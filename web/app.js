@@ -894,7 +894,7 @@ function showCopiedFeedback(btn, label) {
 const MSG_POLL_SSE_INTERVAL = 30000; // 飞书长连接与 SSE 均可用时的兜底间隔
 const MSG_POLL_INTERVAL = 5000;      // 空闲时轮询当前会话
 const MSG_POLL_FAST_INTERVAL = 2000;  // 等待呆呆鸟首次回复时加快
-const MSG_POLL_TICK = 2000;           // 定时器基础节拍，实际间隔由 pollActiveConversation 判断
+const MSG_POLL_TICK = 1000;           // 定时器基础节拍，实际间隔由 pollActiveConversation 判断
 const REPLY_WAIT_MAX_MS = 15 * 60 * 1000;
 const CONV_LIST_POLL_INTERVAL = 30000;
 // 开发清单本地缓存（按登录用户分开）。整页刷新先画这份，再对齐服务端缓存。
@@ -4743,16 +4743,25 @@ function messageKey(m) {
   return m.id || m.feishu_msg_id || '';
 }
 
-// 呆呆鸟「Claude Code · 状态」状态卡：按状态给卡片标题条上色（运行结束=绿，运行中=蓝，运行出错=红，已停止=灰，排队=橙，等待后台任务=青，启动中/停止中=淡蓝/灰）
+// 机器人「名称 · 状态」卡片：按状态给卡片标题条上色（运行结束=绿，运行中=蓝，运行出错=红，已停止=灰，排队=橙，等待后台任务=青，启动中/停止中=淡蓝/灰）
 const BOT_CARD_STATUS = [
   ['运行结束', 'done'], ['运行出错', 'error'], ['运行中', 'running'], ['已停止', 'stopped'], ['停止中', 'stopping'],
   ['已收到', 'queued'], ['排队', 'queued'], ['等待后台任务', 'waiting'], ['启动中', 'starting'],
 ];
 function botCardKind(content) {
-  const m = /^\s*\*\*[^*\n]*Claude Code\s*[·•]\s*([^*\n]+?)\s*\*\*/.exec(sanitizeMessageContent(content || ''));
+  const m = /^\s*\*\*[^*\r\n]+[·•][^\S\r\n]*([^*\r\n]+?)\*\*/.exec(sanitizeMessageContent(content || ''));
   if (!m) return '';
   const hit = BOT_CARD_STATUS.find(([k]) => m[1].includes(k));
-  return hit ? hit[1] : 'other';
+  return hit ? hit[1] : '';
+}
+function hasActiveBotCard(msgs = []) {
+  const now = Date.now();
+  return msgs.slice(-10).some(m => {
+    if (m.sender_type !== 'bot') return false;
+    const age = now - Date.parse(m.created_at);
+    return age >= 0 && age <= 15 * 60 * 1000 &&
+      ['running', 'queued', 'starting', 'stopping', 'waiting'].includes(botCardKind(m.content));
+  });
 }
 function botCardHTML(html, kind) {
   return html.replace(/^\s*<p>\s*<strong>([\s\S]*?)<\/strong>\s*<\/p>/, `<div class="bot-card-head card-${kind}">$1</div>`);
@@ -6359,7 +6368,9 @@ async function pollActiveConversation() {
   if (document.hidden || state.currentView !== 'conversations' || !state.selectedConvId) return;
   if (activeMessageLoads.has(activeMessageLoadKey(currentEventProjectID(), state.selectedConvId))) return;
   const waiting = state.waitReply && state.waitReply.convId === state.selectedConvId;
-  const interval = state.eventWSReady ? MSG_POLL_SSE_INTERVAL : (waiting ? MSG_POLL_FAST_INTERVAL : MSG_POLL_INTERVAL);
+  const interval = state.eventWSReady
+    ? (hasActiveBotCard(state.messages) ? MSG_POLL_INTERVAL : MSG_POLL_SSE_INTERVAL)
+    : (waiting ? MSG_POLL_FAST_INTERVAL : MSG_POLL_INTERVAL);
   if (Date.now() - lastMsgPollAt < interval - 150) return;
   lastMsgPollAt = Date.now();
   await loadConversationMessages(state.selectedConvId, true);

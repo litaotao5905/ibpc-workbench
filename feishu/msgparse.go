@@ -4,6 +4,7 @@ import (
 	"encoding/json"
 	"fmt"
 	"regexp"
+	"sort"
 	"strconv"
 	"strings"
 )
@@ -411,6 +412,37 @@ func parseInteractiveCard(raw string) string {
 		return cardEmptyText
 	}
 	return content
+}
+
+func cardTemplate(raw string) string {
+	type header struct {
+		Template string `json:"template"`
+	}
+	var card struct {
+		Header     header            `json:"header"`
+		I18nHeader map[string]header `json:"i18n_header"`
+	}
+	if json.Unmarshal([]byte(raw), &card) == nil {
+		if template := strings.TrimSpace(card.Header.Template); template != "" {
+			return template
+		}
+		for _, locale := range i18nKeys {
+			if template := strings.TrimSpace(card.I18nHeader[locale].Template); template != "" {
+				return template
+			}
+		}
+		locales := make([]string, 0, len(card.I18nHeader))
+		for locale := range card.I18nHeader {
+			locales = append(locales, locale)
+		}
+		sort.Strings(locales)
+		for _, locale := range locales {
+			if template := strings.TrimSpace(card.I18nHeader[locale].Template); template != "" {
+				return template
+			}
+		}
+	}
+	return "blue"
 }
 
 // cardTitle 卡片标题：header.title（文本对象）/ i18n_header / 旧格式根级 title 字符串
