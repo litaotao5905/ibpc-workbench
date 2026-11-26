@@ -270,7 +270,7 @@ test('20261119089: New conversation dispatch activates waiting card across 0-mes
 
 test('HTML & CSS wiring and cache-bust version tags', () => {
   assert.match(html, /\/style\.css\?v=20261125s1/);
-  assert.match(html, /\/app\.js\?v=20261125s1/);
+  assert.match(html, /\/app\.js\?v=20261126s1/);
   assert.match(html, /\/insights\.js\?v=20261125v7/);
   for (const id of ['glStatusTabs', 'glBtnFilter', 'glFilterBadge', 'glFilterPop', 'glActiveFilters', 'glAssistWelcome']) {
     assert.ok(html.includes(`id="${id}"`), `missing #${id} in web/index.html`);
@@ -546,4 +546,72 @@ test('20261124115: personal project workspace shares changes across both entry p
   await flush();
   assert.doesNotMatch(panel.innerHTML, /项目共享目录|personal1/);
   assert.match(panel.innerHTML, new RegExp(folder.token));
+});
+
+test('会话推送合并在途刷新，断线后恢复快速轮询', async () => {
+  const messageLoads = [];
+  const listLoads = [];
+  const listeners = new Map();
+  let now = 100000;
+  let finishLoad;
+  class FakeEventSource {
+    constructor(url) {
+      assert.equal(url, '/api/events');
+    }
+    addEventListener(type, listener) {
+      listeners.set(type, data => listener({ type, data: JSON.stringify(data) }));
+    }
+  }
+  const ctx = vm.createContext({
+    state: { currentProject: { id: 'project_a' }, currentView: 'conversations', selectedConvId: 'conv_a' },
+    EventSource: FakeEventSource,
+    document: { hidden: false },
+    Date: { now: () => now },
+    MSG_POLL_SSE_INTERVAL: 30000,
+    MSG_POLL_INTERVAL: 5000,
+    MSG_POLL_FAST_INTERVAL: 2000,
+    fetchConversationMessages: (...args) => {
+      messageLoads.push(args);
+      return new Promise(resolve => { finishLoad = resolve; });
+    },
+    pollConversationList: push => listLoads.push(push),
+  });
+  vm.runInContext(extractSlice('const activeMessageLoads', 'async function fetchConversationMessages'), ctx);
+  vm.runInContext(extractSlice('function connectWorkbenchEvents', '// 每 30 秒拉一次会话列表'), ctx);
+
+  ctx.connectWorkbenchEvents();
+  ctx.state.eventSource.onopen();
+  listeners.get('status')({ ready: true });
+  listeners.get('message')({ project_id: 'project_b', conv_id: 'conv_a' });
+  listeners.get('message')({ project_id: 'project_a', conv_id: 'conv_a' });
+  listeners.get('message')({ project_id: 'project_a', conv_id: 'conv_a' });
+  assert.deepEqual(messageLoads, [['conv_a', true, 'project_a', false]]);
+  finishLoad();
+  await new Promise(resolve => setImmediate(resolve));
+  assert.deepEqual(messageLoads[1], ['conv_a', true, 'project_a', true]);
+  finishLoad();
+  await new Promise(resolve => setImmediate(resolve));
+
+  listeners.get('conv_list')({ project_id: 'project_a' });
+  listeners.get('message')({ project_id: 'project_a', conv_id: 'conv_b' });
+  assert.deepEqual(listLoads, [true, true, true]);
+
+  const firstPoll = ctx.pollActiveConversation();
+  finishLoad();
+  await firstPoll;
+  now += 5000;
+  await ctx.pollActiveConversation();
+  assert.equal(messageLoads.length, 3);
+  ctx.state.eventSource.onerror();
+  const fallbackPoll = ctx.pollActiveConversation();
+  assert.equal(messageLoads.length, 4);
+  finishLoad();
+  await fallbackPoll;
+
+  ctx.state.waitReply = { convId: 'conv_a' };
+  now += 2000;
+  const fastPoll = ctx.pollActiveConversation();
+  assert.equal(messageLoads.length, 5);
+  finishLoad();
+  await fastPoll;
 });

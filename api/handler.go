@@ -153,6 +153,7 @@ func (h *Handler) RegisterRoutes(mux *http.ServeMux) {
 		{"/api/auth/me", (*Handler).handleAuthMe, false},
 		{"/api/auth/logout", (*Handler).handleAuthLogout, false},
 		{"/api/config", (*Handler).handleConfig, false},
+		{"/api/events", (*Handler).handleEvents, false},
 		{"/api/system-config", (*Handler).handleSystemSettings, false},
 		{"/api/personal-config", (*Handler).handlePersonalSettings, false},
 		{"/api/project-config", (*Handler).handleProjectSettings, false},
@@ -412,7 +413,7 @@ func (h *Handler) guard(next http.HandlerFunc, public bool) http.HandlerFunc {
 			next(w, r)
 			return
 		}
-		if isLocalRead(r) || isMediaRead(r) || ((r.Method == http.MethodGet || r.Method == http.MethodHead) && strings.HasPrefix(r.URL.Path, "/api/project-background/")) || (r.Method == http.MethodPost && r.URL.Path == "/api/feishu/auth/token") {
+		if r.URL.Path == "/api/events" || isLocalRead(r) || isMediaRead(r) || ((r.Method == http.MethodGet || r.Method == http.MethodHead) && strings.HasPrefix(r.URL.Path, "/api/project-background/")) || (r.Method == http.MethodPost && r.URL.Path == "/api/feishu/auth/token") {
 			next(w, r)
 			return
 		}
@@ -990,7 +991,13 @@ func (h *Handler) handleConversations(w http.ResponseWriter, r *http.Request) {
 			h.error(w, http.StatusNotFound, "飞书话题已被删除")
 			return
 		}
-		msgs, syncing := h.svc.GetConversationMessages(convID, openID)
+		var msgs []*model.Message
+		var syncing bool
+		if r.URL.Query().Get("cached") == "1" {
+			msgs = h.svc.GetCachedConversationMessages(convID)
+		} else {
+			msgs, syncing = h.svc.GetConversationMessages(convID, openID)
+		}
 		h.json(w, http.StatusOK, map[string]interface{}{
 			"code":    0,
 			"data":    msgs,

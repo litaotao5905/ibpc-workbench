@@ -83,8 +83,11 @@ type WorkbenchService struct {
 	// devDocMu 串行化「检查复用/新建/保存」凭据文档，避免并发发起时重复新建
 	devDocMu sync.Mutex
 
-	// 群话题同步：10 秒节流 + 单飞（同一时刻只跑一个，其余直接返回上次结果）
+	events workbenchEvents
+
+	// 群话题同步：节流 + 单飞。收到新根话题时标记列表待刷新。
 	topicMu      sync.Mutex
+	topicDirty   bool
 	topicRunning bool
 	topicLastRun time.Time
 	topicLastErr error
@@ -923,7 +926,7 @@ func (s *WorkbenchService) CreateConversation(actor Actor, taskID, title, prompt
 }
 
 // SyncGroupTopicsFromFeishu 从飞书群拉取话题帖子并与本地会话同步。
-// 10 秒节流 + 单飞：同一时刻只跑一个，节流期内或已有同步在跑时直接返回上次结果。
+// 节流 + 单飞：同一时刻只跑一个，节流期内或已有同步在跑时直接返回上次结果。
 func (s *WorkbenchService) SyncGroupTopicsFromFeishu() error {
 	if s.fetchGroupTopics == nil && !s.cfg.Snapshot().Server.Mock {
 		// 会话列表可直接返回缓存，等下次读取再尝试发现群话题。
@@ -934,12 +937,13 @@ func (s *WorkbenchService) SyncGroupTopicsFromFeishu() error {
 		s.activateLocked(model.SeedAdminOpenID)
 	}
 	s.topicMu.Lock()
-	if s.topicRunning || (!s.topicLastRun.IsZero() && time.Since(s.topicLastRun) < topicSyncInterval) {
+	if s.topicRunning || (!s.topicDirty && !s.topicLastRun.IsZero() && time.Since(s.topicLastRun) < topicSyncInterval) {
 		err := s.topicLastErr
 		s.topicMu.Unlock()
 		return err
 	}
 	s.topicRunning = true
+	s.topicDirty = false
 	s.topicMu.Unlock()
 
 	err := s.syncGroupTopicsOnce()
@@ -1101,6 +1105,16 @@ func (s *WorkbenchService) ConversationUnavailable(convID, openID string) bool {
 // 已有飞书游标时在后台只增量拉一页（最多 50 条）；还没有游标时在后台补一次全量。
 // 第二个返回值表示这次是否已经在后台发起同步。mock 或非飞书话题不访问飞书。
 func (s *WorkbenchService) GetConversationMessages(convID, openID string) ([]*model.Message, bool) {
+	return s.conversationMessages(convID, openID, false)
+}
+
+// GetCachedConversationMessages 读取推送已入库的消息，避免每次推送再次请求飞书。
+func (s *WorkbenchService) GetCachedConversationMessages(convID string) []*model.Message {
+	messages, _ := s.conversationMessages(convID, "", true)
+	return messages
+}
+
+func (s *WorkbenchService) conversationMessages(convID, openID string, cacheOnly bool) ([]*model.Message, bool) {
 	conv := s.store.GetConversationByID(convID)
 	if conv == nil {
 		return nil, false
@@ -1117,7 +1131,7 @@ func (s *WorkbenchService) GetConversationMessages(convID, openID string) ([]*mo
 	}
 
 	snap := s.cfg.Snapshot()
-	if snap.Server.Mock || !isRemoteRoot(conv.RootMessageID) || s.fetchThreadMessages == nil {
+	if cacheOnly || snap.Server.Mock || !isRemoteRoot(conv.RootMessageID) || s.fetchThreadMessages == nil {
 		return s.withResourceURLs(conv.ID, local), false
 	}
 	if !s.beginThreadFetch(conv.ID) {
@@ -1140,8 +1154,11 @@ func (s *WorkbenchService) GetConversationMessages(convID, openID string) ([]*mo
 // incrementalCursor 本地已经合并过飞书消息时，返回增量起点（最新一条带飞书 ID 的消息的创建时间）。
 // 冷缓存返回 false，调用方补一次全量，避免只拿到最早的 50 条就把历史截断。
 func incrementalCursor(conv *model.Conversation, msgs []*model.Message) (time.Time, bool) {
-	if conv == nil || strings.TrimSpace(conv.RemoteLatestMsgID) == "" {
+	if conv == nil || conv.HistoryPending || strings.TrimSpace(conv.RemoteLatestMsgID) == "" {
 		return time.Time{}, false
+	}
+	if conv.HistoryCursorMS != 0 {
+		return time.UnixMilli(conv.HistoryCursorMS).Add(-2 * time.Minute), true
 	}
 	var latest time.Time
 	found := false
@@ -1173,7 +1190,7 @@ func hasFeishuMessageID(msgs []*model.Message, id string) bool {
 }
 
 // runThreadSync 在后台把飞书消息合并进本地库。调用方已经通过 beginThreadFetch 占住该会话。
-// 飞书请求放在 actorMu 内，保证用的是打开这个会话的用户的个人令牌。
+// 默认拉取使用独立的个人令牌，共享客户端路径保留原有的锁和跳过逻辑。
 func (s *WorkbenchService) runThreadSync(conv model.Conversation, openID string, incremental bool, since time.Time, includeRoot bool) {
 	defer func() {
 		if r := recover(); r != nil {
@@ -1183,6 +1200,18 @@ func (s *WorkbenchService) runThreadSync(conv model.Conversation, openID string,
 	}()
 
 	remote, err := func() ([]*model.Message, error) {
+		if openID != "" && s.fetchThreadMessages != nil && s.fetchThreadIncremental != nil &&
+			reflect.ValueOf(s.fetchThreadMessages).Pointer() == reflect.ValueOf(s.imService.FetchThreadMessages).Pointer() &&
+			reflect.ValueOf(s.fetchThreadIncremental).Pointer() == reflect.ValueOf(s.imService.FetchThreadIncremental).Pointer() {
+			im, err := s.actorIMFor(openID)
+			if err != nil {
+				return nil, err
+			}
+			if incremental {
+				return im.FetchThreadIncremental(conv.ThreadID, conv.RootMessageID, since, includeRoot)
+			}
+			return im.FetchThreadMessages(conv.ThreadID, conv.RootMessageID)
+		}
 		if !s.actorMu.TryLock() {
 			// 同一理由：消息同步是后台任务，锁被占用就跳过，下次轮询再拉，不排队。
 			return nil, errActorLockBusy
@@ -1222,16 +1251,7 @@ func (s *WorkbenchService) runThreadSync(conv model.Conversation, openID string,
 	if len(remote) == 0 {
 		return
 	}
-	for _, m := range remote {
-		if m == nil {
-			continue
-		}
-		m.ConversationID = conv.ID
-		m.TaskCode = conv.TaskCode
-	}
-	if _, mergeErr := s.store.MergeConversationMessages(conv.ID, remote); mergeErr != nil {
-		log.Printf("⚠️ 合并飞书话题消息失败 (会话 %s): %v", conv.ID, mergeErr)
-	}
+	s.mergeRemoteMessages(&conv, remote, false)
 }
 
 // TriggerNewMessageCheck 触发一次其他会话的「有无新消息」低频检查：30 秒节流 + 单飞，在后台 goroutine 执行，立即返回。

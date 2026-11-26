@@ -28,7 +28,7 @@ type IMService struct {
 	resolvedChatID string
 
 	// mergeFwdCache 合并转发消息渲染结果缓存（message_id → Markdown；合并转发内容不可变，避免每次轮询重复拉取）
-	mergeFwdCache sync.Map
+	mergeFwdCache *sync.Map
 }
 
 const (
@@ -44,9 +44,15 @@ const (
 
 func NewIMService(client *Client, cfg *config.AppConfig) *IMService {
 	return &IMService{
-		client: client,
-		cfg:    cfg,
+		client:        client,
+		mergeFwdCache: &sync.Map{},
+		cfg:           cfg,
 	}
+}
+
+// WithClient 为独立的飞书身份创建 IM 服务，复用人员反查与不可变的合并转发缓存。
+func (s *IMService) WithClient(client *Client) *IMService {
+	return &IMService{client: client, cfg: s.cfg, userLookup: s.userLookup, mergeFwdCache: s.mergeFwdCache}
 }
 
 // SetUserLookup 设置人员姓名与飞书头像反查回调
@@ -676,29 +682,33 @@ func (s *IMService) fetchRawMessage(messageID string) (*rawFeishuMessage, error)
 	if messageID == "" {
 		return nil, nil
 	}
+	items, err := fetchMessageItems(messageID, s.client.DoUserRequest)
+	if err != nil || len(items) == 0 {
+		return nil, err
+	}
+	return &items[0], nil
+}
+
+func fetchMessageItems(messageID string, request func(string, string, any) ([]byte, error)) ([]rawFeishuMessage, error) {
 	path := fmt.Sprintf("/open-apis/im/v1/messages/%s?%s=%s", url.PathEscape(messageID), cardMsgContentTypeKey, cardMsgContentTypeVal)
-	respBytes, err := s.client.DoUserRequest("GET", path, nil)
+	respBytes, err := request("GET", path, nil)
 	if err != nil {
 		return nil, err
 	}
-	var rawResp struct {
+	var resp struct {
 		Code int    `json:"code"`
 		Msg  string `json:"msg"`
 		Data struct {
 			Items []rawFeishuMessage `json:"items"`
 		} `json:"data"`
 	}
-	if err := json.Unmarshal(respBytes, &rawResp); err != nil {
+	if err := json.Unmarshal(respBytes, &resp); err != nil {
 		return nil, fmt.Errorf("解析消息失败: %w", err)
 	}
-	if rawResp.Code != 0 {
-		return nil, &apiError{Code: rawResp.Code, Msg: rawResp.Msg}
+	if resp.Code != 0 {
+		return nil, &apiError{Code: resp.Code, Msg: resp.Msg}
 	}
-	if len(rawResp.Data.Items) == 0 {
-		return nil, nil
-	}
-	item := rawResp.Data.Items[0]
-	return &item, nil
+	return resp.Data.Items, nil
 }
 
 // FetchThreadMessages 拉取指定话题下的消息列表（根消息 + 最近的回复），失败时返回错误。
@@ -957,25 +967,11 @@ func replyToID(raw rawFeishuMessage) string {
 
 // fetchMergeForward 拉取合并转发消息的子消息并渲染为引用块；子消息中的图片/文件用顶层容器 message_id 下载
 func (s *IMService) fetchMergeForward(messageID string) (string, error) {
-	path := fmt.Sprintf("/open-apis/im/v1/messages/%s?%s=%s", url.PathEscape(messageID), cardMsgContentTypeKey, cardMsgContentTypeVal)
-	respBytes, err := s.client.DoUserRequest("GET", path, nil)
+	items, err := fetchMessageItems(messageID, s.client.DoUserRequest)
 	if err != nil {
 		return "", err
 	}
-	var resp struct {
-		Code int    `json:"code"`
-		Msg  string `json:"msg"`
-		Data struct {
-			Items []rawFeishuMessage `json:"items"`
-		} `json:"data"`
-	}
-	if err := json.Unmarshal(respBytes, &resp); err != nil {
-		return "", fmt.Errorf("解析合并转发消息失败: %w", err)
-	}
-	if resp.Code != 0 {
-		return "", fmt.Errorf("拉取合并转发消息接口错误 [code=%d]: %s", resp.Code, resp.Msg)
-	}
-	return s.renderMergeForwardItems(messageID, resp.Data.Items), nil
+	return s.renderMergeForwardItems(messageID, items), nil
 }
 
 // renderMergeForwardItems 按 upper_message_id 组织子消息（支持嵌套合并转发），渲染为 Markdown 引用块
@@ -1049,7 +1045,7 @@ func (s *IMService) parseFeishuMessage(raw rawFeishuMessage) *model.Message {
 	if raw.MsgType == "system" {
 		msg.SenderType = "system"
 		msg.SenderName = "系统消息"
-	} else if raw.Sender.SenderType == "app" || raw.Sender.ID == snapshot.Feishu.BotUserID || strings.Contains(raw.Sender.ID, "cli_") {
+	} else if raw.Sender.SenderType == "app" || (raw.Sender.ID != "" && raw.Sender.ID == snapshot.Feishu.BotUserID) || strings.Contains(raw.Sender.ID, "cli_") {
 		msg.SenderType = "bot"
 		msg.SenderName = snapshot.Feishu.BotName
 		if msg.SenderName == "" {

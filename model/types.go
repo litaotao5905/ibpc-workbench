@@ -266,6 +266,8 @@ type Conversation struct {
 	HasNew            bool      `json:"has_new"`                        // 有新消息（会话列表显示红点+「新消息」，打开会话后清除）
 	RemoteLatestMsgID string    `json:"remote_latest_msg_id,omitempty"` // 最近一次检查/拉取到的飞书话题最新消息 ID
 	RemoteLatestAt    time.Time `json:"remote_latest_at,omitzero"`      // 该消息的创建时间
+	HistoryPending    bool      `json:"history_pending,omitempty"`      // 已收到事件，尚待补齐话题历史
+	HistoryCursorMS   int64     `json:"history_cursor_ms,omitempty"`    // 最近成功拉到的话题历史时间，事件不会推进此游标
 }
 
 // Message 表示会话内的一条对话消息

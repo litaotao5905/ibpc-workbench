@@ -7,6 +7,7 @@ import (
 	"net/url"
 	"os"
 	"path/filepath"
+	"strconv"
 	"strings"
 	"sync"
 
@@ -32,15 +33,16 @@ type ServerConfig struct {
 }
 
 type FeishuConfig struct {
-	AppID       string `yaml:"app_id" json:"app_id"`
-	AppSecret   string `yaml:"app_secret" json:"app_secret"`
-	BaseURL     string `yaml:"base_url" json:"base_url"`
-	GroupChatID string `yaml:"group_chat_id" json:"group_chat_id"`
-	GroupName   string `yaml:"group_name" json:"group_name"`
-	BotUserID   string `yaml:"bot_user_id" json:"bot_user_id"`
-	BotName     string `yaml:"bot_name" json:"bot_name"`
-	MyUserName  string `yaml:"my_user_name" json:"my_user_name"`
-	MyUserID    string `yaml:"my_user_id" json:"my_user_id"`
+	EventWSEnabled bool   `yaml:"event_ws_enabled" json:"event_ws_enabled"`
+	AppID          string `yaml:"app_id" json:"app_id"`
+	AppSecret      string `yaml:"app_secret" json:"app_secret"`
+	BaseURL        string `yaml:"base_url" json:"base_url"`
+	GroupChatID    string `yaml:"group_chat_id" json:"group_chat_id"`
+	GroupName      string `yaml:"group_name" json:"group_name"`
+	BotUserID      string `yaml:"bot_user_id" json:"bot_user_id"`
+	BotName        string `yaml:"bot_name" json:"bot_name"`
+	MyUserName     string `yaml:"my_user_name" json:"my_user_name"`
+	MyUserID       string `yaml:"my_user_id" json:"my_user_id"`
 	// OAuthRedirectURI 飞书网页授权回调地址，必须与开放平台「安全设置 → 重定向 URL」逐字一致
 	OAuthRedirectURI string `yaml:"oauth_redirect_uri" json:"oauth_redirect_uri"`
 }
@@ -284,7 +286,19 @@ func (c *AppConfig) overrideMock(val bool) {
 	c.Server.Mock = val
 }
 
+const eventWSEnabledKey = "feishu.event_ws_enabled"
+
 func (c *AppConfig) applyEnv() {
+	if enabled, err := strconv.ParseBool(strings.TrimSpace(os.Getenv("FEISHU_EVENT_WS_ENABLED"))); err == nil {
+		if c.overrides == nil {
+			c.overrides = make(map[string]envOverride)
+		}
+		c.overrides[eventWSEnabledKey] = envOverride{
+			fileVal: strconv.FormatBool(c.Feishu.EventWSEnabled),
+			envVal:  strconv.FormatBool(enabled),
+		}
+		c.Feishu.EventWSEnabled = enabled
+	}
 	if env := os.Getenv("ADDR"); env != "" {
 		c.overrideStr("server.addr", env)
 	} else if env := os.Getenv("PORT"); env != "" {
@@ -405,6 +419,9 @@ func (c *AppConfig) ApplyProjectSettings(groupID, groupName string, bitable Bita
 func (c *AppConfig) marshalForDiskLocked() ([]byte, error) {
 	out := c.copyLocked()
 	for key, ov := range c.overrides {
+		if key == eventWSEnabledKey && strconv.FormatBool(out.Feishu.EventWSEnabled) == ov.envVal {
+			out.Feishu.EventWSEnabled = ov.fileVal == "true"
+		}
 		if p := out.strField(key); p != nil && *p == ov.envVal {
 			*p = ov.fileVal
 		}

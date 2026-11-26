@@ -341,3 +341,45 @@ func TestBitableEnabledDefaultsAndExplicitFalse(t *testing.T) {
 		}
 	}
 }
+
+func TestFeishuEventWSEnvOverrideIsRuntimeOnly(t *testing.T) {
+	for _, tc := range []struct {
+		env       string
+		persisted bool
+		effective bool
+	}{
+		{"true", false, true},
+		{"1", false, true},
+		{"0", true, false},
+	} {
+		t.Run(tc.env, func(t *testing.T) {
+			cfg := newTestConfig(t)
+			cfg.Feishu.EventWSEnabled = tc.persisted
+			if err := cfg.Save(); err != nil {
+				t.Fatal(err)
+			}
+			t.Setenv("FEISHU_EVENT_WS_ENABLED", tc.env)
+			loaded, err := LoadConfig(cfg.filePath)
+			if err != nil {
+				t.Fatal(err)
+			}
+			if loaded.Snapshot().Feishu.EventWSEnabled != tc.effective || !loaded.IsEnvOverridden("feishu.event_ws_enabled") {
+				t.Fatal("运行时开关未被环境变量覆盖")
+			}
+			if err := loaded.Save(); err != nil {
+				t.Fatal(err)
+			}
+			raw, err := os.ReadFile(cfg.filePath)
+			if err != nil {
+				t.Fatal(err)
+			}
+			var disk AppConfig
+			if err := yaml.Unmarshal(raw, &disk); err != nil {
+				t.Fatal(err)
+			}
+			if disk.Feishu.EventWSEnabled != tc.persisted {
+				t.Fatal("环境变量覆盖值写入了配置文件")
+			}
+		})
+	}
+}

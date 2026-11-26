@@ -45,7 +45,9 @@ const state = {
   filterScope: 'mine', // 'mine' | 'all'
   filterStatus: 'all',
   searchQuery: '',
-  msgPollTimer: null, // 当前打开会话的消息轮询（5 秒，只拉当前会话）
+  msgPollTimer: null, // 当前打开会话的消息兜底轮询
+  eventSource: null,
+  eventWSReady: false,
   convListPollTimer: null, // 会话列表轮询（30 秒，只拿含新消息标记的列表，不拉内容）
   lastSyncTime: null,
   userAvatars: {}, // 飞书通讯录人员头像字典 { [name/id]: avatar_url }
@@ -889,6 +891,7 @@ function showCopiedFeedback(btn, label) {
 }
 
 // 轮询间隔：当前会话消息 5 秒；会话列表（新消息标记）30 秒
+const MSG_POLL_SSE_INTERVAL = 30000; // 飞书长连接与 SSE 均可用时的兜底间隔
 const MSG_POLL_INTERVAL = 5000;      // 空闲时轮询当前会话
 const MSG_POLL_FAST_INTERVAL = 2000;  // 等待呆呆鸟首次回复时加快
 const MSG_POLL_TICK = 2000;           // 定时器基础节拍，实际间隔由 pollActiveConversation 判断
@@ -1154,7 +1157,7 @@ async function init() {
   if (restored) persistUIState();
   scheduleIdleListPrefetch();
 
-  // 只对当前打开的会话每 5 秒拉一次消息（服务端先回本地缓存，再按最多 50 条增量同步飞书）；会话列表每 30 秒拉一次（后端低频检查其他会话的新消息并返回 has_new）
+  connectWorkbenchEvents();
   state.msgPollTimer = setInterval(pollActiveConversation, MSG_POLL_TICK);
   state.convListPollTimer = setInterval(pollConversationList, CONV_LIST_POLL_INTERVAL);
 }
@@ -4492,18 +4495,60 @@ function renderMessageLoadError(text) {
 
 // 加载会话消息 (集成未读清除、无变化跳过重绘与智能滚动保护)
 // 服务端先返回本地缓存；syncing 为 true 时后台正在增量同步，稍后补拉合并结果。
-async function loadConversationMessages(convId, isPolling = false) {
+// 同一项目、会话的请求共用进行中标记。推送若落在请求期间，结束后立即重读。
+const activeMessageLoads = new Map();
+
+function currentEventProjectID() {
+  return state.currentProject?.id || 'default';
+}
+
+function activeMessageLoadKey(projectID, convId) {
+  return JSON.stringify([projectID, convId]);
+}
+
+async function loadConversationMessages(convId, isPolling = false, fromEvent = false, cacheOnly = fromEvent) {
+  if (!convId) return;
+  const projectID = currentEventProjectID();
+  const key = activeMessageLoadKey(projectID, convId);
+  const active = activeMessageLoads.get(key);
+  if (active) {
+    if (fromEvent) {
+      active.dirty = true;
+      if (!cacheOnly) active.syncAfterLoad = true;
+    }
+    // 打开会话等显式操作沿用原有刷新行为。
+    if (isPolling) return active.promise;
+    await active.promise;
+    if (state.selectedConvId === convId && currentEventProjectID() === projectID) {
+      return loadConversationMessages(convId);
+    }
+    return;
+  }
+  const load = { dirty: false, syncAfterLoad: false, promise: null };
+  activeMessageLoads.set(key, load);
+  load.promise = fetchConversationMessages(convId, isPolling, projectID, cacheOnly);
+  try {
+    await load.promise;
+  } finally {
+    activeMessageLoads.delete(key);
+    if (load.dirty && state.selectedConvId === convId && currentEventProjectID() === projectID) {
+      void loadConversationMessages(convId, true, true, !load.syncAfterLoad);
+    }
+  }
+}
+
+async function fetchConversationMessages(convId, isPolling, projectID, cacheOnly) {
   if (!convId) return;
   let resp;
   try {
-    resp = await apiFetch(`/api/conversations/${encodeURIComponent(convId)}/messages`);
+    resp = await apiFetch(`/api/conversations/${encodeURIComponent(convId)}/messages${cacheOnly ? "?cached=1" : ""}`, { projectId: projectID });
   } catch (err) {
     console.error('获取消息失败:', err);
-    if (!isPolling && state.selectedConvId === convId && state.messages.length === 0) renderMessageLoadError(err.message);
+    if (!isPolling && currentEventProjectID() === projectID && state.selectedConvId === convId && state.messages.length === 0) renderMessageLoadError(err.message);
     return;
   }
   // 请求返回前用户已切换到其他会话：丢弃
-  if (state.selectedConvId !== convId) return;
+  if (currentEventProjectID() !== projectID || state.selectedConvId !== convId) return;
 
   const { ok, status, json } = resp;
   if (status === 404) {
@@ -6033,31 +6078,64 @@ async function processSendQueue() {
   if (state.selectedConvId) renderMessages();
 }
 
-// 每 5 秒只刷新当前打开的会话（切走的会话不再刷新内容；页面隐藏时暂停）
-let msgPollBusy = false;
+function connectWorkbenchEvents() {
+  if (typeof EventSource !== 'function' || state.eventSource) return;
+  const source = new EventSource('/api/events');
+  state.eventSource = source;
+  let ready = null;
+  const align = () => {
+    void loadConversationMessages(state.selectedConvId, true, true, false);
+    void pollConversationList(true);
+  };
+  source.onopen = align;
+  source.onerror = () => {
+    ready = null;
+    state.eventWSReady = false;
+  };
+  source.addEventListener('status', event => {
+    const status = JSON.parse(event.data);
+    if (status.ready && ready === false) align();
+    ready = state.eventWSReady = status.ready === true;
+  });
+  const onChange = event => {
+    const data = JSON.parse(event.data);
+    if (data.project_id !== currentEventProjectID()) return;
+    if (event.type === 'message' && data.conv_id === state.selectedConvId) {
+      void loadConversationMessages(state.selectedConvId, true, true);
+    } else {
+      void pollConversationList(true);
+    }
+  };
+  source.addEventListener('message', onChange);
+  source.addEventListener('conv_list', onChange);
+}
+
+// 只轮询当前打开的会话，页面隐藏时暂停。
 let lastMsgPollAt = 0;
 async function pollActiveConversation() {
-  if (msgPollBusy || document.hidden) return;
-  if (state.currentView !== 'conversations' || !state.selectedConvId) return;
+  if (document.hidden || state.currentView !== 'conversations' || !state.selectedConvId) return;
+  if (activeMessageLoads.has(activeMessageLoadKey(currentEventProjectID(), state.selectedConvId))) return;
   const waiting = state.waitReply && state.waitReply.convId === state.selectedConvId;
-  if (Date.now() - lastMsgPollAt < (waiting ? MSG_POLL_FAST_INTERVAL : MSG_POLL_INTERVAL) - 150) return;
+  const interval = state.eventWSReady ? MSG_POLL_SSE_INTERVAL : (waiting ? MSG_POLL_FAST_INTERVAL : MSG_POLL_INTERVAL);
+  if (Date.now() - lastMsgPollAt < interval - 150) return;
   lastMsgPollAt = Date.now();
-  msgPollBusy = true;
-  try {
-    await loadConversationMessages(state.selectedConvId, true);
-  } finally {
-    msgPollBusy = false;
-  }
+  await loadConversationMessages(state.selectedConvId, true);
 }
 
 // 每 30 秒拉一次会话列表（只含新消息标记等元数据，不拉任何会话内容）
 let convListPollBusy = false;
-async function pollConversationList() {
-  if (convListPollBusy || document.hidden) return;
+let convListPollDirty = false;
+async function pollConversationList(fromEvent = false) {
+  if (convListPollBusy) {
+    if (fromEvent) convListPollDirty = true;
+    return;
+  }
+  if (!fromEvent && document.hidden) return;
+  const projectID = currentEventProjectID();
   convListPollBusy = true;
   try {
     const { json } = await apiFetch('/api/conversations');
-    if (json.code === 0 && Array.isArray(json.data)) {
+    if (currentEventProjectID() === projectID && json.code === 0 && Array.isArray(json.data)) {
       // 当前打开的会话以本地「已读」为准，避免列表返回早于清除标记时闪红点
       state.allConversations = json.data.map(c => (c.id === state.selectedConvId ? { ...c, has_new: false } : c));
       filterAndRenderConversations();
@@ -6066,6 +6144,10 @@ async function pollConversationList() {
     // 容错忽略轮询波动
   } finally {
     convListPollBusy = false;
+    if (convListPollDirty) {
+      convListPollDirty = false;
+      void pollConversationList(true);
+    }
   }
 }
 
@@ -7911,6 +7993,9 @@ function applySessionChrome() {
 }
 
 async function logoutWorkbench(e) {
+  state.eventSource?.close();
+  state.eventSource = null;
+  state.eventWSReady = false;
   memoryWorkspace?.leave();
   if (e) e.stopPropagation();
   if (glEditState.draft) glCloseEdit({scopeChanged: true});
