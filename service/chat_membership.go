@@ -2,6 +2,7 @@ package service
 
 import (
 	"errors"
+	"fmt"
 	"log"
 	"strings"
 	"sync"
@@ -15,7 +16,10 @@ var ErrChatMembershipUnverified = errors.New("无法验证当前账号的飞书�
 
 const chatMemberTTL = 2 * time.Minute
 
-type chatMemberKey struct{ OpenID, ChatID string }
+type chatMemberKey struct {
+	OpenID, ChatID string
+	singleChat     bool
+}
 type chatMemberEntry struct {
 	Member bool
 	Until  time.Time
@@ -40,6 +44,14 @@ func (s *WorkbenchService) ProjectChatID() string {
 // It uses an isolated per-user client and singleflight coalescing so concurrent requests
 // never queue behind unrelated users' Bitable syncs on actorMu.
 func (s *WorkbenchService) RequireChatMember(openID, chatID string) error {
+	return s.requireChatMember(openID, chatID, false)
+}
+
+func (s *WorkbenchService) requireCommChatMember(openID, chatID string) error {
+	return s.requireChatMember(openID, chatID, true)
+}
+
+func (s *WorkbenchService) requireChatMember(openID, chatID string, singleChat bool) error {
 	if s.cfg.Snapshot().Server.Mock {
 		return nil
 	}
@@ -48,9 +60,9 @@ func (s *WorkbenchService) RequireChatMember(openID, chatID string) error {
 	}
 	auth := s.personalAuth(openID)
 	if auth == nil || (auth.AccessToken == "" && auth.RefreshToken == "") {
-		return ErrChatMembershipUnverified
+		return fmt.Errorf("%w: %w", ErrChatMembershipUnverified, feishu.ErrUserAuthRequired)
 	}
-	key := chatMemberKey{OpenID: openID, ChatID: chatID}
+	key := chatMemberKey{OpenID: openID, ChatID: chatID, singleChat: singleChat}
 	stamp := viewerScopeAuthFingerprint(auth)
 	for {
 		now := time.Now()
@@ -79,10 +91,15 @@ func (s *WorkbenchService) RequireChatMember(openID, chatID string) error {
 		if authErr != nil || s.imService == nil {
 			callErr = ErrChatMembershipUnverified
 		} else {
-			member, checkErr := feishu.NewIMService(actorClient, s.cfg).IsInChat(chatID)
+			im := feishu.NewIMService(actorClient, s.cfg)
+			check := im.IsInChat
+			if singleChat {
+				check = im.IsInChatAsUser
+			}
+			member, checkErr := check(chatID)
 			if checkErr != nil {
 				log.Printf("⚠️ 飞书群成员校验失败 (open_id=%s, chat_id=%s): %v", openID, chatID, checkErr)
-				callErr = ErrChatMembershipUnverified
+				callErr = fmt.Errorf("%w: %w", ErrChatMembershipUnverified, checkErr)
 			} else if !member {
 				callErr = ErrNotChatMember
 			}

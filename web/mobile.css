@@ -539,3 +539,9 @@
 
   .img-viewer { max-width: 100%; }
 }
+
+@media (max-width: 768px) {
+  .comm-panel { padding-inline: 10px; }
+  .comm-actions button, .comm-file button { min-width: 36px; min-height: 36px; }
+  .comm-more { min-height: 36px; }
+}

@@ -79,6 +79,7 @@ func (ps *ProjectStore) saveLocked() error {
 
 func cloneProject(p *model.Project) *model.Project {
 	cp := *p
+	cp.CommChats = slices.Clone(p.CommChats)
 	cp.GlobalLinks = slices.Clone(p.GlobalLinks)
 	cp.BackgroundFiles = slices.Clone(p.BackgroundFiles)
 	cp.MemberIDs = slices.Clone(p.MemberIDs)

@@ -47,7 +47,7 @@ type FileSourceMessage struct {
 }
 
 var feishuDocKinds = map[string]string{
-	"docx": "docx", "docs": "doc", "doc": "doc", "sheets": "sheet", "sheet": "sheet", "base": "bitable",
+	"docx": "docx", "docs": "doc", "doc": "doc", "sheets": "sheet", "sheet": "sheet", "base": "bitable", "bitable": "bitable",
 	"file": "file", "slides": "slides", "mindnote": "mindnote", "mindnotes": "mindnote", "wiki": "wiki",
 }
 
@@ -61,6 +61,9 @@ var mdLinkRe = regexp.MustCompile(`\[((?:\\.|[^\]\\])*)\]\((https?://[^)\s]+)\)`
 // IsFeishuDocHost 飞书 / Lark 域名
 func IsFeishuDocHost(host string) bool {
 	h := strings.ToLower(strings.TrimSuffix(host, "."))
+	if h == "feishu.cn" || h == "larkoffice.com" {
+		return true
+	}
 	for _, s := range []string{".feishu.cn", ".feishu.net", ".larksuite.com", ".larkoffice.com"} {
 		if strings.HasSuffix(h, s) {
 			return true

@@ -28,7 +28,7 @@ type IMService struct {
 	resolvedChatID string
 
 	// mergeFwdCache 合并转发消息渲染结果缓存（message_id → Markdown；合并转发内容不可变，避免每次轮询重复拉取）
-	mergeFwdCache sync.Map
+	mergeFwdCache *sync.Map
 }
 
 const (
@@ -44,9 +44,15 @@ const (
 
 func NewIMService(client *Client, cfg *config.AppConfig) *IMService {
 	return &IMService{
-		client: client,
-		cfg:    cfg,
+		client:        client,
+		mergeFwdCache: &sync.Map{},
+		cfg:           cfg,
 	}
+}
+
+// WithClient 为独立的飞书身份创建 IM 服务，复用人员反查与不可变的合并转发缓存。
+func (s *IMService) WithClient(client *Client) *IMService {
+	return &IMService{client: client, cfg: s.cfg, userLookup: s.userLookup, mergeFwdCache: s.mergeFwdCache}
 }
 
 // SetUserLookup 设置人员姓名与飞书头像反查回调
@@ -155,22 +161,25 @@ func (s *IMService) ResolveChatID() (string, error) {
 // it falls back to scanning the user's own /open-apis/im/v1/chats list (authorized by im:chat:read).
 // tenant_access_token would check the bot instead and must never be used here.
 func (s *IMService) IsInChat(chatID string) (bool, error) {
+	member, err := s.IsInChatAsUser(chatID)
+	if IsMissingScopeError(err) {
+		return s.isInChatViaChatList(chatID)
+	}
+	return member, err
+}
+
+// IsInChatAsUser checks a single chat without downloading the user's group list.
+func (s *IMService) IsInChatAsUser(chatID string) (bool, error) {
 	if !ValidLinkToken(chatID) {
 		return false, fmt.Errorf("飞书群 ID 无效")
 	}
 	path := "/open-apis/im/v1/chats/" + url.PathEscape(chatID) + "/members/is_in_chat"
 	b, err := s.client.DoUserRequest("GET", path, nil)
 	if err != nil {
-		if IsMissingScopeError(err) {
-			return s.isInChatViaChatList(chatID)
-		}
 		return false, err
 	}
 	data, err := parseEnvelope(b, "确认本人是否在飞书群")
 	if err != nil {
-		if IsMissingScopeError(err) {
-			return s.isInChatViaChatList(chatID)
-		}
 		return false, err
 	}
 	var d struct {
@@ -184,8 +193,10 @@ func (s *IMService) IsInChat(chatID string) (bool, error) {
 
 // ChatInfo 飞书群（项目关联协同群时供选择）
 type ChatInfo struct {
-	ChatID string `json:"chat_id"`
-	Name   string `json:"name"`
+	ChatID   string `json:"chat_id"`
+	Name     string `json:"name"`
+	ChatMode string `json:"chat_mode,omitempty"`
+	ChatType string `json:"chat_type,omitempty"`
 }
 
 // ChatMember 飞书群成员（用于人员字段搜索候选人）
@@ -196,17 +207,29 @@ type ChatMember struct {
 
 // ListChatMembers 获取指定飞书群内的成员 open_id 与姓名（最多 10 页，使用应用令牌）。
 func (s *IMService) ListChatMembers(chatID string) ([]ChatMember, error) {
+	return s.listChatMembers(chatID, 10, s.client.DoRequest)
+}
+
+func (s *IMService) ListChatMembersAsTenant(chatID string) ([]ChatMember, error) {
+	return s.listChatMembers(chatID, 10, s.client.DoTenantRequest)
+}
+
+func (s *IMService) ListChatMembersAsUser(chatID string) ([]ChatMember, error) {
+	return s.listChatMembers(chatID, 10, s.client.DoUserRequest)
+}
+
+func (s *IMService) listChatMembers(chatID string, maxPages int, request func(string, string, any) ([]byte, error)) ([]ChatMember, error) {
 	if !ValidLinkToken(chatID) {
 		return nil, fmt.Errorf("飞书群 ID 无效")
 	}
 	out := make([]ChatMember, 0)
 	pageToken := ""
-	for page := 0; page < 10; page++ {
+	for page := 0; page < maxPages; page++ {
 		path := "/open-apis/im/v1/chats/" + url.PathEscape(chatID) + "/members?member_id_type=open_id&page_size=100"
 		if pageToken != "" {
 			path += "&page_token=" + url.QueryEscape(pageToken)
 		}
-		respBytes, err := s.client.DoRequest("GET", path, nil)
+		respBytes, err := request("GET", path, nil)
 		if err != nil {
 			return nil, fmt.Errorf("查询飞书群成员失败: %w", err)
 		}
@@ -239,7 +262,7 @@ func (s *IMService) ListChatMembers(chatID string) ([]ChatMember, error) {
 				Name:   strings.TrimSpace(item.Name),
 			})
 		}
-		if !pageData.HasMore || pageData.PageToken == "" {
+		if !pageData.HasMore || pageData.PageToken == "" || pageData.PageToken == pageToken {
 			break
 		}
 		pageToken = pageData.PageToken
@@ -248,12 +271,16 @@ func (s *IMService) ListChatMembers(chatID string) ([]ChatMember, error) {
 }
 
 func (s *IMService) fetchChatsPage(pageToken string) ([]ChatInfo, string, bool, error) {
+	return fetchChatsPage(pageToken, s.client.DoUserRequest)
+}
+
+func fetchChatsPage(pageToken string, request func(string, string, any) ([]byte, error)) ([]ChatInfo, string, bool, error) {
 	q := url.Values{}
 	q.Set("page_size", "100")
 	if pageToken != "" {
 		q.Set("page_token", pageToken)
 	}
-	respBytes, err := s.client.DoUserRequest("GET", "/open-apis/im/v1/chats?"+q.Encode(), nil)
+	respBytes, err := request("GET", "/open-apis/im/v1/chats?"+q.Encode(), nil)
 	if err != nil {
 		return nil, "", false, fmt.Errorf("查询飞书群列表失败: %w", err)
 	}
@@ -293,6 +320,31 @@ func (s *IMService) isInChatViaChatList(chatID string) (bool, error) {
 		pageToken = nextToken
 	}
 	return false, fmt.Errorf("用户飞书群超过 2000 个，无法完成群成员列表兜底核验")
+}
+
+// SearchUserChats returns a single page using the current user's identity.
+func (s *IMService) SearchUserChats(query string) ([]ChatInfo, error) {
+	path := "/open-apis/im/v1/chats"
+	q := url.Values{"page_size": {"50"}}
+	if query = strings.TrimSpace(query); query != "" {
+		path += "/search"
+		q.Set("query", query)
+	}
+	raw, err := s.client.DoUserRequest("GET", path+"?"+q.Encode(), nil)
+	if err != nil {
+		return nil, err
+	}
+	data, err := parseEnvelope(raw, "搜索飞书群")
+	if err != nil {
+		return nil, err
+	}
+	var page struct {
+		Items []ChatInfo `json:"items"`
+	}
+	if err := json.Unmarshal(data, &page); err != nil {
+		return nil, err
+	}
+	return page.Items, nil
 }
 
 // ListChats 当前身份（请求已装载登录人的个人令牌）所在的飞书群，最多翻 20 页。
@@ -642,6 +694,10 @@ func (s *IMService) listMessages(q url.Values, maxPages int) ([]rawFeishuMessage
 
 // fetchMessagePage 请求「获取会话历史消息」的一页
 func (s *IMService) fetchMessagePage(q url.Values, pageToken string) ([]rawFeishuMessage, bool, string, error) {
+	return fetchMessagePage(q, pageToken, s.client.DoUserRequest)
+}
+
+func fetchMessagePage(q url.Values, pageToken string, request func(string, string, any) ([]byte, error)) ([]rawFeishuMessage, bool, string, error) {
 	// 默认返回的卡片 content 是「请升级至最新版本客户端」降级内容，必须显式要求完整卡片 JSON
 	q.Set(cardMsgContentTypeKey, cardMsgContentTypeVal)
 	if pageToken != "" {
@@ -649,7 +705,7 @@ func (s *IMService) fetchMessagePage(q url.Values, pageToken string) ([]rawFeish
 	} else {
 		q.Del("page_token")
 	}
-	respBytes, err := s.client.DoUserRequest("GET", "/open-apis/im/v1/messages?"+q.Encode(), nil)
+	respBytes, err := request("GET", "/open-apis/im/v1/messages?"+q.Encode(), nil)
 	if err != nil {
 		return nil, false, "", err
 	}
@@ -671,34 +727,59 @@ func (s *IMService) fetchMessagePage(q url.Values, pageToken string) ([]rawFeish
 	return resp.Data.Items, resp.Data.HasMore, resp.Data.PageToken, nil
 }
 
+// FetchMessageByIDAsBot 使用应用身份拉取单条消息的最新状态。
+func (s *IMService) FetchMessageByIDAsBot(messageID string) (*model.Message, error) {
+	if messageID == "" {
+		return nil, nil
+	}
+	items, err := fetchMessageItems(messageID, s.client.DoTenantRequest)
+	if err != nil || len(items) == 0 {
+		return nil, err
+	}
+	return s.parseFeishuMessage(items[0]), nil
+}
+
+// FetchMessageByID 使用用户身份拉取单条消息的最新状态。
+func (s *IMService) FetchMessageByID(messageID string) (*model.Message, error) {
+	raw, err := s.fetchRawMessage(messageID)
+	if err != nil || raw == nil {
+		return nil, err
+	}
+	return s.parseFeishuMessage(*raw), nil
+}
+
 // fetchRawMessage 拉取单条消息。消息不存在时返回 (nil, nil)。
 func (s *IMService) fetchRawMessage(messageID string) (*rawFeishuMessage, error) {
 	if messageID == "" {
 		return nil, nil
 	}
+	items, err := fetchMessageItems(messageID, s.client.DoUserRequest)
+	if err != nil || len(items) == 0 {
+		return nil, err
+	}
+	return &items[0], nil
+}
+
+func fetchMessageItems(messageID string, request func(string, string, any) ([]byte, error)) ([]rawFeishuMessage, error) {
 	path := fmt.Sprintf("/open-apis/im/v1/messages/%s?%s=%s", url.PathEscape(messageID), cardMsgContentTypeKey, cardMsgContentTypeVal)
-	respBytes, err := s.client.DoUserRequest("GET", path, nil)
+	respBytes, err := request("GET", path, nil)
 	if err != nil {
 		return nil, err
 	}
-	var rawResp struct {
+	var resp struct {
 		Code int    `json:"code"`
 		Msg  string `json:"msg"`
 		Data struct {
 			Items []rawFeishuMessage `json:"items"`
 		} `json:"data"`
 	}
-	if err := json.Unmarshal(respBytes, &rawResp); err != nil {
+	if err := json.Unmarshal(respBytes, &resp); err != nil {
 		return nil, fmt.Errorf("解析消息失败: %w", err)
 	}
-	if rawResp.Code != 0 {
-		return nil, &apiError{Code: rawResp.Code, Msg: rawResp.Msg}
+	if resp.Code != 0 {
+		return nil, &apiError{Code: resp.Code, Msg: resp.Msg}
 	}
-	if len(rawResp.Data.Items) == 0 {
-		return nil, nil
-	}
-	item := rawResp.Data.Items[0]
-	return &item, nil
+	return resp.Data.Items, nil
 }
 
 // FetchThreadMessages 拉取指定话题下的消息列表（根消息 + 最近的回复），失败时返回错误。
@@ -921,6 +1002,7 @@ func (s *IMService) FetchThreadLatest(threadID string) (string, time.Time, error
 }
 
 type rawFeishuMessage struct {
+	ChatID         string `json:"chat_id"`
 	Deleted        bool   `json:"deleted"`
 	MessageID      string `json:"message_id"`
 	RootID         string `json:"root_id"`
@@ -957,25 +1039,11 @@ func replyToID(raw rawFeishuMessage) string {
 
 // fetchMergeForward 拉取合并转发消息的子消息并渲染为引用块；子消息中的图片/文件用顶层容器 message_id 下载
 func (s *IMService) fetchMergeForward(messageID string) (string, error) {
-	path := fmt.Sprintf("/open-apis/im/v1/messages/%s?%s=%s", url.PathEscape(messageID), cardMsgContentTypeKey, cardMsgContentTypeVal)
-	respBytes, err := s.client.DoUserRequest("GET", path, nil)
+	items, err := fetchMessageItems(messageID, s.client.DoUserRequest)
 	if err != nil {
 		return "", err
 	}
-	var resp struct {
-		Code int    `json:"code"`
-		Msg  string `json:"msg"`
-		Data struct {
-			Items []rawFeishuMessage `json:"items"`
-		} `json:"data"`
-	}
-	if err := json.Unmarshal(respBytes, &resp); err != nil {
-		return "", fmt.Errorf("解析合并转发消息失败: %w", err)
-	}
-	if resp.Code != 0 {
-		return "", fmt.Errorf("拉取合并转发消息接口错误 [code=%d]: %s", resp.Code, resp.Msg)
-	}
-	return s.renderMergeForwardItems(messageID, resp.Data.Items), nil
+	return s.renderMergeForwardItems(messageID, items), nil
 }
 
 // renderMergeForwardItems 按 upper_message_id 组织子消息（支持嵌套合并转发），渲染为 Markdown 引用块
@@ -1035,6 +1103,7 @@ func (s *IMService) parseFeishuMessage(raw rawFeishuMessage) *model.Message {
 	msg := &model.Message{
 		ID:          raw.MessageID,
 		FeishuMsgID: raw.MessageID,
+		SenderID:    raw.Sender.ID,
 		MsgType:     raw.MsgType,
 		ReplyTo:     replyToID(raw),
 	}
@@ -1049,7 +1118,7 @@ func (s *IMService) parseFeishuMessage(raw rawFeishuMessage) *model.Message {
 	if raw.MsgType == "system" {
 		msg.SenderType = "system"
 		msg.SenderName = "系统消息"
-	} else if raw.Sender.SenderType == "app" || raw.Sender.ID == snapshot.Feishu.BotUserID || strings.Contains(raw.Sender.ID, "cli_") {
+	} else if raw.Sender.SenderType == "app" || (raw.Sender.ID != "" && raw.Sender.ID == snapshot.Feishu.BotUserID) || strings.Contains(raw.Sender.ID, "cli_") {
 		msg.SenderType = "bot"
 		msg.SenderName = snapshot.Feishu.BotName
 		if msg.SenderName == "" {
@@ -1083,7 +1152,7 @@ func (s *IMService) parseFeishuMessage(raw rawFeishuMessage) *model.Message {
 	}
 	if raw.MsgType == "interactive" {
 		msg.IsCard = true
-		msg.CardTemplate = "blue"
+		msg.CardTemplate = cardTemplate(raw.Body.Content)
 	}
 
 	return msg
@@ -1095,14 +1164,10 @@ const MaxResourceBytes = 20 << 20
 // DownloadMessageResource 以开发者本人身份下载消息中的图片/文件（GET /open-apis/im/v1/messages/{message_id}/resources/{file_key}?type=image|file）。
 // 合并转发内的资源须传顶层容器 message_id；表情包不可下载。返回资源字节与飞书返回的 Content-Type。
 func (s *IMService) DownloadMessageResource(messageID, key, typ string) ([]byte, string, error) {
-	if !ValidResourceID(messageID) || !ValidResourceID(key) {
-		return nil, "", fmt.Errorf("非法的消息 ID 或资源 key")
+	path, err := messageResourcePath(messageID, key, typ)
+	if err != nil {
+		return nil, "", err
 	}
-	if typ != ResTypeImage && typ != ResTypeFile {
-		return nil, "", fmt.Errorf("不支持的资源类型: %s", typ)
-	}
-	path := fmt.Sprintf("/open-apis/im/v1/messages/%s/resources/%s?type=%s",
-		url.PathEscape(messageID), url.PathEscape(key), url.QueryEscape(typ))
 	data, ctype, err := s.client.DoUserRequestRaw("GET", path, MaxResourceBytes)
 	if err != nil {
 		return nil, "", fmt.Errorf("下载消息资源失败: %w", err)

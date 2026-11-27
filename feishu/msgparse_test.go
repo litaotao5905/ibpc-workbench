@@ -199,3 +199,17 @@ func TestParseMessageContent_PostAndBasicTypes(t *testing.T) {
 		})
 	}
 }
+
+func TestCardTemplate(t *testing.T) {
+	for raw, want := range map[string]string{
+		`{"header":{"template":"green"},"i18n_header":{"zh_cn":{"template":"red"}}}`: "green",
+		`{"header":{},"i18n_header":{"zh_cn":{},"en_us":{"template":"orange"}}}`:     "orange",
+		`{"i18n_header":{"ja_jp":{"template":"grey"}}}`:                              "grey",
+		`{"header":{}}`: "blue",
+		`invalid`:       "blue",
+	} {
+		if got := cardTemplate(raw); got != want {
+			t.Errorf("cardTemplate(%s) = %q, want %q", raw, got, want)
+		}
+	}
+}

@@ -4,6 +4,7 @@ import (
 	"encoding/json"
 	"fmt"
 	"regexp"
+	"sort"
 	"strconv"
 	"strings"
 )
@@ -413,6 +414,37 @@ func parseInteractiveCard(raw string) string {
 	return content
 }
 
+func cardTemplate(raw string) string {
+	type header struct {
+		Template string `json:"template"`
+	}
+	var card struct {
+		Header     header            `json:"header"`
+		I18nHeader map[string]header `json:"i18n_header"`
+	}
+	if json.Unmarshal([]byte(raw), &card) == nil {
+		if template := strings.TrimSpace(card.Header.Template); template != "" {
+			return template
+		}
+		for _, locale := range i18nKeys {
+			if template := strings.TrimSpace(card.I18nHeader[locale].Template); template != "" {
+				return template
+			}
+		}
+		locales := make([]string, 0, len(card.I18nHeader))
+		for locale := range card.I18nHeader {
+			locales = append(locales, locale)
+		}
+		sort.Strings(locales)
+		for _, locale := range locales {
+			if template := strings.TrimSpace(card.I18nHeader[locale].Template); template != "" {
+				return template
+			}
+		}
+	}
+	return "blue"
+}
+
 // cardTitle 卡片标题：header.title（文本对象）/ i18n_header / 旧格式根级 title 字符串
 func cardTitle(card map[string]any) string {
 	if t, ok := card["title"].(string); ok && strings.TrimSpace(t) != "" {
@@ -615,6 +647,10 @@ func renderCardElement(el map[string]any) string {
 		return "---"
 	case "table":
 		return renderCardTable(el)
+	case "media":
+		key, _ := el["file_key"].(string)
+		name, _ := el["file_name"].(string)
+		return fileMarkdown(key, name, "视频文件")
 	case "img", "image":
 		key, _ := el["img_key"].(string)
 		if key == "" {
@@ -636,7 +672,11 @@ func renderCardElement(el map[string]any) string {
 		return strings.Join(parts, " ")
 	case "chart":
 		return "[图表]"
-	case "button", "action", "select_static", "multi_select_static", "select_person", "multi_select_person",
+	case "button":
+		return renderCardDocumentButton(el)
+	case "action":
+		return joinBlocks(el["actions"])
+	case "select_static", "multi_select_static", "select_person", "multi_select_person",
 		"overflow", "date_picker", "picker_time", "picker_datetime", "input", "checker":
 		return "" // 交互组件里的文字忽略
 	}

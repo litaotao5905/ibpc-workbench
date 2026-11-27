@@ -110,6 +110,15 @@ func (s *WorkbenchService) actorClientFor(openID string) (*feishu.Client, error)
 	return ac, nil
 }
 
+// actorIMFor 使用独立的个人令牌拉取话题，同时保留消息解析所需的项目人员信息。
+func (s *WorkbenchService) actorIMFor(openID string) (*feishu.IMService, error) {
+	client, err := s.actorClientFor(openID)
+	if err != nil {
+		return nil, err
+	}
+	return s.imService.WithClient(client), nil
+}
+
 func (s *WorkbenchService) clearActorClient(openID string) {
 	s.actorClientsMu.Lock()
 	defer s.actorClientsMu.Unlock()

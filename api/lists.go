@@ -15,13 +15,26 @@ import (
 // listSyncWait 手工同步 ?wait=1 时最多等待的时长
 const listSyncWait = 60 * time.Second
 
+func (h *Handler) requireListManager(w http.ResponseWriter, r *http.Request) (*model.WorkbenchUser, bool) {
+	if h.project != nil {
+		return h.requireAdmin(w, r)
+	}
+	u := userFrom(r)
+	if !service.CanManageProject(h.svc.GetProject("default"), u) {
+		h.error(w, http.StatusForbidden, "需要管理员权限")
+		return nil, false
+	}
+	return u, true
+}
+
 // handleLists GET 清单定义列表（登录用户）；POST 新增（管理员）
 func (h *Handler) handleLists(w http.ResponseWriter, r *http.Request) {
 	switch r.Method {
 	case http.MethodGet:
 		user := userFrom(r)
 		if r.URL.Query().Get("manage") == "1" {
-			if _, ok := h.requireAdmin(w, r); !ok {
+			w.Header().Set("Cache-Control", "private, no-store")
+			if _, ok := h.requireListManager(w, r); !ok {
 				return
 			}
 			h.json(w, http.StatusOK, map[string]interface{}{"code": 0, "data": map[string]interface{}{"lists": h.svc.ListDefs()}})
@@ -34,7 +47,7 @@ func (h *Handler) handleLists(w http.ResponseWriter, r *http.Request) {
 		}
 		h.json(w, http.StatusOK, map[string]interface{}{"code": 0, "data": map[string]interface{}{"lists": defs}})
 	case http.MethodPost:
-		u, ok := h.requireAdmin(w, r)
+		u, ok := h.requireListManager(w, r)
 		if !ok {
 			return
 		}
@@ -76,7 +89,7 @@ func (h *Handler) handleListsReorder(w http.ResponseWriter, r *http.Request) {
 		h.error(w, http.StatusMethodNotAllowed, "Method not allowed")
 		return
 	}
-	if _, ok := h.requireAdmin(w, r); !ok {
+	if _, ok := h.requireListManager(w, r); !ok {
 		return
 	}
 	var req struct {
@@ -291,7 +304,7 @@ func (h *Handler) handleListDef(w http.ResponseWriter, r *http.Request, id strin
 		}
 		h.json(w, http.StatusOK, map[string]interface{}{"code": 0, "data": map[string]interface{}{"list": def}})
 	case http.MethodPut:
-		u, ok := h.requireAdmin(w, r)
+		u, ok := h.requireListManager(w, r)
 		if !ok {
 			return
 		}
@@ -307,7 +320,7 @@ func (h *Handler) handleListDef(w http.ResponseWriter, r *http.Request, id strin
 		}
 		h.json(w, http.StatusOK, map[string]interface{}{"code": 0, "msg": "清单已保存", "data": map[string]interface{}{"list": d}})
 	case http.MethodDelete:
-		if _, ok := h.requireAdmin(w, r); !ok {
+		if _, ok := h.requireListManager(w, r); !ok {
 			return
 		}
 		if err := h.svc.DeleteList(id); err != nil {

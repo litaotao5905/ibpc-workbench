@@ -118,6 +118,8 @@ func main() {
 
 	ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
 	defer stop()
+	server.RegisterOnShutdown(workbenchSvc.CloseEventStreams)
+	workbenchSvc.StartFeishuEvents(ctx)
 
 	// 每次重启服务强制刷新飞书多维表格字段定义与开发项 (用户规范要求)
 	go workbenchSvc.ForceStartupSync()

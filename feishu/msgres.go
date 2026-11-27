@@ -34,7 +34,7 @@ var resRefRe = regexp.MustCompile(`feishu-res://(image|file)/([A-Za-z0-9_\-.~]+)
 
 // ValidResourceID 消息 ID / 资源 key 是否只含安全字符
 func ValidResourceID(s string) bool {
-	return resKeyRe.MatchString(s)
+	return s != "." && s != ".." && resKeyRe.MatchString(s)
 }
 
 func resRef(typ, key string) string {

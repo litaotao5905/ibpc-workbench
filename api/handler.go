@@ -153,6 +153,7 @@ func (h *Handler) RegisterRoutes(mux *http.ServeMux) {
 		{"/api/auth/me", (*Handler).handleAuthMe, false},
 		{"/api/auth/logout", (*Handler).handleAuthLogout, false},
 		{"/api/config", (*Handler).handleConfig, false},
+		{"/api/events", (*Handler).handleEvents, false},
 		{"/api/system-config", (*Handler).handleSystemSettings, false},
 		{"/api/personal-config", (*Handler).handlePersonalSettings, false},
 		{"/api/project-config", (*Handler).handleProjectSettings, false},
@@ -169,6 +170,7 @@ func (h *Handler) RegisterRoutes(mux *http.ServeMux) {
 		{"/api/conversation-pins", (*Handler).handleConversationPins, false},
 		{"/api/link-titles", (*Handler).handleLinkTitles, false},
 		{"/api/workspace/browse", (*Handler).handleWorkspaceBrowse, false},
+		{"/api/workspace/resolve", (*Handler).handleWorkspaceResolve, false},
 		{"/api/workspace/links", (*Handler).handleWorkspaceLinks, false},
 		{"/api/workspace/links/remove", (*Handler).handleWorkspaceLinkRemove, false},
 		{"/api/workspace/copy", (*Handler).handleWorkspaceCopy, false},
@@ -182,6 +184,9 @@ func (h *Handler) RegisterRoutes(mux *http.ServeMux) {
 		{"/api/projects/global-links", (*Handler).handleProjectGlobalLinkAdd, false},
 		{"/api/projects/global-links/remove", (*Handler).handleProjectGlobalLinkRemove, false},
 		{"/api/project-users", (*Handler).handleProjectUsers, false},
+		{"/api/comm-chats", (*Handler).handleCommChats, false},
+		{"/api/comm-chats/", (*Handler).handleCommChats, false},
+		{"/api/feishu/bot-chats", (*Handler).handleBotChats, false},
 		{"/api/feishu/chats", (*Handler).handleFeishuChats, false},
 		{"/api/lists-reorder", (*Handler).handleListsReorder, false},
 		// 个人中心 · 项目配置：我的提示词 / 我的 Skill（按项目，X-Workbench-Project 指定）、跨项目复制开发机与 Git
@@ -384,6 +389,11 @@ func (h *Handler) guard(next http.HandlerFunc, public bool) http.HandlerFunc {
 		if (r.Method == http.MethodPost && listAction == "records") || ((r.Method == http.MethodGet || r.Method == http.MethodHead) && r.URL.Query().Get("preview") == "1") {
 			_ = http.NewResponseController(w).SetWriteDeadline(time.Now().Add(syncWriteTimeout))
 		}
+		// 链接解析使用独立的个人飞书客户端。
+		if r.URL.Path == "/api/workspace/resolve" {
+			next(w, r)
+			return
+		}
 		// 配置中心自身不访问飞书，只转调其他接口（被转调的接口各自按需加锁），这里不能先占飞书令牌锁，否则转调会死锁
 		if strings.HasPrefix(r.URL.Path, "/api/memory/") || knowledgeRoute(r.URL.Path) {
 			next(w, r)
@@ -412,7 +422,7 @@ func (h *Handler) guard(next http.HandlerFunc, public bool) http.HandlerFunc {
 			next(w, r)
 			return
 		}
-		if isLocalRead(r) || isMediaRead(r) || ((r.Method == http.MethodGet || r.Method == http.MethodHead) && strings.HasPrefix(r.URL.Path, "/api/project-background/")) || (r.Method == http.MethodPost && r.URL.Path == "/api/feishu/auth/token") {
+		if r.URL.Path == "/api/events" || r.URL.Path == "/api/feishu/bot-chats" || r.URL.Path == "/api/comm-chats" || strings.HasPrefix(r.URL.Path, "/api/comm-chats/") || isLocalRead(r) || isMediaRead(r) || ((r.Method == http.MethodGet || r.Method == http.MethodHead) && strings.HasPrefix(r.URL.Path, "/api/project-background/")) || (r.Method == http.MethodPost && r.URL.Path == "/api/feishu/auth/token") {
 			next(w, r)
 			return
 		}
@@ -847,13 +857,14 @@ func (h *Handler) handleConversationsList(w http.ResponseWriter, r *http.Request
 		return
 	}
 
+	respond := func(convs []*model.Conversation) {
+		visible := h.visibleConversations(r, convs)
+		h.svc.BackfillConversationCreators(visible, userFrom(r).OpenID)
+		h.json(w, http.StatusOK, map[string]interface{}{"code": 0, "data": visible})
+	}
 	taskID := strings.TrimSpace(r.URL.Query().Get("task_id"))
 	if taskID == "general" || taskID == "none" {
-		convs := h.svc.GetGeneralConversations()
-		h.json(w, http.StatusOK, map[string]interface{}{
-			"code": 0,
-			"data": h.visibleConversations(r, convs),
-		})
+		respond(h.svc.GetGeneralConversations())
 		return
 	}
 
@@ -862,19 +873,11 @@ func (h *Handler) handleConversationsList(w http.ResponseWriter, r *http.Request
 		listID, recordID = model.DevListID, model.DevRecordID(taskID)
 	}
 	if listID != "" && recordID != "" {
-		convs := h.svc.GetSourceConversations(listID, recordID)
-		h.json(w, http.StatusOK, map[string]interface{}{
-			"code": 0,
-			"data": h.visibleConversations(r, convs),
-		})
+		respond(h.svc.GetSourceConversations(listID, recordID))
 		return
 	}
 
-	allConvs := h.svc.GetAllConversations()
-	h.json(w, http.StatusOK, map[string]interface{}{
-		"code": 0,
-		"data": h.visibleConversations(r, allConvs),
-	})
+	respond(h.svc.GetAllConversations())
 }
 
 func (h *Handler) handleConversationSearch(w http.ResponseWriter, r *http.Request) {
@@ -990,7 +993,13 @@ func (h *Handler) handleConversations(w http.ResponseWriter, r *http.Request) {
 			h.error(w, http.StatusNotFound, "飞书话题已被删除")
 			return
 		}
-		msgs, syncing := h.svc.GetConversationMessages(convID, openID)
+		var msgs []*model.Message
+		var syncing bool
+		if r.URL.Query().Get("cached") == "1" {
+			msgs = h.svc.GetCachedConversationMessages(convID)
+		} else {
+			msgs, syncing = h.svc.GetConversationMessages(convID, openID)
+		}
 		h.json(w, http.StatusOK, map[string]interface{}{
 			"code":    0,
 			"data":    msgs,

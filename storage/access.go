@@ -41,6 +41,9 @@ func (s *Store) ensureMapsLocked() {
 	if s.data.DevDocs == nil {
 		s.data.DevDocs = map[string]*model.DevDocRecord{}
 	}
+	if s.data.CommPins == nil {
+		s.data.CommPins = map[string]map[string][]model.UserCommPin{}
+	}
 }
 
 // ensureSeedLocked 保证种子管理员存在且角色为 admin，并把已停用的旧 ID 从管理员降为成员。

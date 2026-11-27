@@ -24,12 +24,13 @@ var ErrConversationNotFound = errors.New("会话不存在")
 const defaultStatusField = "状态"
 
 type StoreData struct {
-	UserAuth      *model.FeishuUserAuth            `json:"user_auth,omitempty"`     // 旧版单槽；仍写入最近一次个人令牌，供兼容读取
-	UserAuths     map[string]*model.FeishuUserAuth `json:"user_auths,omitempty"`    // 按 open_id 保存的个人 user_access_token
-	Users         map[string]*model.WorkbenchUser  `json:"users,omitempty"`         // 工作台登录成员（admin / member）
-	RemovedUsers  map[string]time.Time             `json:"removed_users,omitempty"` // 被管理员显式移除的 open_id（禁止自动重新加入，管理员手动重新添加后解除）
-	Sessions      map[string]*model.Session        `json:"sessions,omitempty"`      // 登录会话，key 为 cookie 中的会话 ID
-	BitableFields []model.BitableField             `json:"bitable_fields"`
+	SenderProfiles map[string]SenderProfile         `json:"sender_profiles,omitempty"`
+	UserAuth       *model.FeishuUserAuth            `json:"user_auth,omitempty"`     // 旧版单槽；仍写入最近一次个人令牌，供兼容读取
+	UserAuths      map[string]*model.FeishuUserAuth `json:"user_auths,omitempty"`    // 按 open_id 保存的个人 user_access_token
+	Users          map[string]*model.WorkbenchUser  `json:"users,omitempty"`         // 工作台登录成员（admin / member）
+	RemovedUsers   map[string]time.Time             `json:"removed_users,omitempty"` // 被管理员显式移除的 open_id（禁止自动重新加入，管理员手动重新添加后解除）
+	Sessions       map[string]*model.Session        `json:"sessions,omitempty"`      // 登录会话，key 为 cookie 中的会话 ID
+	BitableFields  []model.BitableField             `json:"bitable_fields"`
 	// Tasks 旧版开发清单任务：只在加载时迁移进 ListCaches["dev"] 后清空，不再写入
 	Tasks          map[string]*model.Task           `json:"tasks,omitempty"`
 	Conversations  map[string]*model.Conversation   `json:"conversations"`
@@ -67,6 +68,11 @@ type StoreData struct {
 	ConfigChanges []model.ConfigChange `json:"config_changes,omitempty"`
 	// ConversationSnapshots 发起会话瞬间捕获的条目字段 JSON 证据快照（key=conversation_id）
 	ConversationSnapshots map[string]*model.ConversationSnapshot `json:"conversation_snapshots,omitempty"`
+	// CommPins 每个人在每个项目里要显示的沟通群：project_id → open_id → 按保存顺序排列。
+	// 只跟登录人走，不写进项目公共配置，管理员不能替别人改。
+	CommPins map[string]map[string][]model.UserCommPin `json:"comm_pins,omitempty"`
+	// CommDefaultReads tracks reads before a user saves a personal list.
+	CommDefaultReads map[string]map[string]map[string]time.Time `json:"comm_default_reads,omitempty"`
 }
 
 // Store 本地 JSON 持久化存储。
@@ -815,6 +821,12 @@ func (s *Store) restoreMessagesLocked(convID string, previous []*model.Message, 
 // 按 FeishuMsgID 去重（远端版本优先），保留本地没有 FeishuMsgID 的消息（系统通知、模拟回复、发送失败兜底等）
 // 以及远端本次未返回的本地消息，最终按 CreatedAt 排序。返回合并后的副本。
 func (s *Store) MergeConversationMessages(convID string, remote []*model.Message) ([]*model.Message, error) {
+	merged, _, err := s.MergeConversationMessagesWithChange(convID, remote, false)
+	return merged, err
+}
+
+// MergeConversationMessagesWithChange 返回最近一条有变更的消息 ID。事件入库时只给新增消息标未读。
+func (s *Store) MergeConversationMessagesWithChange(convID string, remote []*model.Message, fromEvent bool) ([]*model.Message, string, error) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
 
@@ -854,15 +866,44 @@ func (s *Store) MergeConversationMessages(convID string, remote []*model.Message
 		cp.CreatedAt = cp.CreatedAt.Truncate(time.Millisecond)
 		merged = append(merged, cp)
 	}
+	// 同一毫秒的消息按本地顺序保留，避免增量页与全量页的顺序差异触发落盘。
+	localOrder := make(map[string]int, len(local))
+	for i, m := range local {
+		if m != nil {
+			localOrder[m.ID] = i + 1
+		}
+	}
 	sort.SliceStable(merged, func(i, j int) bool {
-		return merged[i].CreatedAt.Before(merged[j].CreatedAt)
+		left, right := merged[i], merged[j]
+		if !left.CreatedAt.Equal(right.CreatedAt) {
+			return left.CreatedAt.Before(right.CreatedAt)
+		}
+		return localOrder[left.ID] > 0 && (localOrder[right.ID] == 0 || localOrder[left.ID] < localOrder[right.ID])
 	})
 
-	old := local
-	var oldConv *model.Conversation
-	s.data.Messages[convID] = merged
-	if c, ok := s.data.Conversations[convID]; ok {
-		oldConv = c
+	var changedID string
+	var added bool
+	var localRemoteAt time.Time
+	for _, m := range local {
+		if m != nil && m.FeishuMsgID != "" && m.CreatedAt.After(localRemoteAt) {
+			localRemoteAt = m.CreatedAt
+		}
+	}
+	messagesChanged := len(merged) != len(local)
+	for i, m := range merged {
+		if i >= len(local) || !sameStoredMessage(local[i], m) {
+			messagesChanged = true
+		}
+		pos := localOrder[m.ID]
+		if pos == 0 || !sameStoredMessage(local[pos-1], m) {
+			changedID = m.ID
+			added = added || pos == 0 && m.FeishuMsgID != ""
+		}
+	}
+
+	oldConv := s.data.Conversations[convID]
+	convChanged := false
+	if c := oldConv; c != nil {
 		updated := cloneConversation(c)
 		updated.MessageCount = len(merged)
 		if len(merged) > 0 {
@@ -878,14 +919,54 @@ func (s *Store) MergeConversationMessages(convID string, remote []*model.Message
 				break
 			}
 		}
-		updated.HasNew = false
-		s.data.Conversations[convID] = updated
+		updated.HasNew = fromEvent && (c.HasNew || added)
+		// 旧会话首次遇到推送时保留原来的历史游标，避免漏掉断线期间的消息。
+		if fromEvent && added && updated.HistoryCursorMS == 0 && !c.HistoryPending {
+			if localRemoteAt.IsZero() || c.RemoteLatestMsgID == "" {
+				updated.HistoryPending = true
+			} else {
+				updated.HistoryCursorMS = localRemoteAt.UnixMilli()
+			}
+		} else if !fromEvent && len(remoteIdx) > 0 && (c.HistoryPending || c.HistoryCursorMS != 0) {
+			updated.HistoryPending = false
+			for _, m := range remote {
+				if m != nil && (m.ID != "" || m.FeishuMsgID != "") && !m.CreatedAt.IsZero() {
+					updated.HistoryCursorMS = max(updated.HistoryCursorMS, m.CreatedAt.UnixMilli())
+				}
+			}
+		}
+		convChanged = updated.MessageCount != c.MessageCount ||
+			!updated.LastMessageAt.Equal(c.LastMessageAt) ||
+			updated.RemoteLatestMsgID != c.RemoteLatestMsgID ||
+			!updated.RemoteLatestAt.Equal(c.RemoteLatestAt) || updated.HasNew != c.HasNew ||
+			updated.HistoryPending != c.HistoryPending || updated.HistoryCursorMS != c.HistoryCursorMS
+		if convChanged {
+			s.data.Conversations[convID] = updated
+		}
+	}
+	if !messagesChanged && !convChanged {
+		return cloneMessages(local), "", nil
+	}
+	if messagesChanged {
+		s.data.Messages[convID] = merged
 	}
 	if err := s.save(); err != nil {
-		s.restoreMessagesLocked(convID, old, existed, oldConv)
-		return cloneMessages(old), err
+		s.restoreMessagesLocked(convID, local, existed, oldConv)
+		return cloneMessages(local), "", err
 	}
-	return cloneMessages(merged), nil
+	return cloneMessages(merged), changedID, nil
+}
+
+func sameStoredMessage(a, b *model.Message) bool {
+	if a == nil || b == nil {
+		return a == b
+	}
+	left, right := *a, *b
+	if !left.CreatedAt.Equal(right.CreatedAt) {
+		return false
+	}
+	left.CreatedAt, right.CreatedAt = time.Time{}, time.Time{}
+	return left == right
 }
 
 // ClearConversationNew 清除会话的「有新消息」标记（打开会话时调用）；本来就没有标记时不落盘

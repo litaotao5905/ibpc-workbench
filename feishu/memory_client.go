@@ -12,7 +12,15 @@ import (
 // CloneForMemoryActor binds the existing personal-token flow to the memory
 // operation's lifetime, including body reads and OAuth refresh requests.
 func (c *Client) CloneForMemoryActor(ctx context.Context, auth *model.FeishuUserAuth) *Client {
+	return c.CloneForRequest(ctx, auth)
+}
+
+// CloneForRequest applies a request deadline to API calls and token refreshes.
+func (c *Client) CloneForRequest(ctx context.Context, auth *model.FeishuUserAuth) *Client {
 	actor := c.CloneForActor(auth)
+	c.tokenMu.RLock()
+	actor.tenantToken, actor.tokenExpiry = c.tenantToken, c.tokenExpiry
+	c.tokenMu.RUnlock()
 	client := *actor.httpClient
 	transport := client.Transport
 	if transport == nil {

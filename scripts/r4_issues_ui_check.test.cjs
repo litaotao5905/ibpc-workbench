@@ -269,8 +269,8 @@ test('20261119089: New conversation dispatch activates waiting card across 0-mes
 });
 
 test('HTML & CSS wiring and cache-bust version tags', () => {
-  assert.match(html, /\/style\.css\?v=20261126bridge1/);
-  assert.match(html, /\/app\.js\?v=20261126bridge1/);
+  assert.match(html, /\/style\.css\?v=20261127ws1/);
+  assert.match(html, /\/app\.js\?v=20261127ws1/);
   assert.match(html, /\/insights\.js\?v=20261125v7/);
   for (const id of ['glStatusTabs', 'glBtnFilter', 'glFilterBadge', 'glFilterPop', 'glActiveFilters', 'glAssistWelcome']) {
     assert.ok(html.includes(`id="${id}"`), `missing #${id} in web/index.html`);
@@ -421,6 +421,8 @@ test('20261124115: personal project workspace shares changes across both entry p
   const toasts = [];
   const node = () => ({ innerHTML: '', classList: { toggle() {} }, querySelector: () => null });
   const nodes = Object.fromEntries(['workspacePanel', 'wsPicker', 'pcSubWorkspace', 'pcWorkspaceGlobal', 'pcWorkspacePersonal', 'pcWorkspaceAdd'].map(id => [id, node()]));
+  const linkForm = { elements: { url: { value: '' } }, querySelector: () => null };
+  nodes.wsPicker.querySelector = selector => selector === '[data-ws-link-form]' ? linkForm : null;
   nodes.pcWorkspaceAdd.addEventListener = (type, fn) => { listeners.addWorkspace = fn; };
   const ctx = vm.createContext({
     state,
@@ -433,6 +435,7 @@ test('20261124115: personal project workspace shares changes across both entry p
     devItemOf: t => ({ list_id: 'dev', record_id: t.id, title: t.title }),
     el: { viewSettings: { querySelector: () => ({ dataset: { tab: 'projectCfg' } }) }, btnSaveAllSettings: {} },
     bindProjectCredentials() {},
+    resetCommChats() {},
     pcCopyDevProfile() {},
     showToast(message, type) { if (type === 'error') toasts.push(message); },
     document: {
@@ -547,4 +550,164 @@ test('20261124115: personal project workspace shares changes across both entry p
   await flush();
   assert.doesNotMatch(panel.innerHTML, /项目共享目录|personal1/);
   assert.match(panel.innerHTML, new RegExp(folder.token));
+});
+
+test('会话推送合并在途刷新，断线后恢复快速轮询', async () => {
+  const messageLoads = [];
+  const listLoads = [];
+  const listeners = new Map();
+  let now = 100000;
+  let finishLoad;
+  class FakeEventSource {
+    constructor(url) {
+      assert.equal(url, '/api/events');
+    }
+    addEventListener(type, listener) {
+      listeners.set(type, data => listener({ type, data: JSON.stringify(data) }));
+    }
+  }
+  const ctx = vm.createContext({
+    state: { currentProject: { id: 'project_a' }, currentView: 'conversations', selectedConvId: 'conv_a' },
+    EventSource: FakeEventSource,
+    WS: { tab: 'detail' },
+    document: { hidden: false },
+    Date: { now: () => now },
+    MSG_POLL_SSE_INTERVAL: 30000,
+    MSG_POLL_INTERVAL: 5000,
+    MSG_POLL_FAST_INTERVAL: 2000,
+    fetchConversationMessages: (...args) => {
+      messageLoads.push(args);
+      return new Promise(resolve => { finishLoad = resolve; });
+    },
+    pollConversationList: push => listLoads.push(push),
+  });
+  vm.runInContext(extractSlice('const activeMessageLoads', 'async function fetchConversationMessages'), ctx);
+  vm.runInContext(extractSlice('function sanitizeMessageContent', '// 格式化消息内容'), ctx);
+  vm.runInContext(extractSlice('const BOT_CARD_STATUS', 'function botCardHTML'), ctx);
+  vm.runInContext(extractSlice('function connectWorkbenchEvents', '// 每 30 秒拉一次会话列表'), ctx);
+
+  ctx.connectWorkbenchEvents();
+  ctx.state.eventSource.onopen();
+  listeners.get('status')({ ready: true });
+  listeners.get('message')({ project_id: 'project_b', conv_id: 'conv_a' });
+  listeners.get('message')({ project_id: 'project_a', conv_id: 'conv_a' });
+  listeners.get('message')({ project_id: 'project_a', conv_id: 'conv_a' });
+  assert.deepEqual(messageLoads, [['conv_a', true, 'project_a', false]]);
+  finishLoad();
+  await new Promise(resolve => setImmediate(resolve));
+  assert.deepEqual(messageLoads[1], ['conv_a', true, 'project_a', true]);
+  finishLoad();
+  await new Promise(resolve => setImmediate(resolve));
+
+  listeners.get('conv_list')({ project_id: 'project_a' });
+  listeners.get('message')({ project_id: 'project_a', conv_id: 'conv_b' });
+  assert.deepEqual(listLoads, [true, true, true]);
+
+  const firstPoll = ctx.pollActiveConversation();
+  finishLoad();
+  await firstPoll;
+  now += 5000;
+  await ctx.pollActiveConversation();
+  assert.equal(messageLoads.length, 3);
+  ctx.state.eventSource.onerror();
+  const fallbackPoll = ctx.pollActiveConversation();
+  assert.equal(messageLoads.length, 4);
+  finishLoad();
+  await fallbackPoll;
+
+  ctx.state.waitReply = { convId: 'conv_a' };
+  now += 2000;
+  const fastPoll = ctx.pollActiveConversation();
+  assert.equal(messageLoads.length, 5);
+  finishLoad();
+  await fastPoll;
+});
+
+test('in-place changes to a non-final status card invalidate the signature and rendered window', () => {
+  const card = { feishu_msg_id: 'card', card_template: 'status', content: '**Codex · 运行中**' };
+  const reply = { id: 'reply', content: '正在处理任务' };
+  const messages = [card, reply];
+  const ctx = vm.createContext({
+    state: { messages, sendQueue: [], renderedStart: 0, renderedEnd: messages.length },
+  });
+  vm.runInContext(extractSlice('function messageKey(', '// 机器人「名称 · 状态」卡片'), ctx);
+  vm.runInContext(extractSlice('function messagesSignature(', '// 消息区异常'), ctx);
+  vm.runInContext(extractSlice('function snapshotRendered()', 'function bindHistoryObserver('), ctx);
+
+  const signature = ctx.messagesSignature('conv_a', messages);
+  ctx.snapshotRendered();
+  assert.equal(ctx.renderedRangeStable(), true);
+  card.content = '**✅ Codex · 运行结束**';
+  const completedSignature = ctx.messagesSignature('conv_a', messages);
+  assert.notEqual(completedSignature, signature);
+  assert.equal(ctx.renderedRangeStable(), false);
+
+  ctx.snapshotRendered();
+  card.card_template = 'completed';
+  assert.notEqual(ctx.messagesSignature('conv_a', messages), completedSignature);
+  assert.equal(ctx.renderedRangeStable(), false);
+});
+
+test('bot status cards recognize tool names and only recent pending replies', () => {
+  const now = 1800000000000;
+  const ctx = vm.createContext({ Date: class extends Date { static now() { return now; } } });
+  vm.runInContext(extractSlice('function sanitizeMessageContent', '// 格式化消息内容'), ctx);
+  vm.runInContext(extractSlice('const BOT_CARD_STATUS', 'function botCardHTML'), ctx);
+  const running = '**🤖 Codex · 运行中**\n\n执行任务';
+  const done = '**✅ Codex · 运行结束**';
+  assert.equal(ctx.botCardKind(running), 'running');
+  assert.equal(ctx.botCardKind(done), 'done');
+  assert.equal(ctx.botCardKind('**Claude Code · 运行中**'), 'running');
+  assert.equal(ctx.botCardKind('**Codex · 结果摘要**'), '');
+  assert.equal(ctx.botCardKind('消息正文\n**Codex · 运行中**'), '');
+
+  const card = { sender_type: 'bot', content: running, created_at: new Date(now - 60_000).toISOString() };
+  assert.equal(ctx.hasActiveBotCard([card]), true);
+  assert.equal(ctx.hasActiveBotCard([{ ...card, created_at: new Date(now + 60_000).toISOString() }]), true);
+  assert.equal(ctx.hasActiveBotCard([{ ...card, created_at: new Date(now + 60_001).toISOString() }]), false);
+  assert.equal(ctx.hasActiveBotCard([{ ...card, created_at: new Date(now - 900_001).toISOString() }]), false);
+  assert.equal(ctx.hasActiveBotCard([{ ...card, created_at: 'invalid' }]), false);
+  assert.equal(ctx.hasActiveBotCard([{ ...card, sender_type: 'user' }]), false);
+  for (const content of [done, '**Codex · 运行出错**', '**Codex · 已停止**']) {
+    assert.equal(ctx.hasActiveBotCard([{ ...card, content }]), false);
+  }
+  for (const status of ['排队', '已收到', '启动中', '停止中', '等待后台任务']) {
+    assert.equal(ctx.hasActiveBotCard([{ ...card, content: `**Codex · ${status}**` }]), true);
+  }
+  assert.equal(ctx.hasActiveBotCard([card, ...Array(10).fill({ ...card, content: done })]), false);
+});
+
+test('connected conversation polls active cards at 2s and completed cards at 30s', async () => {
+  let now = 1800000000000;
+  let calls = 0;
+  const card = { sender_type: 'bot', content: '**Codex · 运行中**', created_at: new Date(now + 30_000).toISOString() };
+  const ctx = vm.createContext({
+    state: { currentView: 'conversations', selectedConvId: 'conv_a', eventWSReady: true, messages: [card] },
+    document: { hidden: false },
+    Date: class extends Date { static now() { return now; } },
+    activeMessageLoads: new Map(),
+    activeMessageLoadKey: () => 'conv_a',
+    currentEventProjectID: () => 'project_a',
+    lastMsgPollAt: now,
+    MSG_POLL_FAST_INTERVAL: 2000,
+    MSG_POLL_SSE_INTERVAL: 30000,
+    loadConversationMessages: async () => { calls++; },
+  });
+  vm.runInContext(extractSlice('function sanitizeMessageContent', '// 格式化消息内容'), ctx);
+  vm.runInContext(extractSlice('const BOT_CARD_STATUS', 'function botCardHTML'), ctx);
+  vm.runInContext(extractSlice('async function pollActiveConversation()', '// 每 30 秒拉一次会话列表'), ctx);
+  now += 1000;
+  await ctx.pollActiveConversation();
+  assert.equal(calls, 0);
+  now += 1000;
+  await ctx.pollActiveConversation();
+  assert.equal(calls, 1);
+
+  card.content = '**✅ Codex · 运行结束**';
+  now += 5000;
+  await ctx.pollActiveConversation();
+  assert.equal(calls, 1);
+  now += 25000;
+  await ctx.pollActiveConversation();
+  assert.equal(calls, 2);
 });

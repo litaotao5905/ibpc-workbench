@@ -297,3 +297,68 @@ func TestStore_NoSeedWithoutMock(t *testing.T) {
 		t.Errorf("非 mock 模式不应自动灌入种子数据，实际 %d 条", n)
 	}
 }
+
+func TestStore_MergeConversationMessagesSkipsUnchangedWrite(t *testing.T) {
+	store, dir := newSeededStore(t)
+	const convID = "conv_unchanged"
+	if err := store.AddConversation(&model.Conversation{ID: convID}); err != nil {
+		t.Fatal(err)
+	}
+	at := time.Date(2026, 11, 26, 0, 0, 0, 0, time.UTC)
+	remote := []*model.Message{
+		{ID: "om_first", Content: "第一条", CreatedAt: at},
+		{ID: "om_second", Content: "第二条", CreatedAt: at},
+	}
+	if _, err := store.MergeConversationMessages(convID, remote); err != nil {
+		t.Fatal(err)
+	}
+
+	// 重新打开存储，覆盖 JSON 解码后时间位置可能不同的情况。
+	store, err := NewStore(dir)
+	if err != nil {
+		t.Fatal(err)
+	}
+	old := time.Date(2000, 1, 1, 0, 0, 0, 0, time.UTC)
+	if err := os.Chtimes(store.filePath, old, old); err != nil {
+		t.Fatal(err)
+	}
+	remote[0].CreatedAt = at.In(time.FixedZone("UTC+8", 8*60*60))
+	if _, err := store.MergeConversationMessages(convID, []*model.Message{remote[1], remote[0]}); err != nil {
+		t.Fatal(err)
+	}
+	info, err := os.Stat(store.filePath)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !info.ModTime().Equal(old) {
+		t.Fatalf("相同消息重写了磁盘文件: %v", info.ModTime())
+	}
+
+	remote[0].Content = "第一条已编辑"
+	if _, err := store.MergeConversationMessages(convID, remote); err != nil {
+		t.Fatal(err)
+	}
+	info, err = os.Stat(store.filePath)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if info.ModTime().Equal(old) {
+		t.Fatal("消息编辑后应写入磁盘")
+	}
+	if err := store.UpdateConversationFn(convID, func(c *model.Conversation) { c.HasNew = true }); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Chtimes(store.filePath, old, old); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := store.MergeConversationMessages(convID, remote); err != nil {
+		t.Fatal(err)
+	}
+	info, err = os.Stat(store.filePath)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if info.ModTime().Equal(old) || store.GetConversationByID(convID).HasNew {
+		t.Fatal("消息相同但未读标记变化时仍应写入磁盘")
+	}
+}

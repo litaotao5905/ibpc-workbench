@@ -19,7 +19,7 @@ const oauthAuthorizeURL = "https://accounts.feishu.cn/open-apis/authen/v1/author
 // im:message:readonly、im:chat:read 读群消息与群列表；
 // docx:document 创建私密文档与写入块；docs:permission.setting:write_only 关闭私密文档的链接分享；
 // wiki:wiki:readonly 解析知识库节点内的多维表格链接。
-const OAuthScopes = "offline_access bitable:app bitable:app:readonly im:message im:message.send_as_user im:resource im:message:readonly im:chat:read docx:document docs:permission.setting:write_only wiki:wiki:readonly"
+const OAuthScopes = "offline_access bitable:app bitable:app:readonly im:message im:message.send_as_user im:resource im:message:readonly im:chat:read im:chat.members:read contact:user.base:readonly docx:document docs:permission.setting:write_only wiki:wiki:readonly"
 
 // DevDocOAuthScopes are requested only when a user enables private document updates.
 const DevDocOAuthScopes = "drive:drive.metadata:readonly docs:permission.setting:read docs:permission.member:retrieve"

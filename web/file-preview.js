@@ -11,6 +11,10 @@ function filePreviewKind(file) {
   if (file.kind === 'image') return 'image';
   const ext = file.name?.split('.').pop()?.toLowerCase();
   if (filePreviewImageTypes.has(ext)) return 'image';
+  if (file.url?.startsWith('/api/comm-chats/')) {
+    if (['pdf', 'docx', 'xlsx', 'xls', 'xlsm', 'csv'].includes(ext)) return ['xls', 'xlsm', 'csv'].includes(ext) ? 'xlsx' : ext;
+    if (filePreviewTextTypes.has(ext)) return 'text';
+  }
   return '';
 }
 
@@ -35,7 +39,7 @@ function filePreviewURL(file, preview) {
     url = new URL('/api/media-proxy', location.origin);
     url.searchParams.set('url', 'https://open.feishu.cn/open-apis/drive/v1/files/' + token + '/download');
     url.searchParams.set('name', file.name);
-  } else if (target.origin !== location.origin || !(target.pathname.startsWith('/api/conversations/') || target.pathname.startsWith('/api/project-background/'))) {
+  } else if (target.origin !== location.origin || !(target.pathname.startsWith('/api/conversations/') || target.pathname.startsWith('/api/project-background/') || target.pathname.startsWith('/api/comm-chats/'))) {
     return '';
   }
   if (preview) url.searchParams.set('preview', '1');
