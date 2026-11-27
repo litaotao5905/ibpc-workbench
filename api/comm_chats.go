@@ -13,10 +13,18 @@ import (
 	"ibpc-workbench/service"
 )
 
+func commAuthError(err error) bool {
+	return errors.Is(err, service.ErrViewerAuthRequired) || isUserAuthError(err) || feishu.IsMissingScopeError(err)
+}
+
 func (h *Handler) writeCommErr(w http.ResponseWriter, err error) {
 	switch {
 	case errors.Is(err, service.ErrCommChatNotFound):
 		h.error(w, http.StatusNotFound, err.Error())
+	case errors.Is(err, service.ErrViewerAuthRequired):
+		h.json(w, http.StatusUnauthorized, authErrorBody(errors.New("请先完成飞书个人授权，再读取沟通群")))
+	case commAuthError(err):
+		h.serviceError(w, http.StatusBadGateway, "", err)
 	case errors.Is(err, service.ErrNotChatMember):
 		h.error(w, http.StatusForbidden, "当前账号不在该飞书沟通群")
 	case errors.Is(err, service.ErrCommChatCollab), errors.Is(err, service.ErrCommChatID):
@@ -49,7 +57,21 @@ func (h *Handler) handleCommChats(w http.ResponseWriter, r *http.Request) {
 				h.writeCommErr(w, err)
 				return
 			}
-			h.json(w, http.StatusOK, map[string]any{"code": 0, "data": chats})
+			syncMode := r.URL.Query().Get("sync")
+			if syncMode != "" {
+				for i := range chats {
+					chat := &chats[i]
+					if chat.InChat && r.Context().Err() == nil {
+						if err := h.svc.RefreshCommChat(chat.ChatID, syncMode == "force", openID); err == nil {
+							chat.Unread = h.svc.CommChatUnread(pid, openID, chat.ChatID)
+						} else if commAuthError(err) {
+							h.writeCommErr(w, err)
+							return
+						}
+					}
+				}
+			}
+			h.json(w, http.StatusOK, map[string]any{"code": 0, "data": chats, "defaults": h.svc.CommChatDefaults(pid)})
 		case http.MethodPut:
 			var body struct {
 				Chats []model.CommChat `json:"chats"`
@@ -74,7 +96,7 @@ func (h *Handler) handleCommChats(w http.ResponseWriter, r *http.Request) {
 			h.error(w, http.StatusMethodNotAllowed, "请求方法不受支持")
 			return
 		}
-		chats, err := h.svc.ListCommCandidates(openID, h.checkChatMember)
+		chats, err := h.svc.ListCommCandidates(openID, strings.TrimSpace(r.URL.Query().Get("q")))
 		if err != nil {
 			h.writeCommErr(w, err)
 			return
@@ -116,17 +138,24 @@ func (h *Handler) handleCommChats(w http.ResponseWriter, r *http.Request) {
 
 	q := r.URL.Query()
 	if len(parts) == 2 {
-		page, err := h.svc.CommChatMessages(chatID, q.Get("cursor"), q.Get("files_only") == "1", q.Get("refresh") == "1")
+		page, err := h.svc.CommChatMessages(chatID, q.Get("cursor"), q.Get("files_only") == "1", q.Get("refresh") == "1", openID)
 		if err != nil {
-			h.serviceError(w, http.StatusBadGateway, "读取沟通群消息失败：", err)
+			if commAuthError(err) {
+				h.writeCommErr(w, err)
+			} else {
+				h.serviceError(w, http.StatusBadGateway, "读取沟通群消息失败：", err)
+			}
 			return
 		}
+		page.Unread = h.svc.CommChatUnread(pid, openID, chatID)
 		h.json(w, http.StatusOK, map[string]any{"code": 0, "data": page})
 		return
 	}
-	res, err := h.svc.CommChatResource(chatID, parts[2], parts[4], q.Get("type"))
+	res, err := h.svc.CommChatResource(chatID, parts[2], parts[4], q.Get("type"), openID)
 	if err != nil {
 		switch {
+		case commAuthError(err):
+			h.writeCommErr(w, err)
 		case errors.Is(err, service.ErrResourceBadRequest):
 			h.error(w, http.StatusBadRequest, err.Error())
 		case errors.Is(err, service.ErrResourceNotFound):

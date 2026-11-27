@@ -170,6 +170,7 @@ func (h *Handler) RegisterRoutes(mux *http.ServeMux) {
 		{"/api/conversation-pins", (*Handler).handleConversationPins, false},
 		{"/api/link-titles", (*Handler).handleLinkTitles, false},
 		{"/api/workspace/browse", (*Handler).handleWorkspaceBrowse, false},
+		{"/api/workspace/resolve", (*Handler).handleWorkspaceResolve, false},
 		{"/api/workspace/links", (*Handler).handleWorkspaceLinks, false},
 		{"/api/workspace/links/remove", (*Handler).handleWorkspaceLinkRemove, false},
 		{"/api/workspace/copy", (*Handler).handleWorkspaceCopy, false},
@@ -387,6 +388,11 @@ func (h *Handler) guard(next http.HandlerFunc, public bool) http.HandlerFunc {
 		}
 		if (r.Method == http.MethodPost && listAction == "records") || ((r.Method == http.MethodGet || r.Method == http.MethodHead) && r.URL.Query().Get("preview") == "1") {
 			_ = http.NewResponseController(w).SetWriteDeadline(time.Now().Add(syncWriteTimeout))
+		}
+		// 链接解析使用独立的个人飞书客户端。
+		if r.URL.Path == "/api/workspace/resolve" {
+			next(w, r)
+			return
 		}
 		// 配置中心自身不访问飞书，只转调其他接口（被转调的接口各自按需加锁），这里不能先占飞书令牌锁，否则转调会死锁
 		if strings.HasPrefix(r.URL.Path, "/api/memory/") || knowledgeRoute(r.URL.Path) {
@@ -851,13 +857,14 @@ func (h *Handler) handleConversationsList(w http.ResponseWriter, r *http.Request
 		return
 	}
 
+	respond := func(convs []*model.Conversation) {
+		visible := h.visibleConversations(r, convs)
+		h.svc.BackfillConversationCreators(visible, userFrom(r).OpenID)
+		h.json(w, http.StatusOK, map[string]interface{}{"code": 0, "data": visible})
+	}
 	taskID := strings.TrimSpace(r.URL.Query().Get("task_id"))
 	if taskID == "general" || taskID == "none" {
-		convs := h.svc.GetGeneralConversations()
-		h.json(w, http.StatusOK, map[string]interface{}{
-			"code": 0,
-			"data": h.visibleConversations(r, convs),
-		})
+		respond(h.svc.GetGeneralConversations())
 		return
 	}
 
@@ -866,19 +873,11 @@ func (h *Handler) handleConversationsList(w http.ResponseWriter, r *http.Request
 		listID, recordID = model.DevListID, model.DevRecordID(taskID)
 	}
 	if listID != "" && recordID != "" {
-		convs := h.svc.GetSourceConversations(listID, recordID)
-		h.json(w, http.StatusOK, map[string]interface{}{
-			"code": 0,
-			"data": h.visibleConversations(r, convs),
-		})
+		respond(h.svc.GetSourceConversations(listID, recordID))
 		return
 	}
 
-	allConvs := h.svc.GetAllConversations()
-	h.json(w, http.StatusOK, map[string]interface{}{
-		"code": 0,
-		"data": h.visibleConversations(r, allConvs),
-	})
+	respond(h.svc.GetAllConversations())
 }
 
 func (h *Handler) handleConversationSearch(w http.ResponseWriter, r *http.Request) {

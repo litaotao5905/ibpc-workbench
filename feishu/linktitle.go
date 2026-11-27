@@ -22,7 +22,7 @@ var linkPathKinds = map[string]string{
 // ParseFeishuLink 识别飞书域名下的文档 / 表格 / 多维表格 / 知识库 / 云盘文件 / 文件夹链接
 func ParseFeishuLink(raw string) (FeishuLink, bool) {
 	u, err := url.Parse(strings.TrimSpace(raw))
-	if err != nil || (u.Scheme != "http" && u.Scheme != "https") {
+	if err != nil || u.User != nil || u.Port() != "" || (u.Scheme != "http" && u.Scheme != "https") {
 		return FeishuLink{}, false
 	}
 	h := strings.ToLower(u.Hostname())

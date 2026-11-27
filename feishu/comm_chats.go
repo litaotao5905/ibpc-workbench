@@ -4,6 +4,7 @@ import (
 	"errors"
 	"fmt"
 	"net/url"
+	"regexp"
 	"strconv"
 	"strings"
 
@@ -26,11 +27,19 @@ func (s *IMService) ListBotChats() ([]ChatInfo, error) {
 }
 
 func (s *IMService) FetchChatMessages(chatID, pageToken string, pageSize int) ([]model.CommChatMessage, bool, string, error) {
+	return s.fetchChatMessages(chatID, pageToken, pageSize, s.client.DoTenantRequest)
+}
+
+func (s *IMService) FetchChatMessagesAsUser(chatID, pageToken string, pageSize int) ([]model.CommChatMessage, bool, string, error) {
+	return s.fetchChatMessages(chatID, pageToken, pageSize, s.client.DoUserRequest)
+}
+
+func (s *IMService) fetchChatMessages(chatID, pageToken string, pageSize int, request func(string, string, any) ([]byte, error)) ([]model.CommChatMessage, bool, string, error) {
 	q := url.Values{
 		"container_id_type": {"chat"}, "container_id": {chatID},
 		"sort_type": {"ByCreateTimeDesc"}, "page_size": {strconv.Itoa(pageSize)},
 	}
-	items, more, next, err := fetchMessagePage(q, pageToken, s.client.DoTenantRequest)
+	items, more, next, err := fetchMessagePage(q, pageToken, request)
 	if err != nil {
 		return nil, false, "", err
 	}
@@ -41,13 +50,33 @@ func (s *IMService) FetchChatMessages(chatID, pageToken string, pageSize int) ([
 		}
 		msg := s.parseFeishuMessage(item)
 		if item.MsgType == "merge_forward" {
-			if details, err := fetchMessageItems(item.MessageID, s.client.DoTenantRequest); err == nil {
+			if details, err := fetchMessageItems(item.MessageID, request); err == nil {
 				msg.Content = s.renderMergeForwardItems(item.MessageID, details)
 			}
 		}
 		messages = append(messages, NewCommChatMessage(chatID, msg))
 	}
 	return messages, more, next, nil
+}
+
+var (
+	commParagraphStart = regexp.MustCompile("(?i)^<p(?:\\s[^<>]*)?>")
+	commParagraphEnd   = regexp.MustCompile("(?i)</p>$")
+	commParagraphBreak = regexp.MustCompile("(?i)</p>\\s*<p(?:\\s[^<>]*)?>")
+	commLineBreak      = regexp.MustCompile("(?i)<br\\s*/?>")
+)
+
+// Feishu text and post normally produce Markdown. Some rich payloads still
+// contain paragraph wrappers. Leave other angle-bracket text to Markdown.
+func normalizeCommParagraphs(content string) string {
+	text := strings.TrimSpace(content)
+	if !commParagraphStart.MatchString(text) || !commParagraphEnd.MatchString(text) {
+		return content
+	}
+	text = commParagraphStart.ReplaceAllString(text, "")
+	text = commParagraphEnd.ReplaceAllString(text, "")
+	text = commParagraphBreak.ReplaceAllString(text, "\n\n")
+	return strings.TrimSpace(commLineBreak.ReplaceAllString(text, "\n"))
 }
 
 func NewCommChatMessage(chatID string, msg *model.Message) model.CommChatMessage {
@@ -65,7 +94,7 @@ func NewCommChatMessage(chatID string, msg *model.Message) model.CommChatMessage
 	message := model.CommChatMessage{
 		MessageID: msg.FeishuMsgID, ChatID: chatID, SenderID: msg.SenderID, SenderName: msg.SenderName,
 		SenderAvatar: msg.SenderAvatar, SenderType: msg.SenderType, MsgType: msg.MsgType,
-		Content: RewriteResourceRefs(msg.Content, proxy), CreatedAt: msg.CreatedAt, Files: make([]model.CommChatFile, 0),
+		ReplyTo: msg.ReplyTo, Content: RewriteResourceRefs(normalizeCommParagraphs(msg.Content), proxy), CreatedAt: msg.CreatedAt, Files: make([]model.CommChatFile, 0),
 	}
 	for _, f := range ExtractMessageFiles(msg.Content) {
 		target := f.URL
@@ -96,10 +125,18 @@ const messageWithdrawnCode = 230011
 
 // VerifyMessageInChat requires a live, top-level message with a matching chat ID.
 func (s *IMService) VerifyMessageInChat(chatID, messageID string) (bool, error) {
+	return s.verifyMessageInChat(chatID, messageID, s.client.DoTenantRequest)
+}
+
+func (s *IMService) VerifyMessageInChatAsUser(chatID, messageID string) (bool, error) {
+	return s.verifyMessageInChat(chatID, messageID, s.client.DoUserRequest)
+}
+
+func (s *IMService) verifyMessageInChat(chatID, messageID string, request func(string, string, any) ([]byte, error)) (bool, error) {
 	if chatID == "" || !ValidResourceID(messageID) {
 		return false, nil
 	}
-	items, err := fetchMessageItems(messageID, s.client.DoTenantRequest)
+	items, err := fetchMessageItems(messageID, request)
 	if err != nil {
 		var apiErr *apiError
 		if errors.As(err, &apiErr) && (apiErr.HTTPStatus == 404 || apiErr.Code == messageWithdrawnCode) {

@@ -2445,7 +2445,8 @@ body.is-admin .member-only { display: none !important; }
 .thread-pinned-mark {
   display: inline-flex; align-items: center; justify-content: center;
   flex: 0 0 auto; height: 17px; padding: 0 5px; margin-top: 2px;
-  border-radius: 4px; background: #F4EBED; color: #A05B66;
+  border-radius: 4px; background: var(--primary-bg); color: var(--text-2);
+  box-shadow: inset 0 0 0 1px var(--border);
   font-size: 10px; font-weight: 500; line-height: 17px;
   pointer-events: none; user-select: none;
 }
@@ -2538,6 +2539,13 @@ a.ws-name:hover { color: var(--primary); text-decoration: underline; }
 .ws-picker-tabs { display: flex; gap: 4px; padding: 8px 12px 0; }
 .ws-picker-tabs button { border: none; background: transparent; padding: 6px 12px; cursor: pointer; border-bottom: 2px solid transparent; color: var(--text-3); }
 .ws-picker-tabs button.active { color: var(--accent); border-bottom-color: var(--accent); font-weight: 600; }
+.ws-picker-link { padding: 8px 12px 0; }
+.ws-picker-link-row { display: flex; align-items: stretch; gap: 8px; }
+.ws-picker-link-row input { flex: 1; min-width: 0; padding: 7px 8px; border: 1px solid var(--border); border-radius: 6px; background: var(--surface); color: inherit; }
+.ws-picker-link-row button { flex-shrink: 0; }
+.ws-picker-link-row button:disabled { opacity: .55; cursor: default; }
+#wsPickerLinkStatus { margin-top: 5px; font-size: 12px; overflow-wrap: anywhere; }
+#wsPickerLinkStatus:empty { margin-top: 0; }
 .ws-picker-body { flex: 1; min-height: 0; overflow-y: auto; padding: 6px 8px; }
 .ws-picker-body .ws-act { opacity: 1; }
 .ws-picker-foot { padding: 8px 16px; font-size: 12px; color: var(--text-3); border-top: 1px solid var(--border); }
@@ -3050,7 +3058,7 @@ img.cell-thumb:hover { transform: scale(1.06); box-shadow: 0 4px 12px rgba(16, 2
 /* ===== 项目管理（问题48）：左侧项目列表 + 右侧页签 ===== */
 body:not(.is-project-mgr) .project-mgr-only { display: none !important; }
 #viewSettings #settingsTabs[hidden], #viewSettings #settingsPanesCard[hidden],
-.proj-member-add[hidden], .proj-lists-other[hidden], .proj-group-fixed[hidden], #projFGroup[hidden] { display: none !important; }
+.proj-member-add[hidden], .proj-group-fixed[hidden], #projFGroup[hidden] { display: none !important; }
 .proj-mgmt {
   display: flex; gap: 16px; align-items: stretch; min-height: 480px; margin-top: 0;
   background: var(--surface); border: 1px solid var(--border); border-radius: var(--radius-lg);
@@ -3106,8 +3114,6 @@ body:not(.is-project-mgr) .project-mgr-only { display: none !important; }
 }
 .proj-member-add input { flex: 1 1 260px; min-width: 0; }
 .proj-member-add select { flex: 0 0 140px; }
-.proj-lists-other { padding: 16px; border: 1px dashed var(--border-strong); border-radius: var(--radius-md); color: var(--text-2); }
-.proj-lists-other p { margin: 0 0 12px; }
 @media (max-width: 900px) {
   .proj-mgmt { flex-direction: column; padding: 14px; }
   .proj-mgmt-side { width: 100%; border-right: 0; border-bottom: 1px solid var(--border); padding-right: 0; padding-bottom: 12px; }
@@ -3750,7 +3756,7 @@ body.has-no-project #navLists { display: none; }
   }
 }
 
-.detail-panel-body.comm-panel {
+.detail-panel-body.comm-panel:not([hidden]) {
   display: flex;
   flex-direction: column;
   overflow: hidden;
@@ -3880,8 +3886,32 @@ body.has-no-project #navLists { display: none; }
 }
 .comm-left { margin-left: auto; flex-shrink: 0; color: var(--text-3); font-size: 12px; }
 .comm-menu-manage { color: var(--action-blue); font-weight: 590; }
+.comm-search {
+  box-sizing: border-box;
+  display: block;
+  width: 100%;
+  margin: 6px 0;
+  padding: 7px 9px;
+  border: 1px solid var(--border);
+  border-radius: 6px;
+  background: var(--bg);
+  color: var(--text);
+  font: inherit;
+}
+.comm-search:focus-visible { outline: 2px solid var(--accent); outline-offset: 1px; }
 .comm-manage-label { padding: 6px 8px 2px; color: var(--text-3); font-size: 12px; }
-.comm-pin { cursor: grab; }
+.comm-pin[draggable] { cursor: grab; }
+.comm-manage-actions { display: flex; justify-content: flex-end; padding: 8px; }
+.comm-quote {
+  margin: 2px 0 4px;
+  padding: 2px 8px;
+  border-left: 2px solid var(--text-3);
+  color: var(--text-2);
+  font-size: 12px;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
 .comm-candidate { color: var(--text-2); }
 .comm-stream { flex: 1; min-height: 0; overflow: auto; padding: 0 12px 12px; }
 .comm-empty, .comm-stream > .cf-empty {

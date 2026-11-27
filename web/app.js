@@ -15,7 +15,6 @@ const state = {
   listColumns: null, // {columns:[字段名], configured:bool}，开发清单列配置（全员共用）
   tasks: [],
   lists: [],
-  manageLists: null,
   selectedTaskId: null,
   selectedTask: null,
   conversations: [], // 当前过滤后的会话列表
@@ -1477,6 +1476,7 @@ function switchView(viewName, opts = {}) {
   if (viewName === 'project-settings' && !document.body.classList.contains('is-project-mgr')) viewName = hasProjects ? 'tasks' : 'no-project';
   if (viewName === 'system-settings' && state.sessionUser?.role !== 'admin') viewName = hasProjects ? 'tasks' : 'no-project';
   if (glEditState.listId && viewName !== 'list:' + glEditState.listId) glCloseEdit({scopeChanged: true});
+  if (state.currentView === 'project-settings' && viewName !== 'project-settings' && gl.editProjectId) glCloseAdminForm();
   if (viewName !== 'project-memory') memoryWorkspace?.leave();
   if (state.currentView === 'insights' && viewName !== 'insights' && typeof insightLeave === 'function') insightLeave();
   state.currentView = viewName;
@@ -5127,7 +5127,7 @@ const COMM_CHECK = '<svg width="14" height="14" viewBox="0 0 24 24" fill="none" 
 const COMM_DOC = '<svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M14 2H6a2 2 0 0 0-2 2v16a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2V8z"/><polyline points="14 2 14 8 20 8"/></svg>';
 const COMM_REFRESH = '<svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><polyline points="23 4 23 10 17 10"/><polyline points="1 20 1 14 7 14"/><path d="M3.51 9a9 9 0 0 1 14.85-3.36L23 10M1 14l4.64 4.36A9 9 0 0 0 20.49 15"/></svg>';
 const COMM_CARET = '<svg class="comm-caret" width="12" height="12" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><polyline points="6 9 12 15 18 9"/></svg>';
-const commChat = { filesOnly: false, request: 0, listRequest: 0, chats: [], candidates: [], menu: '', forceBottom: false, pinnedBottom: false };
+const commChat = { filesOnly: false, request: 0, listRequest: 0, chats: [], menu: '', forceBottom: false, pinnedBottom: false };
 try { commChat.filesOnly = localStorage.getItem(COMM_FILES_ONLY_KEY) === '1'; } catch (e) { /* 忽略 */ }
 
 function commUnreadLabel(n) {
@@ -5156,22 +5156,30 @@ function commIsSystem(msg) {
   return msg?.sender_type === 'system' || msg?.msg_type === 'system';
 }
 function commDisplayText(msg) {
-  let text = String(msg?.content || '');
-  text = text.replace(/<br\s*\/?>/gi, '\n').replace(/<\/p>/gi, '\n').replace(/<p\b[^>]*>/gi, '').replace(/<[^>\n]+>/g, '');
-  text = text.replace(/\n{3,}/g, '\n\n').trim();
+  let text = String(msg?.content || '').trim();
+  if (/^<p(?:\s[^<>]*)?>[\s\S]*<\/p>$/i.test(text)) {
+    text = text.replace(/^<p(?:\s[^<>]*)?>|<\/p>$/gi, '')
+      .replace(/<\/p>\s*<p(?:\s[^<>]*)?>/gi, '\n\n')
+      .replace(/<br\s*\/?>/gi, '\n').trim();
+  }
   const rich = msg && msg.msg_type && msg.msg_type !== 'text' && msg.msg_type !== 'system';
-  if (rich && text === '1') return '';
-  return text;
+  return rich && text === '1' ? '' : text;
 }
 function commTextWithoutFiles(text, files) {
-  let rest = String(text || '');
-  for (const file of files || []) {
-    if (file?.url) rest = rest.split(file.url).join('');
-  }
-  return rest.replace(/!\[[^\]]*\]\([^)]*\)/g, '').replace(/\[[^\]]*\]\([^)]*\)/g, '').trim();
+  const urls = new Set((files || []).map(file => file.url));
+  return text.replace(/!?\[[^\]]*\]\(([^)]*)\)/g, (link, url) => urls.has(url) ? '' : link).trim();
 }
 function decorateCommMentions(html) {
-  return String(html).split(/(<[^>]+>)/).map(part => part.startsWith('<') ? part : part.replace(/@所有人|@[^\s@<>]+/g, name => `<span class="comm-at">${name}</span>`)).join('');
+  let codeDepth = 0;
+  return String(html).split(/(<(?:[^>"']|"[^"]*"|'[^']*')+>)/g).map((part, index) => {
+    if (index % 2) {
+      if (/^<(?:code|pre)\b/i.test(part)) codeDepth++;
+      if (/^<\/(?:code|pre)\b/i.test(part)) codeDepth = Math.max(0, codeDepth - 1);
+      return part;
+    }
+    return codeDepth ? part : part.replace(/(?<![A-Za-z0-9._%+-])@(?:(?!&(?:lt|gt|quot|apos|#39|#x27|nbsp);)[^\s@<>，。！？；：、,.!?;:()（）\[\]【】"'“”‘’])+/gi,
+      name => '<span class="comm-at">' + name + '</span>');
+  }).join('');
 }
 function commChronological(messages) {
   return (messages || []).slice().sort((a, b) => {
@@ -5200,46 +5208,81 @@ function resetCommChats() {
   commChat.listRequest++;
   commChat.projectId = '';
   commChat.chats = [];
-  commChat.candidates = [];
+  commChat.search = null;
   commChat.menu = '';
   commChat.listLoading = false;
+  commChat.listPending = false;
   selectCommChat('');
 }
 
 function selectCommChat(chatId) {
   Object.assign(commChat, {
     request: commChat.request + 1, chatId, messages: [], attachments: [], cursor: '',
-    hasMore: false, loading: false, eventPending: false, error: '', forceBottom: true, readMessageID: '',
+    hasMore: false, loading: false, eventPending: false, error: '', forceBottom: true, readMessageID: '', readPending: null,
   });
   renderCommChats();
 }
 
-async function loadCommChats(refresh = false) {
+function applyCommChatList(chats) {
+  commChat.chats = chats;
+  const available = chats.filter(chat => chat.in_chat !== false);
+  if (available.some(chat => chat.chat_id === commChat.chatId)) return false;
+  const next = available[0]?.chat_id || '';
+  if (next === commChat.chatId) return false;
+  selectCommChat(next);
+  return true;
+}
+
+function commTabActive() {
+  return state.currentView === 'conversations' && WS.tab === 'comm';
+}
+
+function commIsOpen() {
+  const panel = document.getElementById('commPanel');
+  return commTabActive() && !document.hidden &&
+    !!panel && !panel.hidden && (!panel.getClientRects || panel.getClientRects().length > 0);
+}
+
+async function loadCommChats(refresh = false, background = false) {
   if (!state.sessionUser || !state.currentProject) return;
   const projectId = currentEventProjectID();
   if (commChat.projectId !== projectId) resetCommChats();
   commChat.projectId = projectId;
+  if (background && commChat.listLoading) return;
   const request = ++commChat.listRequest;
   commChat.listLoading = true;
-  commChat.error = '';
-  renderCommChats();
+  if (!background) {
+    commChat.error = '';
+    renderCommChats();
+  }
   const active = () => request === commChat.listRequest && projectId === currentEventProjectID();
   try {
-    const { json } = await apiFetch('/api/comm-chats', { projectId });
+    const query = refresh ? '?sync=force' : (background ? '?sync=stale' : '');
+    const { json } = await apiFetch('/api/comm-chats' + query, { projectId, timeout: 110000 });
     if (!active()) return;
-    if (json.code !== 0) throw new Error(json.msg || '读取沟通群失败');
-    commChat.chats = json.data || [];
-    if (commChat.chatId && !commChat.chats.some(c => c.chat_id === commChat.chatId)) selectCommChat('');
+    if (json.code !== 0) throw commRequestError(json, '读取沟通群失败');
+    applyCommChatList(json.data || []);
     commChat.listLoading = false;
-    const current = commChat.chats.find(c => c.chat_id === commChat.chatId);
-    if (WS.tab === 'comm' && current && current.in_chat !== false) await loadCommChatMessages({ refresh, replace: true });
+    if (commTabActive() && commChat.chatId) {
+      await loadCommChatMessages({ replace: !background && !refresh });
+    }
   } catch (err) {
-    if (!active()) return;
-    commChat.chats = [];
-    selectCommChat('');
+    if (!active() || (background && (!err.needAuth || !commTabActive()))) return;
+    if (!background) {
+      commChat.chats = [];
+      selectCommChat('');
+    }
     commChat.error = err.message;
+    commChat.needAuth = err.needAuth;
   } finally {
-    if (active()) { commChat.listLoading = false; renderCommChats(); }
+    if (active()) {
+      commChat.listLoading = false;
+      renderCommChats();
+      if (commChat.listPending) {
+        commChat.listPending = false;
+        void loadCommChats(false, true);
+      }
+    }
   }
 }
 
@@ -5255,6 +5298,7 @@ async function loadCommChatMessages({ cursor = '', refresh = false, replace = fa
   const active = () => request === commChat.request && projectId === currentEventProjectID() && chatId === commChat.chatId;
   commChat.loading = true;
   commChat.error = '';
+  commChat.needAuth = false;
   renderCommChats();
   try {
     const q = new URLSearchParams({ files_only: filesOnly ? '1' : '0', cursor, refresh: refresh ? '1' : '0' });
@@ -5271,23 +5315,28 @@ async function loadCommChatMessages({ cursor = '', refresh = false, replace = fa
         chat.unread = 0;
       } else if (status === 404) {
         commChat.chats = (commChat.chats || []).filter(c => c.chat_id !== chatId);
-        commChat.chatId = '';
       } else commChat.error = json?.msg || '暂时无法读取沟通群';
+      if (status !== 503 && applyCommChatList(commChat.chats) && commChat.chatId && commTabActive()) void loadCommChatMessages();
       return;
     }
-    if (json.code !== 0) throw new Error(json.msg || '读取沟通群消息失败');
+    if (json.code !== 0) throw commRequestError(json, '读取沟通群消息失败');
+    const chat = commChat.chats.find(item => item.chat_id === chatId);
+    if (chat && Number.isFinite(json.data.unread)) chat.unread = json.data.unread;
     commChat.messages = json.data.messages || [];
     commChat.cursor = json.data.next_cursor || '';
     commChat.hasMore = !!json.data.has_more;
   } catch (err) {
-    if (active()) commChat.error = err.message;
+    if (active()) {
+      commChat.error = err.message;
+      commChat.needAuth = err.needAuth;
+    }
   } finally {
     if (active()) {
       commChat.loading = false;
       commChat.restoreOlder = snapshot;
       renderCommChats();
       commChat.restoreOlder = null;
-      if (commChat.pinnedBottom && !commChat.filesOnly) void markCommChatRead();
+      if (!commChat.error) void markCommChatRead();
       if (commChat.eventPending) {
         commChat.eventPending = false;
         void loadCommChatMessages({ refresh: true });
@@ -5297,54 +5346,169 @@ async function loadCommChatMessages({ cursor = '', refresh = false, replace = fa
 }
 
 async function markCommChatRead() {
-  const chat = (commChat.chats || []).find(c => c.chat_id === commChat.chatId);
-  if (!chat || chat.in_chat === false || commChat.filesOnly) return;
-  const latest = commChronological(commChat.messages).at(-1);
-  if (!latest?.message_id || (commChat.readMessageID === latest.message_id && !chat.unread)) return;
-  commChat.readMessageID = latest.message_id;
-  chat.unread = 0;
-  renderCommUnreadBadge();
+  if (!commIsOpen() || !commChat.pinnedBottom || commChat.filesOnly || commChat.loading) return;
+  const { projectId, chatId } = commChat;
+  const chat = commChat.chats.find(c => c.chat_id === chatId);
+  if (!chat || chat.in_chat === false) return;
+  const id = commChronological(commChat.messages).at(-1)?.message_id;
+  if (!id || commChat.readPending?.id === id || (commChat.readMessageID === id && !chat.unread)) return;
+  const pending = { id };
+  commChat.readPending = pending;
   try {
-    await apiFetch('/api/comm-chats/' + encodeURIComponent(commChat.chatId) + '/read', {
-      method: 'POST', projectId: commChat.projectId, body: JSON.stringify({ message_id: latest.message_id }),
+    const { json } = await apiFetch('/api/comm-chats/' + encodeURIComponent(chatId) + '/read', {
+      method: 'POST', projectId, body: JSON.stringify({ message_id: id }),
     });
-  } catch (e) { /* 下次停在最新一条时再清 */ }
+    if (json.code !== 0 || commChat.readPending !== pending || commChat.projectId !== projectId || commChat.chatId !== chatId) return;
+    const current = commChat.chats.find(c => c.chat_id === chatId);
+    if (current && commChronological(commChat.messages).at(-1)?.message_id === id) {
+      commChat.readMessageID = id;
+      current.unread = json.data.unread;
+      renderCommChats();
+    }
+  } catch (e) { /* 下次停在最新一条时重试 */ }
+  finally {
+    if (commChat.readPending === pending) commChat.readPending = null;
+  }
 }
 
-async function saveCommPins(chats) {
+async function saveCommPins(chats, projectId = commChat.projectId) {
   if (commChat.saving) return;
   commChat.saving = true;
-  const projectId = commChat.projectId;
   try {
     const { json } = await apiFetch('/api/comm-chats', {
       method: 'PUT', projectId,
       body: JSON.stringify({ chats: chats.map(chat => ({ chat_id: chat.chat_id, name: chat.name || '' })) }),
     });
     if (json.code !== 0) throw new Error(json.msg || '保存沟通群失败');
-    if (projectId !== commChat.projectId) return;
-    commChat.chats = json.data || [];
-    if (commChat.chatId && !commChat.chats.some(c => c.chat_id === commChat.chatId)) selectCommChat('');
+    const saved = json.data || [];
+    if (projectId === currentEventProjectID()) {
+      if (projectId !== commChat.projectId) resetCommChats();
+      commChat.projectId = projectId;
+      commChat.listRequest++;
+      commChat.listLoading = false;
+      commChat.error = '';
+      const changed = applyCommChatList(saved);
+      renderCommChats();
+      if (changed && commChat.chatId && commTabActive()) void loadCommChatMessages();
+    }
+    return saved;
   } catch (err) {
     showToast(err.message, 'error');
   } finally {
     commChat.saving = false;
-    renderCommChats();
   }
 }
 
-async function openCommManage() {
-  commChat.menu = 'manage';
-  renderCommChats();
-  const projectId = commChat.projectId;
-  try {
-    const { json } = await apiFetch('/api/comm-chats/candidates', { projectId });
-    if (commChat.menu !== 'manage' || projectId !== commChat.projectId) return;
-    if (json.code !== 0) throw new Error(json.msg || '读取群列表失败');
-    commChat.candidates = json.data || [];
-  } catch (err) {
-    showToast(err.message, 'error');
+function commRequestError(json, fallback) {
+  return Object.assign(new Error(json.msg || fallback), { needAuth: json.need_auth === true });
+}
+
+function createCommSearch(projectId, active, render) {
+  let version = 0;
+  let timer;
+  const search = { query: '', candidates: [], error: '', loading: false };
+  search.run = query => {
+    const request = ++version;
+    if (timer !== undefined) {
+      clearTimeout(timer);
+      timer = undefined;
+    }
+    const q = query.trim();
+    Object.assign(search, { query, candidates: [], error: '', loading: q !== '' });
+    render();
+    if (!q) return;
+    timer = setTimeout(async () => {
+      timer = undefined;
+      if (!active() || request !== version) return;
+      try {
+        const url = '/api/comm-chats/candidates?q=' + encodeURIComponent(q);
+        const { json } = await apiFetch(url, { projectId });
+        if (json.code !== 0) throw commRequestError(json, '读取群列表失败');
+        if (active() && request === version) search.candidates = json.data || [];
+      } catch (err) {
+        if (active() && request === version) search.error = err.message;
+      } finally {
+        if (active() && request === version) {
+          search.loading = false;
+          render();
+        }
+      }
+    }, 300);
+  };
+  return search;
+}
+
+function commSearchInput(search) {
+  return '<input type="search" class="comm-search" data-comm-search aria-label="搜索我参与的飞书群" placeholder="搜索我参与的飞书群…" value="' +
+    escapeHTML(search?.query || '') + '">';
+}
+
+function commSearchResults(chats, search) {
+  if (!search?.query.trim()) {
+    return '<div class="comm-manage-label">输入群名关键词搜索你参与的飞书群</div>';
   }
-  if (commChat.menu === 'manage') renderCommChats();
+  if (search.error) return commCandidateErrorHTML(search.error);
+  if (search?.loading) return '<div class="comm-manage-label" role="status">加载中…</div>';
+  return commCandidateRows(chats, search?.candidates || []) ||
+    '<div class="comm-manage-label">没有其他可添加的群</div>';
+}
+
+function openCommManage() {
+  const projectId = commChat.projectId;
+  commChat.menu = 'manage';
+  const active = () => commChat.menu === 'manage' && projectId === commChat.projectId && commChat.search === search;
+  const search = createCommSearch(projectId, active, () => {
+    const results = document.getElementById('commPanel')?.querySelector?.('[data-comm-results]');
+    if (results) results.innerHTML = commSearchResults(commChat.chats, search);
+    else renderCommChats();
+  });
+  commChat.search = search;
+  renderCommChats();
+}
+
+function commCandidateErrorHTML(error) {
+  return '<div class="ws-hint" role="status">' + escapeHTML(error) +
+    '。请前往个人中心的<button type="button" class="btn btn-sm btn-secondary" data-comm-auth>飞书个人授权</button>检查授权。</div>';
+}
+
+function commPinEdit(target, chats, candidates) {
+  const action = commClosest(target, '[data-comm-edit]');
+  if (!action) return;
+  const { commEdit, chatId } = action.dataset;
+  const i = chats.findIndex(chat => chat.chat_id === chatId);
+  if (commEdit === 'add') {
+    const chat = candidates.find(candidate => candidate.chat_id === chatId);
+    if (chat && i < 0) return [...chats, chat];
+    return;
+  }
+  if (i < 0) return;
+  if (commEdit === 'remove') return chats.filter(chat => chat.chat_id !== chatId);
+  const next = i + (commEdit === 'up' ? -1 : 1);
+  if (next < 0 || next >= chats.length) return;
+  const ordered = chats.slice();
+  [ordered[i], ordered[next]] = [ordered[next], ordered[i]];
+  return ordered;
+}
+
+function commEditButton(chat, action, label, disabled = false) {
+  return '<button type="button" class="btn btn-sm btn-secondary" data-comm-edit="' + action +
+    '" data-chat-id="' + escapeHTML(chat.chat_id) + '"' + (disabled ? ' disabled' : '') + '>' + label + '</button>';
+}
+
+function commPinRows(chats, draggable = false) {
+  return chats.map((chat, i) => '<div class="comm-pin"' +
+    (draggable ? ' draggable="true" data-comm-pin="' + escapeHTML(chat.chat_id) + '"' : '') +
+    '><span class="comm-menu-name"><span>' + escapeHTML(chat.name || chat.chat_id) + '</span></span>' +
+    (chat.in_chat === false ? '<span class="comm-left">你已不在该群</span>' : '') +
+    (draggable ? '' : commEditButton(chat, 'up', '上移', i === 0) + commEditButton(chat, 'down', '下移', i === chats.length - 1)) +
+    commEditButton(chat, 'remove', '移除') + '</div>').join('');
+}
+
+function commCandidateRows(chats, candidates) {
+  const shown = new Set(chats.map(chat => chat.chat_id));
+  return candidates.filter(chat => !shown.has(chat.chat_id)).map(chat =>
+    '<div class="comm-pin"><span class="comm-menu-name"><span>' + escapeHTML(chat.name || chat.chat_id) +
+    '</span></span>' + commEditButton(chat, 'add', '添加') + '</div>').join('');
 }
 
 function commResourceURL(url) {
@@ -5377,7 +5541,8 @@ function commAttachmentHTML(file) {
 
 function commAvatarHTML(msg) {
   const name = msg.sender_name || '飞书成员';
-  if (msg.sender_avatar && isSafeUrl(msg.sender_avatar)) return `<img class="comm-avatar" src="${escapeHTML(msg.sender_avatar)}" alt="">`;
+  const avatar = msg.sender_avatar || state.userAvatars?.[msg.sender_id];
+  if (avatar && isSafeUrl(avatar)) return `<img class="comm-avatar" src="${escapeHTML(avatar)}" alt="">`;
   return `<span class="comm-avatar comm-avatar-fallback" aria-hidden="true">${escapeHTML(Array.from(name)[0] || '群')}</span>`;
 }
 
@@ -5386,19 +5551,24 @@ function commMessageHTML(msg, showHead) {
   const name = msg.sender_name || '飞书成员';
   let text = commTextWithoutFiles(commDisplayText(msg), msg.files);
   if (commChat.filesOnly) text = '';
+  const parent = msg.reply_to && commChat.messages?.find(item => item.message_id === msg.reply_to);
+  const summary = parent && (commTextWithoutFiles(commDisplayText(parent), parent.files).replace(/\s+/g, ' ').slice(0, 100) || parent.files?.[0]?.name);
+  const quote = msg.reply_to && !commChat.filesOnly ? '<div class="comm-quote">' +
+    escapeHTML(parent ? (parent.sender_name || '飞书成员') + ': ' + (summary || '消息') : '回复了一条消息') + '</div>' : '';
   const body = text ? `<div class="comm-text">${decorateCommMentions(renderMarkdown(text))}</div>` : '';
   const files = msg.files?.length ? `<ul class="comm-files">${msg.files.map(commAttachmentHTML).join('')}</ul>` : '';
   const head = showHead ? `<div class="comm-meta"><span class="comm-name">${escapeHTML(name)}</span><time datetime="${escapeHTML(msg.created_at || '')}">${escapeHTML(formatTime(msg.created_at))}</time></div>` : '';
-  return `<article class="comm-row${showHead ? '' : ' is-follow'}">${showHead ? commAvatarHTML(msg) : '<span class="comm-follow-gap"></span>'}<div class="comm-main">${head}${body}${files}</div></article>`;
+  return `<article class="comm-row${showHead ? '' : ' is-follow'}">${showHead ? commAvatarHTML(msg) : '<span class="comm-follow-gap"></span>'}<div class="comm-main">${head}${quote}${body}${files}</div></article>`;
 }
 
 function commMenuHTML(chats, chatId) {
   if (commChat.menu === 'manage') {
-    const shown = new Set(chats.map(chat => chat.chat_id));
-    const extra = (commChat.candidates || []).filter(chat => chat && !shown.has(chat.chat_id));
-    const pins = chats.map(chat => `<div class="comm-pin" draggable="true" data-comm-pin="${escapeHTML(chat.chat_id)}"><span class="comm-menu-name"><span>${escapeHTML(chat.name || chat.chat_id)}</span></span>${chat.in_chat === false ? '<span class="comm-left">你已不在该群</span>' : ''}</div>`).join('');
-    const adds = extra.map(chat => `<button type="button" class="comm-candidate" data-comm-add-pin="${escapeHTML(chat.chat_id)}"><span class="comm-menu-name"><span>${escapeHTML(chat.name || chat.chat_id)}</span></span></button>`).join('');
-    return `<div class="comm-menu" role="dialog" aria-label="管理显示的群"><div class="comm-manage-label">已显示</div>${pins || '<div class="comm-manage-label">还没有显示的群</div>'}<div class="comm-manage-label">可添加</div>${adds || '<div class="comm-manage-label">没有其他可添加的群</div>'}</div>`;
+    const pins = commPinRows(chats, true);
+    return '<div class="comm-menu" role="dialog" aria-label="管理显示的群"><div class="comm-manage-label">已显示</div>' +
+      (pins || '<div class="comm-manage-label">还没有显示的群</div>') + '<div class="comm-manage-label">可添加</div>' +
+      commSearchInput(commChat.search) + '<div data-comm-results aria-live="polite">' +
+      commSearchResults(chats, commChat.search) + '</div>' +
+      '<div class="comm-manage-actions"><button type="button" class="btn btn-sm btn-secondary" data-comm-done>完成</button></div></div>';
   }
   if (commChat.menu !== 'switch') return '';
   const rows = chats.map(chat => {
@@ -5418,13 +5588,13 @@ function renderCommChats() {
   const visible = commChronological(filesOnly ? (commChat.messages || []).filter(msg => msg.files?.length) : commChat.messages);
   const previous = typeof panel.querySelector === 'function' ? panel.querySelector('.comm-stream') : null;
   const distance = previous ? previous.scrollHeight - previous.scrollTop - previous.clientHeight : 0;
-  const stick = commChat.forceBottom || !previous || distance < 48;
+  const stick = commChat.forceBottom || !previous || distance <= 2;
   const title = current ? (current.name || current.chat_id) : (chats.length ? '选择沟通群' : '沟通群');
   const other = commUnreadLabel(commOtherUnread());
   const head = `<div class="comm-head"><button type="button" class="comm-switch" data-comm-switch aria-haspopup="menu" aria-expanded="${commChat.menu === 'switch'}"><span class="comm-switch-name">${escapeHTML(title)}</span>${COMM_CARET}</button>${other ? `<span class="comm-other-unread">${other}</span>` : ''}<button type="button" class="comm-icon-btn${filesOnly ? ' is-on' : ''}" data-comm-files aria-pressed="${filesOnly ? 'true' : 'false'}" aria-label="仅查看文件" title="仅查看文件">${COMM_DOC}</button><button type="button" class="comm-icon-btn${listLoading || loading ? ' is-spin' : ''}" data-comm-refresh ${listLoading ? 'disabled' : ''} aria-label="刷新" title="刷新">${COMM_REFRESH}</button></div>`;
   commChat.attachments = [];
   let body = '';
-  if (error) body = `<div class="cf-empty" role="status">${escapeHTML(error)}</div>`;
+  if (error) body = commChat.needAuth ? commCandidateErrorHTML(error) : `<div class="cf-empty" role="status">${escapeHTML(error)}</div>`;
   else if ((listLoading || loading) && !visible.length) body = '<div class="cf-empty" role="status">加载中…</div>';
   else if (!chats.length) body = '<div class="comm-empty"><button type="button" class="comm-empty-pick" data-comm-manage>选择要显示的群</button></div>';
   else if (!chatId) body = '<div class="cf-empty">从上方选择一个沟通群</div>';
@@ -5440,14 +5610,26 @@ function renderCommChats() {
   }
   const older = commChat.hasMore && chatId && current?.in_chat !== false
     ? '<button class="comm-more" type="button" data-comm-more>更早的消息</button>' : '';
+  const searchInput = panel.querySelector?.('[data-comm-search]');
+  const searchFocused = searchInput && document.activeElement === searchInput;
+  const selection = searchFocused ? [searchInput.selectionStart, searchInput.selectionEnd] : null;
   panel.innerHTML = head + commMenuHTML(chats, chatId) + `<div class="comm-stream" id="commStream">${older}${body}</div>`;
+  const newSearchInput = panel.querySelector?.('[data-comm-search]');
+  if (searchInput && newSearchInput) {
+    newSearchInput.replaceWith(searchInput);
+    if (searchFocused) {
+      searchInput.focus({ preventScroll: true });
+      searchInput.setSelectionRange(...selection);
+    }
+  }
   const next = typeof panel.querySelector === 'function' ? panel.querySelector('.comm-stream') : null;
-  commChat.pinnedBottom = stick && visible.length > 0 && !(current && current.in_chat === false);
+  commChat.pinnedBottom = false;
   if (next) {
     commChat.holdScroll = true;
     if (commChat.restoreOlder) next.scrollTop = Math.max(0, next.scrollHeight - commChat.restoreOlder.height + commChat.restoreOlder.top);
     else if (stick) next.scrollTop = next.scrollHeight;
     else if (previous) next.scrollTop = previous.scrollTop;
+    commChat.pinnedBottom = visible.length > 0 && commAtBottom(next);
     next.addEventListener('scroll', onCommScroll);
     const release = () => { commChat.holdScroll = false; };
     if (typeof setTimeout === 'function') setTimeout(release, 0);
@@ -5457,11 +5639,15 @@ function renderCommChats() {
   renderCommUnreadBadge();
 }
 
+function commAtBottom(stream) {
+  return stream.scrollHeight - stream.scrollTop - stream.clientHeight <= 2;
+}
+
 function onCommScroll(event) {
   if (commChat.holdScroll) return;
   const stream = event.currentTarget;
   if (!stream) return;
-  const atBottom = stream.scrollHeight - stream.scrollTop - stream.clientHeight < 48;
+  const atBottom = commAtBottom(stream);
   commChat.pinnedBottom = atBottom;
   if (atBottom && !commChat.filesOnly) void markCommChatRead();
   if (stream.scrollTop < 48 && commChat.hasMore && !commChat.loading) void loadCommChatMessages({ cursor: commChat.cursor });
@@ -5484,7 +5670,7 @@ async function addCommChatAttachment(file) {
     const response = await fetch(file.url);
     if (!response.ok) {
       const error = await response.json().catch(() => ({}));
-      throw new Error(error.msg || `HTTP ${response.status}`);
+      throw commRequestError(error, `HTTP ${response.status}`);
     }
     const blob = await response.blob();
     if (state.selectedConvId !== convId || currentEventProjectID() !== projectId || el.chatInput.disabled) {
@@ -5493,7 +5679,13 @@ async function addCommChatAttachment(file) {
     }
     addPendingFiles([new File([blob], file.name, { type: blob.type })]);
   } catch (err) {
-    showToast('添加沟通群附件失败：' + err.message, 'error');
+    if (err.needAuth && currentEventProjectID() === projectId) {
+      commChat.error = err.message;
+      commChat.needAuth = true;
+      renderCommChats();
+    } else {
+      showToast('添加沟通群附件失败：' + err.message, 'error');
+    }
   }
 }
 
@@ -5507,6 +5699,10 @@ function installCommChatHandlers() {
     const row = commClosest(target, '[data-comm-file]');
     return row && commChat.attachments[Number(row.dataset.commFile)];
   };
+  panel.addEventListener('input', event => {
+    const input = commClosest(event.target, '[data-comm-search]');
+    if (input && commChat.menu === 'manage') commChat.search?.run(input.value);
+  });
   panel.addEventListener('click', event => {
     // 重绘会卸掉被点的按钮；若继续冒泡，文档监听会把它当成点到面板外而立刻关掉菜单。
     if (typeof event.stopPropagation === 'function') event.stopPropagation();
@@ -5518,19 +5714,26 @@ function installCommChatHandlers() {
     const pick = commClosest(event.target, '[data-comm-pick]');
     if (pick) {
       const chat = (commChat.chats || []).find(item => item.chat_id === pick.dataset.commPick);
+      if (!chat || chat.in_chat === false) return;
       commChat.menu = '';
-      selectCommChat(pick.dataset.commPick);
-      if (chat && chat.in_chat !== false) void loadCommChatMessages();
+      selectCommChat(chat.chat_id);
+      void loadCommChatMessages();
       return;
     }
     if (commClosest(event.target, '[data-comm-manage]')) {
       void openCommManage();
       return;
     }
-    const addPin = commClosest(event.target, '[data-comm-add-pin]');
-    if (addPin) {
-      const chat = (commChat.candidates || []).find(item => item.chat_id === addPin.dataset.commAddPin);
-      if (chat) void saveCommPins([...(commChat.chats || []), chat]);
+    const auth = commClosest(event.target, '[data-comm-auth]');
+    if (auth || commClosest(event.target, '[data-comm-done]')) {
+      commChat.menu = '';
+      renderCommChats();
+      if (auth) ccGoSettings('personal:feishuAuth');
+      return;
+    }
+    const edited = commPinEdit(event.target, commChat.chats, commChat.search?.candidates || []);
+    if (edited) {
+      void saveCommPins(edited);
       return;
     }
     if (commClosest(event.target, '[data-comm-files]')) {
@@ -5956,7 +6159,8 @@ function wsEnsurePickerRoot() {
 function renderWsPicker() {
   const box = document.getElementById('wsPicker');
   if (!box || !WS.picker) return;
-  const src = WS.picker.src;
+  const picker = WS.picker;
+  const src = picker.src;
   const root = wsPickerRootNode(src);
   const ctx = 'picker:' + WS.picker.projectId;
   const key = wsNodeKey(ctx, root);
@@ -5971,35 +6175,75 @@ function renderWsPicker() {
   }
   const scroll = box.querySelector('.ws-picker-body');
   const top = scroll ? scroll.scrollTop : 0;
+  const previousInput = box.querySelector('[data-ws-link-url]');
+  const focused = previousInput && document.activeElement === previousInput;
   box.innerHTML = `<div class="ws-picker" role="dialog" aria-label="选择要关联的飞书内容">
     <div class="ws-picker-head"><span>选择要关联的飞书内容</span><button type="button" class="ws-close" data-ws-close="1">×</button></div>
     <div class="ws-picker-tabs">
       <button type="button" class="${src === 'drive' ? 'active' : ''}" data-ws-src="drive">云盘</button>
       <button type="button" class="${src === 'wiki' ? 'active' : ''}" data-ws-src="wiki">知识库</button>
     </div>
+    <form class="ws-picker-link" data-ws-link-form>
+      <div class="ws-picker-link-row">
+        <input type="text" inputmode="url" name="url" data-ws-link-url required
+          aria-label="飞书链接" aria-describedby="wsPickerLinkStatus"
+          placeholder="粘贴飞书云盘 / 外部文件夹 / 知识库链接" value="${escapeHTML(picker.linkURL || '')}"${picker.saving ? ' readonly' : ''}>
+        <button type="submit" class="ws-add"${picker.saving ? ' disabled' : ''}>关联</button>
+      </div>
+      <div id="wsPickerLinkStatus" class="${picker.linkBusy ? '' : 'ws-err'}" role="status">${escapeHTML(picker.linkBusy ? '正在解析并关联…' : picker.linkError || '')}${picker.linkNeedAuth ? ' <button type="button" class="ws-add" data-ws-link-auth>去授权</button>' : ''}</div>
+    </form>
     <div class="ws-picker-body">${body}</div>
     <div class="ws-picker-foot">展开逐层查找；文件夹、文件、知识库空间或节点都可以点「选择」${WS.picker.scope.startsWith('pc-project:') ? '，可继续选择更多' : ''}</div>
   </div>`;
   const nb = box.querySelector('.ws-picker-body');
   if (nb) nb.scrollTop = top;
+  const form = box.querySelector('[data-ws-link-form]');
+  const input = form.elements.url;
+  input.oninput = () => { picker.linkURL = input.value; };
+  form.onsubmit = (event) => {
+    event.preventDefault();
+    return wsPick('', input.value.trim());
+  };
+  form.querySelector('[data-ws-link-auth]')?.addEventListener('click', event => startFeishuOAuth(event.currentTarget, { workspace: true }));
+  if (focused) {
+    input.focus({ preventScroll: true });
+    input.setSelectionRange(previousInput.selectionStart, previousInput.selectionEnd, previousInput.selectionDirection);
+  }
 }
 
-async function wsPick(key) {
-  const n = WS.nodes[key];
+async function wsPick(key, pastedURL) {
+  let n = WS.nodes[key];
   const picker = WS.picker;
-  if (!n || !picker || picker.saving) return;
+  if ((!n && !pastedURL) || !picker || picker.saving) return;
   const { projectId } = picker;
   const global = picker.scope.startsWith('project:');
   const personalCenter = picker.scope.startsWith('pc-project:');
   const scope = personalCenter ? 'project' : picker.scope;
-  const link = { source: n.source, kind: n.kind, token: n.token || '', space_id: n.space_id || '', obj_type: n.obj_type || '', name: n.name, url: n.url || '' };
-  const url = global ? '/api/projects/global-links' : '/api/workspace/links';
-  const body = global ? { project_id: projectId, link } : { scope, link };
   picker.saving = true;
+  if (pastedURL) {
+    picker.linkBusy = true;
+    picker.linkError = '';
+    picker.linkNeedAuth = false;
+  }
   renderWsPicker();
   try {
+    if (pastedURL) {
+      const { json } = await apiFetch('/api/workspace/resolve', {
+        method: 'POST', projectId, body: JSON.stringify({ url: pastedURL }),
+      });
+      if (WS.picker !== picker) return;
+      if (json.code !== 0 || !json.data) {
+        picker.linkNeedAuth = !!(json.need_auth || json.need_scope);
+        throw new Error(json.msg || '无法解析飞书链接');
+      }
+      n = json.data;
+    }
+    const link = { source: n.source, kind: n.kind, token: n.token || '', space_id: n.space_id || '', obj_type: n.obj_type || '', name: n.name, url: n.url || '' };
+    const url = global ? '/api/projects/global-links' : '/api/workspace/links';
+    const body = global ? { project_id: projectId, link } : { scope, link };
     const { json } = await apiFetch(url, { method: 'POST', projectId, body: JSON.stringify(body) });
     if (json.code !== 0) throw new Error(json.msg || '请重试');
+    if (pastedURL) picker.linkURL = '';
     if (!personalCenter && WS.picker === picker) closeWsPicker();
     if (global) {
       showToast('已添加到项目默认工作区', 'success');
@@ -6008,8 +6252,11 @@ async function wsPick(key) {
       if (personalCenter) showToast('已关联「' + link.name + '」', 'success');
       await wsLinksChanged(scope, projectId);
     }
-  } catch (e) { showToast('关联失败: ' + e.message, 'error'); }
-  finally {
+  } catch (e) {
+    if (pastedURL && WS.picker === picker) picker.linkError = e.message;
+    else showToast('关联失败: ' + e.message, 'error');
+  } finally {
+    picker.linkBusy = false;
     picker.saving = false;
     if (WS.picker === picker) renderWsPicker();
   }
@@ -6602,9 +6849,8 @@ function connectWorkbenchEvents() {
       else void loadCommChatMessages({ refresh: true });
       return;
     }
-    chat.unread = (Number(chat.unread) || 0) + 1;
-    renderCommUnreadBadge();
-    if (state.currentView === 'conversations' && WS.tab === 'comm') renderCommChats();
+    if (commChat.listLoading) commChat.listPending = true;
+    else void loadCommChats(false, true);
   });
 }
 
@@ -6631,6 +6877,7 @@ async function pollConversationList(fromEvent = false) {
     return;
   }
   if (!fromEvent && document.hidden) return;
+  if (!fromEvent && state.currentView === 'conversations') void loadCommChats(false, true);
   const projectID = currentEventProjectID();
   convListPollBusy = true;
   try {
@@ -8631,7 +8878,7 @@ document.addEventListener('DOMContentLoaded', init);
 const GL_COLS_KEY = 'ibpc.glist.cols.';   // + 清单 ID：本地记住的显示列
 const GL_SORT_KEY = 'ibpc.glist.sort.';   // + 清单 ID：表头排序 {name, dir}
 const GL_NAV_ICON = '<svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round"><rect x="3" y="4" width="18" height="16" rx="2"></rect><path d="M3 10h18M9 10v10"></path></svg>';
-const gl = { id: '', data: null, search: '', pollTimer: null, editId: null, sel: new Set(), visibleIds: [], page: 1, statusTab: 'all', filters: {}, filterLogic: 'and', filterSearch: '' };
+const gl = { id: '', data: null, search: '', pollTimer: null, editId: null, editProjectId: null, editSourceURL: '', editSeq: 0, sel: new Set(), visibleIds: [], page: 1, statusTab: 'all', filters: {}, filterLogic: 'and', filterSearch: '' };
 
 function glLoadJSON(key, fallback) {
   try { const v = JSON.parse(localStorage.getItem(key) || 'null'); return v === null ? fallback : v; } catch (e) { return fallback; }
@@ -8707,11 +8954,13 @@ function listsSignature(lists) {
   return JSON.stringify((lists || []).map(l => [l.id, l.name, l.icon || '', l.kind || '', !!l.editable, !!l.allow_dispatch, l.title_field || '', l.assignee_field || '', l.parent_field || '']));
 }
 
-async function loadLists() {
+async function loadLists({ syncAdmin = true } = {}) {
+  const projectId = state.currentProject?.id || 'default';
   const prevSig = listsSignature(state.lists);
   let changed = !document.getElementById('navLists')?.childElementCount;
   try {
     const { status, json } = await apiFetch('/api/lists', { timeout: 30000 });
+    if ((state.currentProject?.id || 'default') !== projectId) return;
     if (json.code === 0) {
       const next = json.data?.lists || [];
       const nextSig = listsSignature(next);
@@ -8744,7 +8993,9 @@ async function loadLists() {
     renderTopicBinding();
     renderTaskDetailSidebar();
   }
-  if (state.currentView === 'project-settings' && PM.tab === 'lists') pmRenderLists();
+  if (syncAdmin && pmListsActive(projectId) && !PM.listsLoading && !PM.listsWriting.has(projectId)) {
+    void loadManageLists(projectId);
+  }
 }
 
 function scheduleIdleListPrefetch() {
@@ -8770,24 +9021,43 @@ function scheduleIdleListPrefetch() {
   }, 2500);
 }
 
+function pmListsActive(projectId) {
+  return !!projectId && state.currentView === 'project-settings' && PM.tab === 'lists' && pmProject()?.id === projectId;
+}
+
 function glManageLists() {
-  return Array.isArray(state.manageLists) ? state.manageLists : (state.lists || []);
+  return PM.listsProjectId === pmProject()?.id ? PM.lists : [];
 }
 
 function glAdminDef(id) {
   return glManageLists().find(l => l.id === id) || null;
 }
 
-async function loadManageLists() {
-  if (!(state.sessionUser?.role === 'admin' || state.currentProject?.can_manage)) return;
-  const pid = state.currentProject?.id || 'default';
+async function loadManageLists(projectId) {
+  if (!projectId) return;
+  const active = pmListsActive(projectId);
+  const seq = active ? ++PM.listsReqSeq : null;
+  if (active) {
+    PM.lists = [];
+    PM.listsProjectId = projectId;
+    PM.listsLoading = true;
+    PM.listsError = '';
+    glRenderAdmin();
+  }
+  let lists = [];
+  let error = '';
   try {
-    const { json } = await apiFetch('/api/lists?manage=1', { projectId: pid, timeout: 30000 });
-    if (json.code === 0 && (state.currentProject?.id || 'default') === pid) {
-      state.manageLists = json.data?.lists || [];
-      if (state.currentView === 'project-settings' && PM.tab === 'lists') glRenderAdmin();
-    }
-  } catch (e) { /* 保持现有配置 */ }
+    const { json } = await apiFetch('/api/lists?manage=1', { projectId, timeout: 30000 });
+    if (json.code !== 0) throw new Error(json.msg || '请稍后重试');
+    lists = json.data?.lists || [];
+  } catch (e) {
+    error = e.message || '请稍后重试';
+  }
+  if (seq !== PM.listsReqSeq || !pmListsActive(projectId)) return;
+  PM.lists = lists;
+  PM.listsError = error;
+  PM.listsLoading = false;
+  glRenderAdmin();
 }
 
 function renderNavLists() {
@@ -11224,7 +11494,7 @@ function bindGenericLists() {
     ta.focus();
     ta.setSelectionRange(start + v.length, start + v.length);
   });
-  document.getElementById('glFCancel')?.addEventListener('click', () => { document.getElementById('glAdminForm').hidden = true; });
+  document.getElementById('glFCancel')?.addEventListener('click', glCloseAdminForm);
   document.getElementById('glAdminForm')?.addEventListener('submit', (e) => { e.preventDefault(); glSaveForm(); });
   document.getElementById('glAdminTable')?.addEventListener('click', glAdminAction);
 
@@ -11316,12 +11586,25 @@ async function aiCfgTest() {
 function glRenderAdmin() {
   const box = document.getElementById('glAdminTable');
   if (!box) return;
+  const projectId = pmProject()?.id;
+  const writing = PM.listsWriting.has(projectId);
+  const ready = projectId && projectId === PM.listsProjectId && !PM.listsLoading && !PM.listsError;
+  document.getElementById('glAdminAdd').disabled = !ready || writing;
+  document.getElementById('glFSave').disabled = writing;
+  if (!ready) {
+    if (!projectId) box.textContent = '请选择要维护的项目';
+    else if (PM.listsProjectId === projectId && PM.listsError) {
+      box.innerHTML = `<p role="status">加载菜单失败：${escapeHTML(PM.listsError)}
+        <button type="button" class="btn btn-secondary btn-sm" data-gl-act="retry"${writing ? ' disabled' : ''}>重试</button></p>`;
+    } else box.innerHTML = '<p role="status">正在加载菜单…</p>';
+    return;
+  }
   const lists = glManageLists();
   box.innerHTML = `<table class="member-table gl-admin-table"><thead><tr><th>顺序</th><th>名称</th><th>数据表</th><th>标题字段</th><th>允许编辑</th><th>发起会话</th><th>操作</th></tr></thead><tbody>
     ${lists.map((l, i) => `<tr data-gl-id="${escapeHTML(l.id)}"><td>${i + 1}</td><td>${escapeHTML(l.name)}</td>
       <td><code>${escapeHTML(l.table_id)}</code>${l.view_id ? ` / <code>${escapeHTML(l.view_id)}</code>` : ''}</td>
       <td>${escapeHTML(l.title_field || '（默认）')}</td><td>${l.editable ? '是' : '否'}</td><td>${l.allow_dispatch ? '是' : '否'}</td>
-      <td class="gl-admin-ops"><button type="button" class="btn btn-secondary btn-sm" data-gl-act="up"${i === 0 ? ' disabled' : ''}>上移</button><button type="button" class="btn btn-secondary btn-sm" data-gl-act="down"${i === lists.length - 1 ? ' disabled' : ''}>下移</button>${l.kind === 'development' ? '<button type="button" class="btn btn-secondary btn-sm" data-gl-act="edit">编辑</button>' : '<button type="button" class="btn btn-secondary btn-sm" data-gl-act="edit">编辑</button><button type="button" class="btn btn-secondary btn-sm" data-gl-act="del">删除</button>'}</td></tr>`).join('')}
+      <td class="gl-admin-ops"><button type="button" class="btn btn-secondary btn-sm" data-gl-act="up"${writing || i === 0 ? ' disabled' : ''}>上移</button><button type="button" class="btn btn-secondary btn-sm" data-gl-act="down"${writing || i === lists.length - 1 ? ' disabled' : ''}>下移</button><button type="button" class="btn btn-secondary btn-sm" data-gl-act="edit"${writing ? ' disabled' : ''}>编辑</button>${l.kind === 'development' ? '' : `<button type="button" class="btn btn-secondary btn-sm" data-gl-act="del"${writing ? ' disabled' : ''}>删除</button>`}</td></tr>`).join('')}
   </tbody></table>`;
 }
 
@@ -11460,11 +11743,27 @@ function bindConversationSummary() {
   });
 }
 
-async function glOpenForm(id) {
-  gl.editId = id;
-  const def = id ? glAdminDef(id) : null;
+function glCloseAdminForm() {
+  ++gl.editSeq;
+  gl.editId = null;
+  gl.editProjectId = null;
+  gl.editSourceURL = '';
   const form = document.getElementById('glAdminForm');
   form.hidden = true;
+  form.reset();
+}
+
+async function glOpenForm(id) {
+  const projectId = pmProject()?.id;
+  if (!pmListsActive(projectId) || PM.listsProjectId !== projectId || PM.listsLoading || PM.listsError || PM.listsWriting.has(projectId)) return;
+  const def = id ? glAdminDef(id) : null;
+  if (id && !def) return;
+  glCloseAdminForm();
+  gl.editId = id;
+  gl.editProjectId = projectId;
+  gl.editSourceURL = def?.source_url || '';
+  const seq = gl.editSeq;
+  const form = document.getElementById('glAdminForm');
   const isDev = def?.kind === 'development';
   document.getElementById('glFormTitle').textContent = def ? `编辑清单「${def.name}」` : '新增清单';
   document.getElementById('glFName').value = def?.name || '';
@@ -11479,11 +11778,11 @@ async function glOpenForm(id) {
   let fields = [];
   if (def) {
     try {
-      const { json } = await apiFetch(`/api/lists/${encodeURIComponent(id)}/data`, { timeout: 45000 });
+      const { json } = await apiFetch(`/api/lists/${encodeURIComponent(id)}/data`, { projectId, timeout: 45000 });
       fields = json.data?.fields || [];
     } catch (e) { /* 无字段时只有默认 */ }
   }
-  if (gl.editId !== id) return;
+  if (gl.editSeq !== seq || gl.editProjectId !== projectId || !pmListsActive(projectId)) return;
   const names = fields.map(f => f.name);
   const summary = document.getElementById('glFSummary');
   const summaryField = def?.summary_field || '';
@@ -11522,7 +11821,8 @@ async function glOpenForm(id) {
 }
 
 async function glSaveForm() {
-  const id = gl.editId;
+  const { editId: id, editProjectId: projectId, editSeq: seq } = gl;
+  if (!pmListsActive(projectId) || PM.listsWriting.has(projectId) || document.getElementById('glAdminForm').hidden) return;
   const body = {
     name: document.getElementById('glFName').value.trim(),
     url: document.getElementById('glFUrl').value.trim(),
@@ -11535,60 +11835,63 @@ async function glSaveForm() {
   body.parent_field = document.getElementById('glFParent').value;
   if (!body.name) { showToast('请填写名称', 'info'); return; }
   if (!id && !body.url) { showToast('请粘贴多维表格链接', 'info'); return; }
-  const def = id ? glAdminDef(id) : null;
-  if (def && body.url === (def.source_url || '')) body.url = ''; // 链接未改：不重新解析
+  if (id && body.url === gl.editSourceURL) body.url = ''; // 链接未改：不重新解析
   if (!body.url) body.summary_field = document.getElementById('glFSummary').value;
-  const btn = document.getElementById('glFSave');
-  btn.disabled = true;
+  await glWriteAdmin(projectId, id ? `/api/lists/${encodeURIComponent(id)}` : '/api/lists', {
+    method: id ? 'PUT' : 'POST', body: JSON.stringify(body), timeout: 30000,
+  }, '保存清单', () => {
+    if (gl.editSeq === seq) glCloseAdminForm();
+    showToast('已保存，正在后台同步', 'success');
+  });
+}
+
+async function glWriteAdmin(projectId, url, options, label, onSuccess) {
+  PM.listsWriting.add(projectId);
+  glRenderAdmin();
   try {
-    const { status, json } = await apiFetch(id ? `/api/lists/${encodeURIComponent(id)}` : '/api/lists', { method: id ? 'PUT' : 'POST', body: JSON.stringify(body), timeout: 30000 });
-    if (json.code === 0) {
-      document.getElementById('glAdminForm').hidden = true;
-      showToast('已保存，正在后台同步', 'success');
-      await Promise.all([loadLists(), loadManageLists()]);
-    } else if (!handleNeedAuth(status, json, '保存清单')) {
-      showToast('保存失败: ' + (json.msg || ''), 'error');
+    const { status, json } = await apiFetch(url, { ...options, projectId });
+    if (json.code !== 0) {
+      if (!handleNeedAuth(status, json, label)) showToast(label + '失败：' + (json.msg || ''), 'error');
+      return;
     }
+    onSuccess?.();
+    const refresh = [loadManageLists(projectId)];
+    if (projectId === (state.currentProject?.id || 'default')) refresh.push(loadLists({ syncAdmin: false }));
+    await Promise.all(refresh);
   } catch (e) {
-    showToast('网络异常: ' + e.message, 'error');
+    showToast(label + '失败：' + e.message, 'error');
   } finally {
-    btn.disabled = false;
+    PM.listsWriting.delete(projectId);
+    if (pmListsActive(projectId)) glRenderAdmin();
   }
 }
 
 async function glAdminAction(e) {
   const b = e.target.closest('[data-gl-act]');
-  const row = e.target.closest('[data-gl-id]');
-  if (!b || !row) return;
-  const id = row.dataset.glId;
+  const projectId = pmProject()?.id;
+  if (!b || b.disabled || !pmListsActive(projectId) || PM.listsWriting.has(projectId)) return;
   const act = b.dataset.glAct;
-  if (act === 'edit') { glOpenForm(id); return; }
-  if (act === 'prompt') { pcOpenAdminPrompt(id); return; }
+  if (act === 'retry') { await loadManageLists(projectId); return; }
+  const id = b.closest('[data-gl-id]')?.dataset.glId;
+  const def = glAdminDef(id);
+  if (!def || PM.listsLoading || PM.listsError) return;
+  if (act === 'edit') { await glOpenForm(id); return; }
   if (act === 'del') {
-    const def = glAdminDef(id);
-    if (!confirm(`删除清单「${def?.name || ''}」？本地缓存一并清除（不影响飞书多维表格）。`)) return;
-    const { json } = await apiFetch(`/api/lists/${encodeURIComponent(id)}`, { method: 'DELETE' }).catch(() => ({ json: { msg: '网络异常' } }));
-    if (json.code !== 0) showToast('删除失败: ' + (json.msg || ''), 'error');
-    if (state.currentView === 'list:' + id) switchView('tasks');
-    await Promise.all([loadLists(), loadManageLists()]);
+    if (!confirm(`删除清单「${def.name}」？本地缓存一并清除（不影响飞书多维表格）。`)) return;
+    if (gl.editProjectId === projectId && gl.editId === id) glCloseAdminForm();
+    await glWriteAdmin(projectId, `/api/lists/${encodeURIComponent(id)}`, { method: 'DELETE' }, '删除清单', () => {
+      if (projectId === (state.currentProject?.id || 'default') && state.currentView === 'list:' + id) switchView('tasks');
+    });
     return;
   }
+  if (act !== 'up' && act !== 'down') return;
   const ids = glManageLists().map(l => l.id);
   const i = ids.indexOf(id);
   const j = act === 'up' ? i - 1 : i + 1;
-  if (i < 0 || j < 0 || j >= ids.length) return;
+  if (j < 0 || j >= ids.length) return;
   [ids[i], ids[j]] = [ids[j], ids[i]];
-  const { json } = await apiFetch('/api/lists-reorder', { method: 'POST', body: JSON.stringify({ ids }) }).catch(() => ({ json: { msg: '网络异常' } }));
-  if (json.code === 0) {
-    state.manageLists = json.data?.lists || state.manageLists;
-    void loadLists();
-  } else {
-    showToast('调整顺序失败: ' + (json.msg || ''), 'error');
-  }
-  renderNavLists();
-  glRenderAdmin();
+  await glWriteAdmin(projectId, '/api/lists-reorder', { method: 'POST', body: JSON.stringify({ ids }) }, '调整顺序');
 }
-
 
 // ================= 项目管理（租户与默认工作区） =================
 const PROJ_STORAGE_KEY = "ibpc_selected_project_id";
@@ -11614,7 +11917,6 @@ async function loadProjects() {
   applySessionChrome();
   renderProjectSelector();
   if (state.currentView === 'project-settings') renderProjectMgmt();
-  reopenProjectMgmtAfterSwitch();
 }
 
 function renderProjectSelector() {
@@ -11647,8 +11949,9 @@ function renderProjectSelector() {
 
 // 项目管理：左侧项目列表（系统管理员看全部，项目管理员看自己管理的），右侧按页签维护所选项目。
 // 编辑中的项目 = PM.selectedId；新建时 PM.creating=true，只开放「基本信息」页签。
-const PM = { backgroundPending: [], backgroundRemovals: new Set(), savingBasic: false, selectedId: '', creating: false, tab: 'basic', users: null, chats: null, chatsLoading: false, chatsError: '' };
-const PM_REOPEN_KEY = 'ibpc.projmgmt.reopen';
+const PM = { backgroundPending: [], backgroundRemovals: new Set(), savingBasic: false, selectedId: '', creating: false, tab: 'basic', users: null, chats: null, chatsLoading: false, chatsError: '',
+  listsProjectId: '', lists: [], listsLoading: false, listsError: '', listsReqSeq: 0, listsWriting: new Set(),
+};
 
 function pmProjects() { return (state.projects || []).filter(p => p.can_manage); }
 function pmProject() { return PM.creating ? null : pmProjects().find(p => p.id === PM.selectedId) || null; }
@@ -11677,6 +11980,7 @@ function renderProjectMgmt() {
 }
 
 function pmShowTab(tab) {
+  if (tab !== 'lists' && gl.editProjectId) glCloseAdminForm();
   PM.tab = tab;
   document.querySelectorAll('#projMgmtTabs .proj-tab-btn').forEach(b => b.classList.toggle('active', b.dataset.ptab === tab));
   document.querySelectorAll('#projMgmt .ppane').forEach(el => el.classList.toggle('active', el.dataset.ptab === tab));
@@ -12143,29 +12447,10 @@ async function pmMemberTableAction(e) {
 
 // 菜单管理沿用清单接口（按当前项目作用域），只能维护当前项目；选了其他项目时提示切换
 function pmRenderLists() {
-  const p = pmProject();
-  const other = document.getElementById('projListsOther');
-  const isCurrent = p && p.id === (state.currentProject?.id || 'default');
-  document.querySelectorAll('#settingsPaneLists > :not(#projListsOther)').forEach(n => { n.style.display = isCurrent ? '' : 'none'; });
-  other.hidden = isCurrent;
-  if (!isCurrent) {
-    other.innerHTML = p ? `<p>菜单属于各自的项目，请先切换到「${escapeHTML(p.name)}」再维护它的菜单。</p>
-      <button type="button" class="btn btn-primary btn-sm" data-pm-switch="${escapeHTML(p.id)}">切换到该项目</button>` : '';
-    return;
-  }
-  document.getElementById('glAdminForm').hidden = true;
-  glRenderAdmin();
-  void loadManageLists();
-}
-
-function reopenProjectMgmtAfterSwitch() {
-  let raw = '';
-  try { raw = sessionStorage.getItem(PM_REOPEN_KEY) || ''; sessionStorage.removeItem(PM_REOPEN_KEY); } catch (e) { raw = ''; }
-  if (!raw) return;
-  const [pid, tab] = raw.split(':');
-  PM.selectedId = pid;
-  PM.tab = tab || 'basic';
-  setTimeout(() => switchView('project-settings'), 0);
+  glCloseAdminForm();
+  const projectId = pmProject()?.id;
+  if (projectId) void loadManageLists(projectId);
+  else glRenderAdmin();
 }
 
 function pmRenderLinks() {
@@ -12236,14 +12521,6 @@ function bindProjectHandlers() {
   document.getElementById('projPaneEnv')?.addEventListener('submit', (e) => {
     e.preventDefault();
     void pmSaveProject({ repo_url: document.getElementById('projFRepo').value.trim(), server_host: document.getElementById('projFHost').value.trim() }, '公共开发环境已保存');
-  });
-  document.getElementById('projListsOther')?.addEventListener('click', (e) => {
-    const b = e.target.closest('[data-pm-switch]');
-    if (!b) return;
-    try { sessionStorage.setItem(PM_REOPEN_KEY, b.dataset.pmSwitch + ':lists'); } catch (err) { /* 忽略 */ }
-    localStorage.setItem(PROJ_STORAGE_KEY, b.dataset.pmSwitch);
-    clearUIState();
-    window.location.reload();
   });
   document.getElementById('projLinkAdd')?.addEventListener('click', () => {
     const p = pmProject();
@@ -12438,13 +12715,70 @@ function pcSelectProject(id) {
 function pcSwitchSub(sub) {
   pc.sub = sub;
   document.querySelectorAll('.pc-subtab').forEach(b => b.classList.toggle('active', b.dataset.pcTab === sub));
-  const panes = { dev: 'pcSubDev', prompts: 'pcSubPrompts', skills: 'pcSubSkills', workspace: 'pcSubWorkspace' };
+  const panes = { dev: 'pcSubDev', prompts: 'pcSubPrompts', skills: 'pcSubSkills', workspace: 'pcSubWorkspace', comm: 'pcSubComm' };
   Object.entries(panes).forEach(([k, id]) => document.getElementById(id)?.classList.toggle('active', k === sub));
   if (pcSettingsTabActive()) el.btnSaveAllSettings.hidden = sub !== 'dev';
   if (sub === 'dev') void pcLoadDev();
   else if (sub === 'prompts') void pcLoadPrompts();
   else if (sub === 'skills') void pcLoadSkills();
   else if (sub === 'workspace') void pcLoadWorkspace();
+  else if (sub === 'comm') void pcLoadComm();
+}
+
+async function pcLoadComm() {
+  const pane = document.getElementById('pcSubComm');
+  if (!pane) return;
+  const projectId = pcProjectId();
+  pane.innerHTML = '<div class="ws-hint">' + (projectId ? '加载中…' : '请选择项目') + '</div>';
+  const request = Symbol();
+  pc.commLoad = request;
+  if (!projectId) return;
+  const active = () => pc.commLoad === request && pcProjectId() === projectId;
+  let chats = [], defaults = [];
+  const render = () => {
+    if (!active()) return;
+    const pins = commPinRows(chats) || '<div class="ws-hint">暂无显示的群</div>';
+    const results = pane.querySelector?.('[data-comm-results]');
+    if (results) {
+      results.innerHTML = commSearchResults(chats, search);
+      pane.querySelector('[data-comm-pins]').innerHTML = pins;
+      return;
+    }
+    const section = (title, rows) => '<section class="ws-section"><h4 class="ws-section-title">' + title + '</h4>' + rows + '</section>';
+    const hint = text => '<div class="ws-hint">' + escapeHTML(text) + '</div>';
+    pane.innerHTML = section('项目默认参考群', defaults.map(chat => hint(chat.name || chat.chat_id)).join('') || hint('暂无项目默认群')) +
+      section('我显示的沟通群（按顺序）', '<div data-comm-pins>' + pins + '</div>') +
+      section('可添加的群', commSearchInput(search) + '<div data-comm-results aria-live="polite">' + commSearchResults(chats, search) + '</div>');
+  };
+  const search = createCommSearch(projectId, active, render);
+  pane.oninput = event => {
+    const input = commClosest(event.target, '[data-comm-search]');
+    if (active() && input) search.run(input.value);
+  };
+  pane.onclick = async event => {
+    if (!active()) return;
+    if (commClosest(event.target, '[data-comm-auth]')) {
+      ccGoSettings('personal:feishuAuth');
+      return;
+    }
+    const edited = commPinEdit(event.target, chats, search.candidates);
+    if (!edited) return;
+    const saved = await saveCommPins(edited, projectId);
+    if (saved && active()) {
+      chats = saved;
+      render();
+    }
+  };
+  try {
+    const { json } = await apiFetch('/api/comm-chats', { projectId });
+    if (json.code !== 0) throw commRequestError(json, '读取沟通群失败');
+    chats = json.data || [];
+    defaults = json.defaults || [];
+  } catch (err) {
+    if (active()) pane.innerHTML = commCandidateErrorHTML(err.message);
+    return;
+  }
+  render();
 }
 
 async function pcLoadWorkspace() {

@@ -49,10 +49,11 @@ test('沟通群 tab isolates delayed group requests, toggles file filtering, pre
   const ctx = vm.createContext({
     WS: { tab: 'detail' },
     state: { currentProject: { id: 'p' }, currentView: 'conversations', sessionUser: { open_id: 'ou_me' }, selectedConvId: 'conv' },
+    renderWorkspace() {}, renderConvFiles() {},
     el: { detailPanelBody: node(), chatInput: node({ disabled: false, closest: () => form }) },
     document: { getElementById: id => nodes[id], querySelectorAll: () => [] },
     localStorage: { getItem: key => local[key], setItem: (key, value) => { local[key] = value; } },
-    currentEventProjectID: () => 'p',
+    currentEventProjectID: () => 'p', filterAndRenderConversations() {},
     WS_DRAG_MIME: 'test/drag', URLSearchParams, URL, File, Blob, EventSource: FakeEventSource,
     renderMarkdown: text => '<p>' + text + '</p>',
     isSafeUrl: () => true, escapeHTML, cfIcon: () => ['📎'], formatTime: () => '10:20',
@@ -61,10 +62,11 @@ test('沟通群 tab isolates delayed group requests, toggles file filtering, pre
     openFilePreview: (...args) => previews.push(args),
     showToast: msg => notices.push(msg),
     async apiFetch(url, opts) {
-      assert.equal(opts.projectId, 'p');
+      if (url !== '/api/conversations') assert.equal(opts.projectId, 'p');
       queries.push(url);
       const ok = data => ({ status: 200, json: { code: 0, data } });
-      if (url === '/api/comm-chats') return ok([{ chat_id: 'oc_a', name: '第一群' }, { chat_id: 'oc_b', name: '第二群' }]);
+      if (url === '/api/conversations') return ok([]);
+      if (url.split('?')[0] === '/api/comm-chats') return ok([{ chat_id: 'oc_a', name: '第一群' }, { chat_id: 'oc_b', name: '第二群' }]);
       if (url.includes('/oc_a/')) return new Promise(resolve => {
         resolveA = () => resolve(ok({ messages: [{ sender_name: '旧群', content: '不能串群' }] }));
       });
@@ -79,19 +81,18 @@ test('沟通群 tab isolates delayed group requests, toggles file filtering, pre
   });
   vm.runInContext(slice('const DETAIL_TAB_KEY', '// ================= 文件页签') +
     slice('const ATTACH_MAX_IMAGE', '// 发送失败：内容回填') +
-    slice('function connectWorkbenchEvents', '// 只轮询当前打开的会话'), ctx);
+    slice('function connectWorkbenchEvents', '// 只轮询当前打开的会话') +
+    app.match(/let convListPollBusy[\s\S]*?^}/m)[0], ctx);
   ctx.installCommChatHandlers();
   ctx.initAttachments();
   ctx.applyDetailTab('comm');
   await tick();
   assert.equal(panel.hidden, false);
   assert.equal(ctx.el.detailPanelBody.hidden, true);
-  assert.match(panel.innerHTML, /选择沟通群/);
+  assert.match(panel.innerHTML, /第一群/);
+  assert.ok(resolveA, 'opening the tab loads the first group automatically');
   assert.doesNotMatch(panel.innerHTML, /btn-bubble-copy/);
   const pick = id => ({ closest: sel => sel === '[data-comm-pick]' ? { dataset: { commPick: id } } : null });
-  panel.fire('click', { target: pick('oc_a') });
-  await tick();
-  assert.ok(resolveA);
   panel.fire('click', { target: pick('oc_b') });
   await tick();
   resolveA();
@@ -128,18 +129,31 @@ test('沟通群 tab isolates delayed group requests, toggles file filtering, pre
   await tick();
   assert.match(queries.at(-1), /cursor=page_2/);
   ctx.connectWorkbenchEvents();
+  eventListeners.status({ ready: true });
   const before = queries.length;
   eventListeners.comm_message({ project_id: 'other', chat_id: 'oc_b' });
-  eventListeners.comm_message({ project_id: 'p', chat_id: 'oc_a' });
   assert.equal(queries.length, before);
+  eventListeners.comm_message({ project_id: 'p', chat_id: 'oc_a' });
+  await tick();
+  assert.deepEqual(queries.slice(before).map(url => url.split('&')[0]), ['/api/comm-chats?sync=stale', '/api/comm-chats/oc_b/messages?files_only=1']);
   eventListeners.comm_message({ project_id: 'p', chat_id: 'oc_b' });
   await tick();
-  assert.equal(queries.length, before + 1);
+  assert.equal(queries.length, before + 3);
+  assert.match(queries.at(-1), /refresh=1/);
+  await ctx.pollConversationList();
+  await tick();
+  assert.deepEqual(queries.slice(-3).map(url => url.split('&')[0]), [
+    '/api/comm-chats?sync=stale', '/api/conversations', '/api/comm-chats/oc_b/messages?files_only=1',
+  ]);
 
   ctx.el.chatInput.disabled = true;
   panel.fire('click', { target: target(0, { '[data-comm-add]': true }) });
   assert.match(notices.at(-1), /请先打开/);
   assert.equal(downloads.length, 1);
+  for (const tab of ['detail', 'workspace', 'files']) {
+    ctx.applyDetailTab(tab);
+    assert.equal(panel.hidden, true);
+  }
 });
 
 test('沟通群按时间升序显示头像、系统消息和提及，未读不跟文件过滤走', () => {
@@ -172,13 +186,21 @@ test('沟通群按时间升序显示头像、系统消息和提及，未读不�
     ];
     commChat.chatId = 'oc';
     commChat.messages = [
-      { message_id: 'm2', sender_id: 'u', sender_name: '李', sender_type: 'user', created_at: '2026-11-26T10:21:00Z', content: '后一条 @所有人' },
+      { message_id: 'm2', reply_to: 'm1', sender_id: 'u', sender_name: '李', sender_type: 'user', created_at: '2026-11-26T10:21:00Z', content: '后一条 @所有人' },
       { message_id: 'm1', sender_id: 'u', sender_name: '李', sender_type: 'user', created_at: '2026-11-26T10:20:00Z', content: '先一条' },
       { message_id: 'm0', sender_type: 'system', msg_type: 'system', created_at: '2026-11-26T10:19:00Z', content: '李涛涛 邀请 BOOGOO 加入了群聊。新成员可查看全部历史消息。' },
-      { message_id: 'm3', sender_id: 'w', sender_name: '王', msg_type: 'post', created_at: '2026-11-26T10:23:00Z', content: '<p>1</p>', files: [{ kind: 'file', type: 'pdf', name: 'a.pdf', url: 'https://demo.feishu.cn/file/a.pdf' }] },
+      { message_id: 'm3', reply_to: 'unknown', sender_id: 'w', sender_name: '客户王工', sender_avatar: 'https://example.test/customer.png', msg_type: 'post', created_at: '2026-11-26T10:23:00Z', content: '<p>1</p>', files: [{ kind: 'file', type: 'pdf', name: 'a.pdf', url: 'https://demo.feishu.cn/file/a.pdf' }] },
     ];
     renderCommChats();
   `, ctx);
+  assert.match(panel.innerHTML, /class="comm-avatar" src="https:\/\/example.test\/customer.png"/);
+  assert.match(panel.innerHTML, /class="comm-name">客户王工/);
+  const decorated = ctx.decorateCommMentions('<p>@高飞，请看下 @李&#39; @王！ test@example.com <code>@代码</code></p><pre><span>@预排版</span></pre>');
+  assert.equal((decorated.match(/comm-at/g) || []).length, 3);
+  assert.match(decorated, /@高飞<\/span>，请看下/);
+  assert.match(decorated, /@李<\/span>&#39;/);
+  assert.equal(ctx.commDisplayText({ content: '<p>泛型 <T><br>HTML <div></p>' }), '泛型 <T>\nHTML <div>');
+  assert.equal(ctx.commTextWithoutFiles('见 [说明](https://example.com)', []), '见 [说明](https://example.com)');
   const html = panel.innerHTML;
   assert.ok(html.indexOf('先一条') < html.indexOf('后一条'));
   assert.ok(html.indexOf('加入了群聊') < html.indexOf('先一条'));
@@ -191,8 +213,10 @@ test('沟通群按时间升序显示头像、系统消息和提及，未读不�
   assert.match(html, /a\.pdf/);
   assert.doesNotMatch(html, /<p>1<\/p>/);
   assert.equal((html.match(/class="comm-name"/g) || []).length, 2);
-  assert.equal((html.match(/comm-avatar-fallback/g) || []).length, 2);
+  assert.equal((html.match(/comm-avatar-fallback/g) || []).length, 1);
   assert.match(html, /comm-follow-gap/);
+  assert.match(html, /comm-quote">李: 先一条/);
+  assert.match(html, /comm-quote">回复了一条消息/);
 });
 
 test('项目沟通群搜索、手动添加、移除及保存', async () => {
@@ -238,4 +262,217 @@ test('项目沟通群搜索、手动添加、移除及保存', async () => {
   assert.deepEqual(saves[0].comm_chats, [
     { chat_id: 'oc_found', name: '搜索群' }, { chat_id: 'oc_manual', name: '手输群' },
   ]);
+});
+
+test('个人中心与右侧管理保存同一项目清单，可排序、清空和添加首群', async () => {
+  assert.match(html, /data-pc-tab="comm">我的沟通群/);
+  const css = readFileSync(join(__dirname, '../web/style.css'), 'utf8');
+  assert.match(css, /\.detail-panel-body\.comm-panel:not\(\[hidden\]\)\s*\{\s*display:\s*flex/);
+  const pane = node();
+  const panel = node();
+  const defaults = [{ chat_id: 'a', name: '项目默认群' }];
+  const candidates = [...defaults, { chat_id: 'b', name: '另一群' }];
+  let saved = defaults;
+  let project = 'p';
+  let denied = false;
+  const calls = [];
+  const navigation = [];
+  let debounce;
+  const searchInput = value => ({
+    target: { value, closest: selector => selector === '[data-comm-search]' ? { value } : null },
+  });
+  const candidateCalls = () => calls.filter(([url]) => url.startsWith('/api/comm-chats/candidates'));
+  const assertEmptySearch = node => {
+    assert.match(node.innerHTML, /输入群名关键词搜索你参与的飞书群/);
+    assert.doesNotMatch(node.innerHTML, /data-comm-edit="add"/);
+  };
+  const ctx = vm.createContext({
+    WS: { tab: 'comm' },
+    state: { currentProject: { id: 'p' }, currentView: 'conversations', sessionUser: {} },
+    pc: {}, pcProjectId: () => project, currentEventProjectID: () => 'p',
+    el: {}, escapeHTML, URLSearchParams, setTimeout: callback => { debounce = callback; }, showToast(msg) { assert.fail(msg); },
+    ccGoSettings: tab => navigation.push(tab),
+    document: { getElementById: id => ({ pcSubComm: pane, commPanel: panel })[id] },
+    localStorage: { getItem() {} },
+    async apiFetch(url, opts) {
+      calls.push([url, opts.projectId]);
+      const ok = data => ({ json: { code: 0, data, defaults } });
+      if (url.startsWith('/api/comm-chats/candidates')) return denied ? { json: { code: -1, msg: '授权已失效' } } : ok(candidates);
+      if (opts.method === 'PUT') return ok(saved = JSON.parse(opts.body).chats);
+      if (url === '/api/comm-chats') return ok(saved);
+      return ok({ messages: [] });
+    },
+  });
+  vm.runInContext(slice('const DETAIL_TAB_KEY', '// ================= 文件页签') +
+    slice('async function pcLoadComm', 'async function pcLoadWorkspace'), ctx);
+  ctx.installCommChatHandlers();
+  await ctx.pcLoadComm();
+  assert.match(pane.innerHTML, /项目默认参考群[\s\S]*项目默认群/);
+  assertEmptySearch(pane);
+  assert.deepEqual(candidateCalls(), []);
+  pane.oninput(searchInput('另一'));
+  await debounce();
+  assert.deepEqual(candidateCalls(), [['/api/comm-chats/candidates?q=' + encodeURIComponent('另一'), 'p']]);
+  const target = (action, chatId) => ({
+    closest: selector => selector === '[data-comm-edit]' ? { dataset: { commEdit: action, chatId } } : null,
+  });
+  await pane.onclick({ target: target('add', 'b') });
+  assert.equal(vm.runInContext('commChat.chatId', ctx), 'a');
+  await pane.onclick({ target: target('up', 'b') });
+  assert.deepEqual(saved.map(c => c.chat_id), ['b', 'a']);
+  await pane.onclick({ target: target('remove', 'a') });
+  assert.equal(vm.runInContext('commChat.chatId', ctx), 'b');
+  await ctx.openCommManage();
+  assertEmptySearch(panel);
+  assert.equal(candidateCalls().length, 1);
+  assert.match(panel.innerHTML, /data-comm-edit="remove"/);
+  assert.match(panel.innerHTML, /data-comm-done>完成/);
+  panel.fire('click', { target: target('remove', 'b') });
+  await tick();
+  assert.deepEqual(saved, []);
+  panel.fire('click', { target: { closest: sel => sel === '[data-comm-done]' ? {} : null } });
+  assert.doesNotMatch(panel.innerHTML, /role="dialog"/);
+  await ctx.openCommManage();
+  assertEmptySearch(panel);
+  assert.equal(candidateCalls().length, 1);
+  panel.fire('input', searchInput('另一'));
+  await debounce();
+  panel.fire('click', { target: target('add', 'b') });
+  await tick();
+  assert.equal(vm.runInContext('commChat.chatId', ctx), 'b');
+
+  project = 'other';
+  denied = true;
+  await ctx.pcLoadComm();
+  assertEmptySearch(pane);
+  assert.equal(candidateCalls().length, 2);
+  pane.oninput(searchInput('另一'));
+  await debounce();
+  assert.deepEqual(calls.at(-1), ['/api/comm-chats/candidates?q=' + encodeURIComponent('另一'), 'other']);
+  assert.match(pane.innerHTML, /授权已失效[\s\S]*飞书个人授权/);
+  await pane.onclick({ target: { closest: sel => sel === '[data-comm-auth]' ? {} : null } });
+  assert.deepEqual(navigation, ['personal:feishuAuth']);
+});
+
+test('仅当前可见沟通群贴底后推进已读，数量取服务端结果', async () => {
+  const stream = node({ scrollHeight: 300, clientHeight: 100, scrollTop: 150 });
+  const panel = node();
+  const calls = [];
+  const ctx = vm.createContext({
+    WS: { tab: 'comm' }, state: { currentView: 'conversations' }, el: {},
+    document: { hidden: false, getElementById: () => panel },
+    localStorage: { getItem() {} }, escapeHTML,
+    async apiFetch(url, opts) {
+      calls.push([url, JSON.parse(opts.body)]);
+      return { json: { code: 0, data: { unread: 2 } } };
+    },
+  });
+  vm.runInContext(slice('const DETAIL_TAB_KEY', '// ================= 文件页签') + String.raw`
+    Object.assign(commChat, { projectId: 'p', chatId: 'oc', chats: [{ chat_id: 'oc', unread: 8 }],
+      messages: [{ message_id: 'om_latest' }] });
+    renderCommChats = () => {};
+  `, ctx);
+  ctx.onCommScroll({ currentTarget: stream });
+  stream.scrollTop = 200;
+  panel.hidden = true;
+  ctx.onCommScroll({ currentTarget: stream });
+  panel.hidden = false;
+  vm.runInContext('commChat.filesOnly = true', ctx);
+  ctx.onCommScroll({ currentTarget: stream });
+  assert.deepEqual(calls, []);
+  vm.runInContext('commChat.filesOnly = false', ctx);
+  ctx.onCommScroll({ currentTarget: stream });
+  await tick();
+  assert.deepEqual(calls, [['/api/comm-chats/oc/read', { message_id: 'om_latest' }]]);
+  assert.equal(vm.runInContext('commChat.chats[0].unread', ctx), 2);
+});
+
+test('沟通群搜索防抖并忽略过期响应，个人中心保留输入框和光标', async () => {
+  const input = node({ selectionStart: 0, selectionEnd: 0 });
+  const results = node();
+  const pins = node();
+  const pane = node({
+    querySelector(selector) {
+      if (!this.innerHTML?.includes('data-comm-search')) return null;
+      return { '[data-comm-results]': results, '[data-comm-pins]': pins, '[data-comm-search]': input }[selector];
+    },
+  });
+  const document = { activeElement: input, getElementById: id => id === 'pcSubComm' ? pane : null };
+  const timers = new Map();
+  let timerId = 0;
+  const runDebounce = () => {
+    assert.equal(timers.size, 1);
+    const [id, callback] = timers.entries().next().value;
+    timers.delete(id);
+    return callback();
+  };
+  const queries = [];
+  const replies = new Map();
+  const ok = (data) => ({ json: { code: 0, data } });
+  const ctx = vm.createContext({
+    document, pc: {}, state: {}, pcProjectId: () => 'child', escapeHTML,
+    setTimeout(callback, delay) {
+      assert.equal(delay, 300);
+      timers.set(++timerId, callback);
+      return timerId;
+    },
+    clearTimeout: id => timers.delete(id),
+    apiFetch(url, opts) {
+      assert.equal(opts.projectId, 'child');
+      if (url === '/api/comm-chats') return ok([]);
+      queries.push(url);
+      return new Promise(resolve => replies.set(url, resolve));
+    },
+  });
+  vm.runInContext(slice('const DETAIL_TAB_KEY', '// ================= 文件页签') +
+    slice('async function pcLoadComm', 'async function pcLoadWorkspace'), ctx);
+  await ctx.pcLoadComm();
+  assert.match(pane.innerHTML, /type="search"[^>]*搜索我参与的飞书群/);
+  assert.match(pane.innerHTML, /输入群名关键词搜索你参与的飞书群/);
+  assert.deepEqual(queries, []);
+  assert.equal(timers.size, 0);
+  const original = pane.innerHTML;
+  input.closest = selector => pane.querySelector(selector);
+  const type = (value, caret = value.length) => {
+    Object.assign(input, { value, selectionStart: caret, selectionEnd: caret });
+    pane.oninput({ target: input });
+  };
+  type('初');
+  type('初次');
+  const first = runDebounce();
+  assert.match(results.innerHTML, /加载中/);
+  type(' 新 & 群 ', 4);
+  const latest = runDebounce();
+  const firstURL = '/api/comm-chats/candidates?q=' + encodeURIComponent('初次');
+  const latestURL = '/api/comm-chats/candidates?q=' + encodeURIComponent('新 & 群');
+  assert.deepEqual(queries, [firstURL, latestURL]);
+  replies.get(latestURL)(ok([{ chat_id: 'oc_new', name: '最新结果' }]));
+  await latest;
+  replies.get(firstURL)(ok([{ chat_id: 'oc_old', name: '过期结果' }]));
+  await first;
+  assert.match(results.innerHTML, /最新结果/);
+  assert.doesNotMatch(results.innerHTML, /过期结果/);
+  assert.equal(pane.innerHTML, original);
+  assert.equal(document.activeElement, pane.querySelector('[data-comm-search]'));
+  assert.equal(input.value, ' 新 & 群 ');
+  assert.equal(input.selectionStart, 4);
+
+  type('');
+  assert.match(results.innerHTML, /输入群名关键词搜索你参与的飞书群/);
+  assert.doesNotMatch(results.innerHTML, /最新结果|data-comm-edit="add"/);
+  type('待取消');
+  assert.equal(timers.size, 1);
+  type('   ');
+  assert.equal(timers.size, 0);
+  assert.deepEqual(queries, [firstURL, latestURL]);
+
+  type('初次');
+  const cleared = runDebounce();
+  type('');
+  const emptyResults = results.innerHTML;
+  assert.match(emptyResults, /输入群名关键词搜索你参与的飞书群/);
+  replies.get(firstURL)({ json: { code: -1, msg: '过期错误' } });
+  await cleared;
+  assert.equal(results.innerHTML, emptyResults);
+  assert.deepEqual(queries, [firstURL, latestURL, firstURL]);
 });

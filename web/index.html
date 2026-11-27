@@ -6,7 +6,7 @@
   <meta name="format-detection" content="telephone=no">
   <meta name="theme-color" content="#F3F4F6">
   <title>iBPC 开发工作台</title>
-  <link rel="stylesheet" href="/style.css?v=20261126comm2">
+  <link rel="stylesheet" href="/style.css?v=20261126workspace1">
   <link rel="stylesheet" href="/mobile.css?v=20261126comm1">
   <link rel="stylesheet" href="/project-memory.css?v=20261120r9">
   <link rel="stylesheet" href="/insights.css?v=20261125v6">
@@ -996,6 +996,7 @@
                       <button type="button" class="pc-subtab" data-pc-tab="prompts">我的提示词</button>
                       <button type="button" class="pc-subtab" data-pc-tab="skills">我的 Skill</button>
                       <button type="button" class="pc-subtab" data-pc-tab="workspace">我的工作区</button>
+                      <button type="button" class="pc-subtab" data-pc-tab="comm">我的沟通群</button>
                     </div>
                   </div>
                   <div class="pc-sub active" id="pcSubDev">
@@ -1141,6 +1142,7 @@
                       <div id="pcWorkspacePersonal" aria-live="polite"></div>
                     </section>
                   </div>
+                  <div class="pc-sub" id="pcSubComm" aria-live="polite"></div>
                 </div>
               </div>
             </div>
@@ -1392,7 +1394,6 @@
             <!-- Pane: 菜单管理（可配置清单） -->
                 <div class="ppane" id="settingsPaneLists" data-ptab="lists">
               <p class="section-intro" id="projListsIntro">项目左侧的清单菜单。粘贴多维表格数据表链接（<code>/base/…?table=tbl…</code> 或知识库 <code>/wiki/…?table=tbl…</code>），保存后立即同步一次，之后每 5 分钟后台同步。支持添加多维表格清单并自定义排序与回写字段。开发清单可在这里更换数据表、标题字段和负责人字段。</p>
-              <div class="proj-lists-other" id="projListsOther" hidden></div>
               <div class="gl-admin-bar"><button type="button" class="btn btn-primary btn-sm" id="glAdminAdd">＋ 新增清单</button></div>
               <div id="glAdminTable" class="member-table-wrap"></div>
               <form id="glAdminForm" class="gl-admin-form" hidden>
@@ -1656,7 +1657,7 @@
   </div>
   <script src="/ticket-assistant.js?v=20261119ticket2"></script>
   <script src="/project-memory.js?v=202611209"></script>
-  <script src="/app.js?v=20261126comm2"></script>
+  <script src="/app.js?v=20261126workspace1"></script>
   <script src="/insights.js?v=20261125v7"></script>
   <script src="/mobile.js?v=20261115q78b"></script>
   <dialog id="convSnapshotDialog" class="snap-dialog" aria-labelledby="convSnapshotTitle">

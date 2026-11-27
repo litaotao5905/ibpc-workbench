@@ -194,6 +194,7 @@ type WikiNodeInfo struct {
  ObjToken string `json:"obj_token"`
  ObjType string `json:"obj_type"`
  Title string `json:"title"`
+ HasChild bool `json:"has_child"`
 }
 func (s *IMService) GetWikiNode(nodeToken string)(WikiNodeInfo,error) {
  if !ValidLinkToken(nodeToken){return WikiNodeInfo{},fmt.Errorf("知识库节点标识无效")}

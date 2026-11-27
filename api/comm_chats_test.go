@@ -5,9 +5,11 @@ import (
 	"fmt"
 	"net/http"
 	"net/http/httptest"
+	"net/url"
 	"strings"
 	"testing"
 
+	"ibpc-workbench/feishu"
 	"ibpc-workbench/model"
 	"ibpc-workbench/service"
 	"ibpc-workbench/storage"
@@ -102,15 +104,15 @@ func TestCommChatConfigAndProjectScopedAccess(t *testing.T) {
 	}
 	for _, cookie := range []*http.Cookie{admin, manager, member} {
 		w := request("/api/comm-chats", cookie, true)
-		if w.Code != 200 || strings.Contains(w.Body.String(), "第二群") || strings.Contains(w.Body.String(), "新群名") ||
-			strings.Contains(w.Body.String(), "oc_mock_comm") {
-			t.Fatalf("untouched personal list: %d %s", w.Code, w.Body)
+		if w.Code != 200 || getPath(t, w, "data").([]any)[0].(map[string]any)["chat_id"] != "oc_mock_comm_2" ||
+			getPath(t, w, "defaults").([]any)[0].(map[string]any)["chat_id"] != "oc_mock_comm_1" {
+			t.Fatalf("inherited member chats and project reference: %d %s", w.Code, w.Body)
 		}
 		if w := request(base, cookie, true); w.Code != 403 {
 			t.Fatalf("unguarded %s: %d %s", base, w.Code, w.Body)
 		}
 	}
-	if w := request("/api/comm-chats/candidates", member, true); w.Code != 200 ||
+	if w := request("/api/comm-chats/candidates?q=%20"+url.QueryEscape("内部实施")+"%20", member, true); w.Code != 200 ||
 		!strings.Contains(w.Body.String(), "内部实施沟通群") || strings.Contains(w.Body.String(), "客户交付沟通群") ||
 		strings.Contains(w.Body.String(), "oc_delivery") || strings.Contains(w.Body.String(), "oc_test") {
 		t.Fatalf("candidates: %d %s", w.Code, w.Body)
@@ -130,8 +132,11 @@ func TestCommChatConfigAndProjectScopedAccess(t *testing.T) {
 	if w := request("/api/comm-chats", admin, true); strings.Contains(w.Body.String(), "管理员不该改我的") || !strings.Contains(w.Body.String(), "第二群") {
 		t.Fatalf("admin list changed by someone else: %s", w.Body)
 	}
-	if w := request("/api/comm-chats", member, true); strings.Contains(w.Body.String(), "第二群") {
-		t.Fatalf("member inherited another list: %s", w.Body)
+	if w := request("/api/comm-chats", member, true); getPath(t, w, "data").([]any)[0].(map[string]any)["name"] != "第二群" {
+		t.Fatalf("member inherited another user's edit: %s", w.Body)
+	}
+	if w := request(allowed, member, true); w.Code != 200 {
+		t.Fatalf("inherited chat cannot load messages: %d %s", w.Code, w.Body)
 	}
 	stored = storage.NewProjectStore(cfg.Snapshot().Server.DataDir).GetProject(pid)
 	if len(stored.CommChats) != 2 {
@@ -149,8 +154,8 @@ func TestCommChatConfigAndProjectScopedAccess(t *testing.T) {
 			t.Fatalf("SSE denied pinned member %+v", user)
 		}
 	}
-	if h.canReceiveWorkbenchEvent(&model.WorkbenchUser{OpenID: testMemberTwo, Role: model.RoleMember}, service.WorkbenchEvent{Type: "comm_message", ProjectID: pid, ChatID: "oc_mock_comm_2", MsgID: "om_event"}) {
-		t.Fatal("SSE delivered a chat this person did not select")
+	if !h.canReceiveWorkbenchEvent(&model.WorkbenchUser{OpenID: testMemberTwo, Role: model.RoleMember}, service.WorkbenchEvent{Type: "comm_message", ProjectID: pid, ChatID: "oc_mock_comm_2", MsgID: "om_event"}) {
+		t.Fatal("SSE denied inherited member")
 	}
 	h.checkChatMember = func(string, string) error { return nil }
 	if w := put(`{"chats":[{"chat_id":"oc_mock_comm_1","name":"新群名"},{"chat_id":"oc_mock_comm_2","name":"第二群"}]}`, manager); w.Code != 200 {
@@ -172,10 +177,24 @@ func TestCommChatConfigAndProjectScopedAccess(t *testing.T) {
 	if w := put(`{"chats":[]}`, manager); w.Code != 200 {
 		t.Fatalf("clear pins: %d %s", w.Code, w.Body)
 	}
+	if w := request("/api/comm-chats", manager, true); w.Code != 200 || !strings.Contains(w.Body.String(), "\"data\":[]") {
+		t.Fatalf("explicit clear inherited defaults again: %d %s", w.Code, w.Body)
+	}
 	if w := request(base, manager, true); w.Code != 404 {
 		t.Fatalf("unselected chat remains accessible: %d %s", w.Code, w.Body)
 	}
 	if w := request(allowed, admin, true); w.Code != 200 {
 		t.Fatalf("admin's own pin was cleared: %d %s", w.Code, w.Body)
+	}
+}
+
+func TestCommChatPersonalAuthErrors(t *testing.T) {
+	h := &Handler{}
+	for _, err := range []error{service.ErrViewerAuthRequired, feishu.ErrUserAuthRequired, feishu.ErrUserAuthExpired, fmt.Errorf("99991679: scope required")} {
+		w := httptest.NewRecorder()
+		h.writeCommErr(w, err)
+		if w.Code != http.StatusUnauthorized || !strings.Contains(w.Body.String(), `"need_auth":true`) {
+			t.Fatalf("auth error %v returned %d %s", err, w.Code, w.Body)
+		}
 	}
 }

@@ -14,6 +14,7 @@ import (
 
 	"ibpc-workbench/feishu"
 	"ibpc-workbench/model"
+	"ibpc-workbench/storage"
 )
 
 var ErrCommChatNotFound = errors.New("该群不在你的沟通群清单里")
@@ -40,6 +41,7 @@ type CommChatPage struct {
 	Messages   []model.CommChatMessage `json:"messages"`
 	NextCursor string                  `json:"next_cursor"`
 	HasMore    bool                    `json:"has_more"`
+	Unread     int                     `json:"unread"`
 }
 
 func (s *WorkbenchService) commChatRoot() *WorkbenchService {
@@ -58,48 +60,115 @@ func (s *WorkbenchService) commChatBucket(chatID string) *commChatCache {
 	return bucket.(*commChatCache)
 }
 
-// RequireCommChat 先核实当前账号的群成员身份（管理员也不豁免），再确认该群在本人这个项目的清单里。
+// RequireCommChat 核实群在当前清单内，且当前账号仍是群成员。
 // 呆呆鸟协同群直接拒绝，并且不会为了拒绝它去拉消息。
 func (s *WorkbenchService) RequireCommChat(projectID, openID, chatID string, check func(string, string) error) error {
 	if strings.TrimSpace(chatID) == "" || s.isCollaborationChat(chatID) {
 		return ErrCommChatNotFound
 	}
 	if check == nil {
-		check = s.RequireChatMember
+		check = s.requireCommChatMember
 	}
-	if err := check(openID, chatID); err != nil {
-		return err
+	pins := s.commAccounts().GetCommPins(projectID, openID)
+	for _, pin := range pins {
+		if pin.ChatID == chatID {
+			return check(openID, chatID)
+		}
 	}
-	if !s.commAccounts().HasCommPin(projectID, openID, chatID) {
-		return ErrCommChatNotFound
+	if pins == nil {
+		for _, chat := range s.CommChatDefaults(projectID) {
+			if chat.ChatID == chatID {
+				return check(openID, chatID)
+			}
+		}
 	}
-	return nil
+	return ErrCommChatNotFound
 }
 
-// ListCommChats 只返回这个人在当前项目里选过的群，顺序不变。不在群里的仍留在清单中，但未读记为 0。
+func (s *WorkbenchService) CommChatDefaults(projectID string) []model.CommChat {
+	out := []model.CommChat{}
+	root := s.commChatRoot()
+	if root.projectStore != nil {
+		if project := root.GetProject(projectID); project != nil {
+			for _, chat := range project.CommChats {
+				if feishu.ValidResourceID(chat.ChatID) && !s.isCollaborationChat(chat.ChatID) {
+					out = append(out, chat)
+				}
+			}
+		}
+	}
+	return out
+}
+
 func (s *WorkbenchService) ListCommChats(projectID, openID string, check func(string, string) error) ([]model.CommChatView, error) {
 	pins := s.commAccounts().GetCommPins(projectID, openID)
+	inherited := pins == nil
+	if inherited {
+		for _, chat := range s.CommChatDefaults(projectID) {
+			pins = append(pins, model.UserCommPin{ChatID: chat.ChatID, Name: chat.Name})
+		}
+	}
 	out := make([]model.CommChatView, 0, len(pins))
 	for _, pin := range pins {
+		if s.isCollaborationChat(pin.ChatID) {
+			continue
+		}
 		inChat, err := s.commMembership(openID, pin.ChatID, check)
 		if err != nil {
 			return nil, err
 		}
-		unread := pin.Unread
-		if !inChat || unread < 0 {
-			unread = 0
+		if inherited && !inChat {
+			continue
+		}
+		unread := 0
+		if inChat {
+			unread = s.CommChatUnread(projectID, openID, pin.ChatID)
 		}
 		out = append(out, model.CommChatView{ChatID: pin.ChatID, Name: pin.Name, InChat: inChat, Unread: unread})
 	}
 	return out, nil
 }
 
-func (s *WorkbenchService) fetchCommChatPage(chatID, cursor string) ([]model.CommChatMessage, bool, string, error) {
+func (s *WorkbenchService) CommChatUnread(projectID, openID, chatID string) int {
+	cache := s.commChatBucket(chatID)
+	cache.Lock()
+	defer cache.Unlock()
+	pins := s.commAccounts().GetCommPins(projectID, openID)
+	for _, pin := range pins {
+		if pin.ChatID == chatID {
+			return pin.Unread
+		}
+	}
+	if pins == nil {
+		through := s.commAccounts().DefaultCommRead(projectID, openID, chatID)
+		return storage.CountCommUnread(cache.messages, through)
+	}
+	return 0
+}
+
+func (s *WorkbenchService) RefreshCommChat(chatID string, force bool, actor ...string) error {
+	c := s.commChatBucket(chatID)
+	c.Lock()
+	defer c.Unlock()
+	if force || time.Since(c.lastSync) > commChatSyncInterval {
+		return s.syncCommChatHead(c, chatID, actor)
+	}
+	return nil
+}
+
+func (s *WorkbenchService) fetchCommChatPage(chatID, cursor string, actor []string) ([]model.CommChatMessage, bool, string, error) {
 	if s.cfg.Snapshot().Server.Mock {
 		if cursor != "" {
 			return nil, false, "", nil
 		}
 		return mockCommMessages(chatID), false, "", nil
+	}
+	if len(actor) > 0 {
+		im, err := s.actorIMFor(actor[0])
+		if err != nil {
+			return nil, false, "", err
+		}
+		return im.FetchChatMessagesAsUser(chatID, cursor, commChatPageSize)
 	}
 	return s.commChatRoot().imService.FetchChatMessages(chatID, cursor, commChatPageSize)
 }
@@ -119,11 +188,11 @@ func (c *commChatCache) merge(chatID string, messages []model.CommChatMessage) i
 	return newFiles
 }
 
-func (s *WorkbenchService) syncCommChatHead(c *commChatCache, chatID string) error {
+func (s *WorkbenchService) syncCommChatHead(c *commChatCache, chatID string, actor []string) error {
 	var headID string
 	var fetched []model.CommChatMessage
 	for cursor := ""; ; {
-		page, more, next, err := s.fetchCommChatPage(chatID, cursor)
+		page, more, next, err := s.fetchCommChatPage(chatID, cursor, actor)
 		if err != nil {
 			return err
 		}
@@ -153,18 +222,26 @@ func (s *WorkbenchService) syncCommChatHead(c *commChatCache, chatID string) err
 		cursor = next
 	}
 	c.merge(chatID, fetched)
+	if err := s.commAccounts().ReconcileCommUnread(chatID, c.messages); err != nil {
+		return err
+	}
 	c.headID, c.lastSync = headID, time.Now()
 	return nil
 }
 
 // CommChatMessages returns the currently loaded window. A cursor extends that window;
 // replaying a consumed cursor is safe because the messages are keyed by ID.
-func (s *WorkbenchService) CommChatMessages(chatID, cursor string, filesOnly, refresh bool) (CommChatPage, error) {
+func (s *WorkbenchService) CommChatMessages(chatID, cursor string, filesOnly, refresh bool, actor ...string) (CommChatPage, error) {
 	c := s.commChatBucket(chatID)
 	c.Lock()
-	defer c.Unlock()
+	locked := true
+	defer func() {
+		if locked {
+			c.Unlock()
+		}
+	}()
 	if c.lastSync.IsZero() || refresh || (cursor == "" && time.Since(c.lastSync) > commChatSyncInterval) {
-		if err := s.syncCommChatHead(c, chatID); err != nil {
+		if err := s.syncCommChatHead(c, chatID, actor); err != nil {
 			return CommChatPage{}, err
 		}
 	}
@@ -177,7 +254,7 @@ func (s *WorkbenchService) CommChatMessages(chatID, cursor string, filesOnly, re
 		}
 	}
 	if cursor != "" && cursor == c.nextCursor && c.hasMore {
-		count, err := s.extendCommChat(c, chatID)
+		count, err := s.extendCommChat(c, chatID, actor)
 		if err != nil {
 			return CommChatPage{}, err
 		}
@@ -185,7 +262,7 @@ func (s *WorkbenchService) CommChatMessages(chatID, cursor string, filesOnly, re
 	}
 	if filesOnly && (cursor == "" || pages > 0) {
 		for pages < commChatExtraPages && matching < commChatFileTarget && c.hasMore {
-			count, err := s.extendCommChat(c, chatID)
+			count, err := s.extendCommChat(c, chatID, actor)
 			if err != nil {
 				return CommChatPage{}, err
 			}
@@ -205,6 +282,8 @@ func (s *WorkbenchService) CommChatMessages(chatID, cursor string, filesOnly, re
 			out.Messages = append(out.Messages, msg)
 		}
 	}
+	c.Unlock()
+	locked = false
 	sort.Slice(out.Messages, func(i, j int) bool {
 		a, b := out.Messages[i], out.Messages[j]
 		if a.CreatedAt.Equal(b.CreatedAt) {
@@ -212,20 +291,26 @@ func (s *WorkbenchService) CommChatMessages(chatID, cursor string, filesOnly, re
 		}
 		return a.CreatedAt.After(b.CreatedAt)
 	})
+	var openID string
+	if len(actor) > 0 {
+		openID = actor[0]
+	}
+	s.backfillCommSenders(c, chatID, openID, out.Messages)
 	return out, nil
 }
 
-func (s *WorkbenchService) extendCommChat(c *commChatCache, chatID string) (int, error) {
-	page, more, next, err := s.fetchCommChatPage(chatID, c.nextCursor)
+func (s *WorkbenchService) extendCommChat(c *commChatCache, chatID string, actor []string) (int, error) {
+	page, more, next, err := s.fetchCommChatPage(chatID, c.nextCursor, actor)
 	if err != nil {
 		return 0, err
 	}
 	c.hasMore = more && next != "" && next != c.nextCursor
 	c.nextCursor = next
-	return c.merge(chatID, page), nil
+	count := c.merge(chatID, page)
+	return count, s.commAccounts().ReconcileCommUnread(chatID, c.messages)
 }
 
-func (s *WorkbenchService) CommChatResource(chatID, msgID, key, typ string) (*MessageResource, error) {
+func (s *WorkbenchService) CommChatResource(chatID, msgID, key, typ string, actor ...string) (*MessageResource, error) {
 	if !feishu.ValidResourceID(msgID) || !feishu.ValidResourceID(key) || (typ != feishu.ResTypeImage && typ != feishu.ResTypeFile) {
 		return nil, ErrResourceBadRequest
 	}
@@ -233,14 +318,23 @@ func (s *WorkbenchService) CommChatResource(chatID, msgID, key, typ string) (*Me
 		return mockCommResource(chatID, msgID, key, typ)
 	}
 	im := s.commChatRoot().imService
-	ok, err := im.VerifyMessageInChat(chatID, msgID)
+	verify, download := im.VerifyMessageInChat, im.DownloadResourceAsBot
+	if len(actor) > 0 {
+		var err error
+		im, err = s.actorIMFor(actor[0])
+		if err != nil {
+			return nil, err
+		}
+		verify, download = im.VerifyMessageInChatAsUser, im.DownloadMessageResource
+	}
+	ok, err := verify(chatID, msgID)
 	if err != nil {
 		return nil, fmt.Errorf("验证沟通群消息归属失败: %w", err)
 	}
 	if !ok {
 		return nil, ErrResourceNotFound
 	}
-	data, contentType, err := im.DownloadResourceAsBot(msgID, key, typ)
+	data, contentType, err := download(msgID, key, typ)
 	if err != nil {
 		return nil, err
 	}

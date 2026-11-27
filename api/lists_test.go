@@ -97,39 +97,76 @@ func TestLists_WikiMissingScopePromptsReauth(t *testing.T) {
 	}
 }
 
-func TestLists_ManageViewForProjectAdminAndMemberDenied(t *testing.T) {
+func TestLists_ProjectManagementScope(t *testing.T) {
 	h, mux, cleanup := setupTestServer(t)
 	defer cleanup()
 	admin := mockAdminCookie(t, mux)
-	projMgr := memberCookie(t, h, testMemberOne, "项目管理员")
-	member := memberCookie(t, h, testMemberTwo, "普通成员")
+	defaultManager := memberCookie(t, h, testMemberOne, "默认项目管理员")
+	otherManager := memberCookie(t, h, testMemberTwo, "其他项目管理员")
+	const memberID = "ou_33333333333333333333333333333333"
+	member := memberCookie(t, h, memberID, "普通成员")
 
-	created := do(mux, http.MethodPost, "/api/projects",
-		`{"name":"测试项目","group_chat_id":"oc_proj_mgr","group_name":"测试群","admin_ids":["`+testMemberOne+`"],"member_ids":["`+testMemberTwo+`"]}`, admin)
-	pid := str(getPath(t, created, "data", "id"))
-	if created.Code != http.StatusOK || pid == "" {
-		t.Fatalf("create project failed: %d %s", created.Code, created.Body.String())
+	if w := do(mux, http.MethodPost, "/api/projects", `{"id":"default","name":"默认项目","admin_ids":["`+testMemberOne+`"],"member_ids":["`+testMemberTwo+`","`+memberID+`"]}`, admin); w.Code != http.StatusOK {
+		t.Fatalf("configure default project: %d %s", w.Code, w.Body.String())
 	}
-
-	projReq := func(method, path, body string, cookie *http.Cookie) *httptest.ResponseRecorder {
-		req := httptest.NewRequest(method, path, strings.NewReader(body))
-		req.Header.Set("Content-Type", "application/json")
-		req.Header.Set("X-Workbench-Project", pid)
-		req.AddCookie(cookie)
-		w := httptest.NewRecorder()
-		mux.ServeHTTP(w, req)
-		return w
+	created := do(mux, http.MethodPost, "/api/projects", `{"name":"测试项目","group_chat_id":"oc_proj_mgr","admin_ids":["`+testMemberTwo+`"],"member_ids":["`+testMemberOne+`","`+memberID+`"]}`, admin)
+	if created.Code != http.StatusOK {
+		t.Fatalf("create project: %d %s", created.Code, created.Body.String())
+	}
+	otherID := str(getPath(t, created, "data", "id"))
+	if otherID == "" {
+		t.Fatal("missing project id")
 	}
 
-	wAdd := projReq(http.MethodPost, "/api/lists", `{"name":"问题清单","url":"https://u0vocx8xrmg.feishu.cn/base/UDgwb8rnYaFc75sTsGTcRBKfnPb?table=tblQgr1L0PEBDs5o"}`, projMgr)
-	if wAdd.Code != http.StatusOK {
-		t.Fatalf("project admin create list failed: %d %s", wAdd.Code, wAdd.Body.String())
-	}
-	if w := projReq(http.MethodGet, "/api/lists?manage=1", "", member); w.Code != http.StatusForbidden {
-		t.Fatalf("regular member must not access manage=1: %d %s", w.Code, w.Body.String())
-	}
-	wMgr := projReq(http.MethodGet, "/api/lists?manage=1", "", projMgr)
-	if wMgr.Code != http.StatusOK || !strings.Contains(wMgr.Body.String(), `"source_url":"https://u0vocx8xrmg.feishu.cn/base/UDgwb8rnYaFc75sTsGTcRBKfnPb?table=tblQgr1L0PEBDs5o"`) {
-		t.Fatalf("project admin manage=1 should receive full list defs: %d %s", wMgr.Code, wMgr.Body.String())
+	for _, project := range []struct {
+		name, header          string
+		manager, otherManager *http.Cookie
+	}{
+		{"default without header", "", defaultManager, otherManager},
+		{"other with header", otherID, otherManager, defaultManager},
+	} {
+		t.Run(project.name, func(t *testing.T) {
+			request := func(method, path, body string, cookie *http.Cookie, status int) *httptest.ResponseRecorder {
+				t.Helper()
+				req := httptest.NewRequest(method, path, strings.NewReader(body))
+				req.Header.Set("Content-Type", "application/json")
+				if project.header != "" {
+					req.Header.Set("X-Workbench-Project", project.header)
+				}
+				req.AddCookie(cookie)
+				w := httptest.NewRecorder()
+				mux.ServeHTTP(w, req)
+				if w.Code != status {
+					t.Fatalf("%s %s: got %d, want %d: %s", method, path, w.Code, status, w.Body.String())
+				}
+				return w
+			}
+			const link = "https://u0vocx8xrmg.feishu.cn/base/UDgwb8rnYaFc75sTsGTcRBKfnPb?table=tblQgr1L0PEBDs5o"
+			const body = `{"name":"测试清单","url":"` + link + `"}`
+			for _, manager := range []*http.Cookie{admin, project.manager} {
+				added := request(http.MethodPost, "/api/lists", body, manager, http.StatusOK)
+				id := str(getPath(t, added, "data", "list", "id"))
+				if id == "" {
+					t.Fatal("missing list id")
+				}
+				path := "/api/lists/" + id
+				order := `{"ids":["` + id + `"]}`
+				view := request(http.MethodGet, "/api/lists?manage=1", "", manager, http.StatusOK)
+				if view.Header().Get("Cache-Control") != "private, no-store" || !strings.Contains(view.Body.String(), `"source_url":"`+link+`"`) {
+					t.Fatalf("expected uncacheable full list definitions: %v %s", view.Header(), view.Body.String())
+				}
+				for _, denied := range []*http.Cookie{member, project.otherManager} {
+					request(http.MethodGet, "/api/lists", "", denied, http.StatusOK)
+					request(http.MethodGet, "/api/lists?manage=1", "", denied, http.StatusForbidden)
+					request(http.MethodPost, "/api/lists", body, denied, http.StatusForbidden)
+					request(http.MethodPut, path, `{"name":"未授权修改"}`, denied, http.StatusForbidden)
+					request(http.MethodPost, "/api/lists-reorder", order, denied, http.StatusForbidden)
+					request(http.MethodDelete, path, "", denied, http.StatusForbidden)
+				}
+				request(http.MethodPut, path, `{"name":"已修改"}`, manager, http.StatusOK)
+				request(http.MethodPost, "/api/lists-reorder", order, manager, http.StatusOK)
+				request(http.MethodDelete, path, "", manager, http.StatusOK)
+			}
+		})
 	}
 }

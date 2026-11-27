@@ -269,8 +269,8 @@ test('20261119089: New conversation dispatch activates waiting card across 0-mes
 });
 
 test('HTML & CSS wiring and cache-bust version tags', () => {
-  assert.match(html, /\/style\.css\?v=20261126comm2/);
-  assert.match(html, /\/app\.js\?v=20261126comm2/);
+  assert.match(html, /\/style\.css\?v=20261126workspace1/);
+  assert.match(html, /\/app\.js\?v=20261126workspace1/);
   assert.match(html, /\/insights\.js\?v=20261125v7/);
   for (const id of ['glStatusTabs', 'glBtnFilter', 'glFilterBadge', 'glFilterPop', 'glActiveFilters', 'glAssistWelcome']) {
     assert.ok(html.includes(`id="${id}"`), `missing #${id} in web/index.html`);
@@ -421,6 +421,8 @@ test('20261124115: personal project workspace shares changes across both entry p
   const toasts = [];
   const node = () => ({ innerHTML: '', classList: { toggle() {} }, querySelector: () => null });
   const nodes = Object.fromEntries(['workspacePanel', 'wsPicker', 'pcSubWorkspace', 'pcWorkspaceGlobal', 'pcWorkspacePersonal', 'pcWorkspaceAdd'].map(id => [id, node()]));
+  const linkForm = { elements: { url: { value: '' } }, querySelector: () => null };
+  nodes.wsPicker.querySelector = selector => selector === '[data-ws-link-form]' ? linkForm : null;
   nodes.pcWorkspaceAdd.addEventListener = (type, fn) => { listeners.addWorkspace = fn; };
   const ctx = vm.createContext({
     state,

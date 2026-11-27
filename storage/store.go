@@ -24,12 +24,13 @@ var ErrConversationNotFound = errors.New("会话不存在")
 const defaultStatusField = "状态"
 
 type StoreData struct {
-	UserAuth      *model.FeishuUserAuth            `json:"user_auth,omitempty"`     // 旧版单槽；仍写入最近一次个人令牌，供兼容读取
-	UserAuths     map[string]*model.FeishuUserAuth `json:"user_auths,omitempty"`    // 按 open_id 保存的个人 user_access_token
-	Users         map[string]*model.WorkbenchUser  `json:"users,omitempty"`         // 工作台登录成员（admin / member）
-	RemovedUsers  map[string]time.Time             `json:"removed_users,omitempty"` // 被管理员显式移除的 open_id（禁止自动重新加入，管理员手动重新添加后解除）
-	Sessions      map[string]*model.Session        `json:"sessions,omitempty"`      // 登录会话，key 为 cookie 中的会话 ID
-	BitableFields []model.BitableField             `json:"bitable_fields"`
+	SenderProfiles map[string]SenderProfile         `json:"sender_profiles,omitempty"`
+	UserAuth       *model.FeishuUserAuth            `json:"user_auth,omitempty"`     // 旧版单槽；仍写入最近一次个人令牌，供兼容读取
+	UserAuths      map[string]*model.FeishuUserAuth `json:"user_auths,omitempty"`    // 按 open_id 保存的个人 user_access_token
+	Users          map[string]*model.WorkbenchUser  `json:"users,omitempty"`         // 工作台登录成员（admin / member）
+	RemovedUsers   map[string]time.Time             `json:"removed_users,omitempty"` // 被管理员显式移除的 open_id（禁止自动重新加入，管理员手动重新添加后解除）
+	Sessions       map[string]*model.Session        `json:"sessions,omitempty"`      // 登录会话，key 为 cookie 中的会话 ID
+	BitableFields  []model.BitableField             `json:"bitable_fields"`
 	// Tasks 旧版开发清单任务：只在加载时迁移进 ListCaches["dev"] 后清空，不再写入
 	Tasks          map[string]*model.Task           `json:"tasks,omitempty"`
 	Conversations  map[string]*model.Conversation   `json:"conversations"`
@@ -70,6 +71,8 @@ type StoreData struct {
 	// CommPins 每个人在每个项目里要显示的沟通群：project_id → open_id → 按保存顺序排列。
 	// 只跟登录人走，不写进项目公共配置，管理员不能替别人改。
 	CommPins map[string]map[string][]model.UserCommPin `json:"comm_pins,omitempty"`
+	// CommDefaultReads tracks reads before a user saves a personal list.
+	CommDefaultReads map[string]map[string]map[string]time.Time `json:"comm_default_reads,omitempty"`
 }
 
 // Store 本地 JSON 持久化存储。

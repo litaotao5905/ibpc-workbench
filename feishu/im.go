@@ -161,22 +161,25 @@ func (s *IMService) ResolveChatID() (string, error) {
 // it falls back to scanning the user's own /open-apis/im/v1/chats list (authorized by im:chat:read).
 // tenant_access_token would check the bot instead and must never be used here.
 func (s *IMService) IsInChat(chatID string) (bool, error) {
+	member, err := s.IsInChatAsUser(chatID)
+	if IsMissingScopeError(err) {
+		return s.isInChatViaChatList(chatID)
+	}
+	return member, err
+}
+
+// IsInChatAsUser checks a single chat without downloading the user's group list.
+func (s *IMService) IsInChatAsUser(chatID string) (bool, error) {
 	if !ValidLinkToken(chatID) {
 		return false, fmt.Errorf("飞书群 ID 无效")
 	}
 	path := "/open-apis/im/v1/chats/" + url.PathEscape(chatID) + "/members/is_in_chat"
 	b, err := s.client.DoUserRequest("GET", path, nil)
 	if err != nil {
-		if IsMissingScopeError(err) {
-			return s.isInChatViaChatList(chatID)
-		}
 		return false, err
 	}
 	data, err := parseEnvelope(b, "确认本人是否在飞书群")
 	if err != nil {
-		if IsMissingScopeError(err) {
-			return s.isInChatViaChatList(chatID)
-		}
 		return false, err
 	}
 	var d struct {
@@ -204,17 +207,29 @@ type ChatMember struct {
 
 // ListChatMembers 获取指定飞书群内的成员 open_id 与姓名（最多 10 页，使用应用令牌）。
 func (s *IMService) ListChatMembers(chatID string) ([]ChatMember, error) {
+	return s.listChatMembers(chatID, 10, s.client.DoRequest)
+}
+
+func (s *IMService) ListChatMembersAsTenant(chatID string) ([]ChatMember, error) {
+	return s.listChatMembers(chatID, 10, s.client.DoTenantRequest)
+}
+
+func (s *IMService) ListChatMembersAsUser(chatID string) ([]ChatMember, error) {
+	return s.listChatMembers(chatID, 10, s.client.DoUserRequest)
+}
+
+func (s *IMService) listChatMembers(chatID string, maxPages int, request func(string, string, any) ([]byte, error)) ([]ChatMember, error) {
 	if !ValidLinkToken(chatID) {
 		return nil, fmt.Errorf("飞书群 ID 无效")
 	}
 	out := make([]ChatMember, 0)
 	pageToken := ""
-	for page := 0; page < 10; page++ {
+	for page := 0; page < maxPages; page++ {
 		path := "/open-apis/im/v1/chats/" + url.PathEscape(chatID) + "/members?member_id_type=open_id&page_size=100"
 		if pageToken != "" {
 			path += "&page_token=" + url.QueryEscape(pageToken)
 		}
-		respBytes, err := s.client.DoRequest("GET", path, nil)
+		respBytes, err := request("GET", path, nil)
 		if err != nil {
 			return nil, fmt.Errorf("查询飞书群成员失败: %w", err)
 		}
@@ -247,7 +262,7 @@ func (s *IMService) ListChatMembers(chatID string) ([]ChatMember, error) {
 				Name:   strings.TrimSpace(item.Name),
 			})
 		}
-		if !pageData.HasMore || pageData.PageToken == "" {
+		if !pageData.HasMore || pageData.PageToken == "" || pageData.PageToken == pageToken {
 			break
 		}
 		pageToken = pageData.PageToken
@@ -305,6 +320,31 @@ func (s *IMService) isInChatViaChatList(chatID string) (bool, error) {
 		pageToken = nextToken
 	}
 	return false, fmt.Errorf("用户飞书群超过 2000 个，无法完成群成员列表兜底核验")
+}
+
+// SearchUserChats returns a single page using the current user's identity.
+func (s *IMService) SearchUserChats(query string) ([]ChatInfo, error) {
+	path := "/open-apis/im/v1/chats"
+	q := url.Values{"page_size": {"50"}}
+	if query = strings.TrimSpace(query); query != "" {
+		path += "/search"
+		q.Set("query", query)
+	}
+	raw, err := s.client.DoUserRequest("GET", path+"?"+q.Encode(), nil)
+	if err != nil {
+		return nil, err
+	}
+	data, err := parseEnvelope(raw, "搜索飞书群")
+	if err != nil {
+		return nil, err
+	}
+	var page struct {
+		Items []ChatInfo `json:"items"`
+	}
+	if err := json.Unmarshal(data, &page); err != nil {
+		return nil, err
+	}
+	return page.Items, nil
 }
 
 // ListChats 当前身份（请求已装载登录人的个人令牌）所在的飞书群，最多翻 20 页。

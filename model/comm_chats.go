@@ -33,6 +33,7 @@ type CommChatMessage struct {
 	SenderAvatar string         `json:"sender_avatar"`
 	SenderType   string         `json:"sender_type"`
 	MsgType      string         `json:"msg_type"`
+	ReplyTo      string         `json:"reply_to,omitempty"`
 	Content      string         `json:"content"`
 	Files        []CommChatFile `json:"files"`
 	CreatedAt    time.Time      `json:"created_at"`

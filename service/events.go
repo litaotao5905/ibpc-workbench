@@ -276,7 +276,18 @@ func (s *WorkbenchService) applyCommChatEvent(event feishu.ReceivedMessage) {
 	if event.ChatID == "" || !feishu.ValidResourceID(event.MessageID) || s.isCollaborationChat(event.ChatID) {
 		return
 	}
-	projects := s.commAccounts().CommPinProjects(event.ChatID)
+	projects := make(map[string]bool)
+	for _, pid := range s.commAccounts().CommPinProjects(event.ChatID) {
+		projects[pid] = true
+	}
+	for _, project := range s.ListProjects() {
+		for _, chat := range project.CommChats {
+			if chat.ChatID == event.ChatID {
+				projects[project.ID] = true
+				break
+			}
+		}
+	}
 	if len(projects) == 0 {
 		return
 	}
@@ -288,13 +299,13 @@ func (s *WorkbenchService) applyCommChatEvent(event feishu.ReceivedMessage) {
 	message := feishu.NewCommChatMessage(event.ChatID, msg)
 	cache := s.commChatBucket(event.ChatID)
 	cache.Lock()
-	_, existed := cache.messages[message.MessageID]
 	cache.merge(event.ChatID, []model.CommChatMessage{message})
+	err = s.commAccounts().ReconcileCommUnread(event.ChatID, cache.messages)
 	cache.Unlock()
-	if !existed {
-		s.commAccounts().NoteCommUnread(event.ChatID, message.CreatedAt)
+	if err != nil {
+		log.Printf("⚠️ 保存沟通群未读失败 (%s): %v", event.ChatID, err)
 	}
-	for _, pid := range projects {
+	for pid := range projects {
 		s.eventHub().publish(WorkbenchEvent{Type: "comm_message", ProjectID: pid, ChatID: event.ChatID, MsgID: event.MessageID})
 	}
 }

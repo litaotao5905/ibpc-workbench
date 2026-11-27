@@ -69,6 +69,7 @@ type WorkbenchService struct {
 	chatMembers     chatMemberState
 	memoryState     workbenchMemoryState
 	personCache     personCacheState
+	senderProfiles  senderProfileState
 	client          *feishu.Client
 	bitableService  *feishu.BitableService
 	imService       *feishu.IMService
@@ -202,30 +203,6 @@ func newWorkbenchService(cfg *config.AppConfig, store, accounts *storage.Store, 
 	driveSecureSvc := feishu.NewDriveSecureService(client, cfg)
 	sim := feishu.NewSimulator()
 
-	// 注册人员头像与姓名反查器
-	imSvc.SetUserLookup(func(idOrName string) (string, string) {
-		var name, avatar string
-		if accounts != nil {
-			if u := accounts.UserByOpenID(idOrName); u != nil {
-				name, avatar = u.Name, u.AvatarURL
-			}
-		}
-		if name == "" || avatar == "" {
-			if member := store.GetProjectMember(idOrName); member != nil {
-				if name == "" {
-					name = member.Name
-				}
-				if avatar == "" {
-					avatar = member.AvatarURL
-				}
-			}
-		}
-		if avatar == "" {
-			avatar = store.GetUserAvatar(idOrName)
-		}
-		return name, avatar
-	})
-
 	workspaceCache, err := storage.NewWorkspaceCacheStore(snap.Server.DataDir)
 	if err != nil {
 		log.Printf("读取工作区目录缓存失败: %v", err)
@@ -260,6 +237,8 @@ func newWorkbenchService(cfg *config.AppConfig, store, accounts *storage.Store, 
 		fetchThreadIncremental: imSvc.FetchThreadIncremental,
 		downloadResource:       imSvc.DownloadMessageResource,
 	}
+	imSvc.SetUserLookup(svc.lookupSender)
+
 	if err := svc.ensureDevelopmentList(); err != nil {
 		log.Printf("注册项目开发数据源失败：%v", err)
 	}
@@ -996,7 +975,7 @@ func (s *WorkbenchService) syncGroupTopicsOnce() error {
 				if topic.SenderID != "" {
 					existing.CreatorID = topic.SenderID
 				}
-				if topic.SenderName != "" {
+				if topic.SenderName != "" && (topic.SenderName != "项目协作者" || existing.CreatorName == "") {
 					existing.CreatorName = topic.SenderName
 				}
 				if topic.SenderAvatar != "" {
@@ -1124,6 +1103,7 @@ func (s *WorkbenchService) conversationMessages(convID, openID string, cacheOnly
 	}
 	// 先拷出消息再清未读。清未读会把整个 workbench_store.json 落盘，不能挡在响应前面。
 	local := s.store.GetMessagesByConversationID(convID)
+	s.backfillConversationSenders(conv, openID, local, !cacheOnly)
 	if conv.HasNew {
 		id := conv.ID
 		go func() {
@@ -1270,6 +1250,7 @@ func (s *WorkbenchService) runThreadSync(conv model.Conversation, openID string,
 		remote = append(remote, s.refreshActiveBotCards(conv.ID, seen, fetchCard)...)
 	}
 	if len(remote) > 0 {
+		s.backfillConversationSenders(&conv, openID, remote, true)
 		s.mergeRemoteMessages(&conv, remote, false)
 	}
 }
@@ -2090,6 +2071,14 @@ func (s *WorkbenchService) GetUserAvatars() map[string]string {
 		}
 		if openID != "" {
 			avatars[openID] = avatar
+		}
+	}
+	for id, profile := range s.commChatRoot().store.SenderProfiles() {
+		add(profile.Name, id, profile.Avatar)
+	}
+	if root := s.commChatRoot(); root != s {
+		for _, m := range root.store.GetProjectMembers() {
+			add(m.Name, m.OpenID, m.AvatarURL)
 		}
 	}
 	for _, m := range s.store.GetProjectMembers() {

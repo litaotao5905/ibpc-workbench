@@ -25,7 +25,7 @@ func (s *WorkbenchService) commAccounts() *storage.Store {
 
 func (s *WorkbenchService) commMembership(openID, chatID string, check func(string, string) error) (bool, error) {
 	if check == nil {
-		check = s.RequireChatMember
+		check = s.requireCommChatMember
 	}
 	err := check(openID, chatID)
 	if err == nil {
@@ -55,12 +55,14 @@ func trimCommName(name string) string {
 	return name
 }
 
-func (s *WorkbenchService) userChats(openID string) ([]feishu.ChatInfo, error) {
+func (s *WorkbenchService) userChats(openID, query string) ([]feishu.ChatInfo, error) {
 	if s.cfg.Snapshot().Server.Mock || s.imService == nil {
 		chats := mockCommChats()
 		out := make([]feishu.ChatInfo, 0, len(chats))
 		for _, chat := range chats {
-			out = append(out, feishu.ChatInfo{ChatID: chat.ChatID, Name: chat.Name, ChatMode: "group"})
+			if strings.Contains(strings.ToLower(chat.Name), strings.ToLower(query)) {
+				out = append(out, feishu.ChatInfo{ChatID: chat.ChatID, Name: chat.Name, ChatMode: "group"})
+			}
 		}
 		return out, nil
 	}
@@ -68,12 +70,13 @@ func (s *WorkbenchService) userChats(openID string) ([]feishu.ChatInfo, error) {
 	if err != nil {
 		return nil, err
 	}
-	return im.ListChats()
+	return im.SearchUserChats(query)
 }
 
-// ListCommCandidates 只包含这个人当前还在的飞书群。单聊和研发协同群不出现。
-func (s *WorkbenchService) ListCommCandidates(openID string, check func(string, string) error) ([]model.CommChat, error) {
-	chats, err := s.userChats(openID)
+// ListCommCandidates returns one page. Keyword search may include public groups;
+// adding and reading a group still require personal membership.
+func (s *WorkbenchService) ListCommCandidates(openID, query string) ([]model.CommChat, error) {
+	chats, err := s.userChats(openID, strings.TrimSpace(query))
 	if err != nil {
 		return nil, err
 	}
@@ -81,13 +84,6 @@ func (s *WorkbenchService) ListCommCandidates(openID string, check func(string, 
 	seen := map[string]bool{}
 	for _, chat := range chats {
 		if !commCandidateOK(chat, s.isCollaborationChat) || seen[chat.ChatID] {
-			continue
-		}
-		inChat, err := s.commMembership(openID, chat.ChatID, check)
-		if err != nil {
-			return nil, err
-		}
-		if !inChat {
 			continue
 		}
 		seen[chat.ChatID] = true
@@ -102,13 +98,19 @@ func (s *WorkbenchService) SaveUserCommChats(projectID, openID string, chats []m
 		return nil, ErrCommChatID
 	}
 	prev := s.commAccounts().GetCommPins(projectID, openID)
+	inherited := make(map[string]model.CommChat)
+	if prev == nil {
+		for _, chat := range s.CommChatDefaults(projectID) {
+			inherited[chat.ChatID] = chat
+		}
+	}
 	prevByID := make(map[string]model.UserCommPin, len(prev))
 	for _, pin := range prev {
 		prevByID[pin.ChatID] = pin
 	}
-	var allowed map[string]model.CommChat
 	next := make([]model.UserCommPin, 0, len(chats))
 	seen := map[string]bool{}
+	verified := map[string]bool{}
 	for _, chat := range chats {
 		chat.ChatID = strings.TrimSpace(chat.ChatID)
 		chat.Name = trimCommName(chat.Name)
@@ -129,29 +131,52 @@ func (s *WorkbenchService) SaveUserCommChats(projectID, openID string, chats []m
 			next = append(next, old)
 			continue
 		}
-		if allowed == nil {
-			candidates, err := s.ListCommCandidates(openID, check)
-			if err != nil {
-				return nil, err
+		if check == nil && inherited[chat.ChatID].ChatID == "" && s.cfg.Snapshot().Server.Mock {
+			known := false
+			for _, candidate := range mockCommChats() {
+				known = known || candidate.ChatID == chat.ChatID
 			}
-			allowed = make(map[string]model.CommChat, len(candidates))
-			for _, item := range candidates {
-				allowed[item.ChatID] = item
+			if !known {
+				return nil, ErrNotChatMember
 			}
 		}
-		item, ok := allowed[chat.ChatID]
-		if !ok {
+		inChat, err := s.commMembership(openID, chat.ChatID, check)
+		if err != nil {
+			return nil, err
+		}
+		if !inChat {
 			return nil, ErrNotChatMember
 		}
+		verified[chat.ChatID] = true
 		if chat.Name == "" {
-			chat.Name = item.Name
+			chat.Name = inherited[chat.ChatID].Name
 		}
-		next = append(next, model.UserCommPin{ChatID: chat.ChatID, Name: chat.Name, ReadThrough: time.Now()})
+		pin := model.UserCommPin{ChatID: chat.ChatID, Name: chat.Name}
+		if inherited[chat.ChatID].ChatID == "" {
+			pin.ReadThrough = time.Now()
+		}
+		next = append(next, pin)
 	}
 	if err := s.commAccounts().SaveCommPins(projectID, openID, next); err != nil {
 		return nil, err
 	}
-	return s.ListCommChats(projectID, openID, check)
+	for _, pin := range next {
+		cache := s.commChatBucket(pin.ChatID)
+		cache.Lock()
+		if len(cache.messages) > 0 {
+			_ = s.commAccounts().ReconcileCommUnread(pin.ChatID, cache.messages)
+		}
+		cache.Unlock()
+	}
+	return s.ListCommChats(projectID, openID, func(userID, chatID string) error {
+		if verified[chatID] {
+			return nil
+		}
+		if check != nil {
+			return check(userID, chatID)
+		}
+		return s.requireCommChatMember(userID, chatID)
+	})
 }
 
 // MarkCommChatRead 把已读位置挪到指定消息，未读改为这条之后的消息条数。仅查看文件不会调用这里。
@@ -159,52 +184,17 @@ func (s *WorkbenchService) MarkCommChatRead(projectID, openID, chatID, messageID
 	if err := s.RequireCommChat(projectID, openID, chatID, check); err != nil {
 		return 0, err
 	}
-	pins := s.commAccounts().GetCommPins(projectID, openID)
 	cache := s.commChatBucket(chatID)
 	cache.Lock()
-	through := time.Time{}
-	if messageID != "" {
-		if msg, ok := cache.messages[messageID]; ok {
-			through = msg.CreatedAt
-		}
+	defer cache.Unlock()
+	msg, ok := cache.messages[messageID]
+	if !ok || msg.CreatedAt.IsZero() {
+		return 0, ErrCommChatID
 	}
-	if through.IsZero() {
-		for _, msg := range cache.messages {
-			if msg.CreatedAt.After(through) {
-				through = msg.CreatedAt
-			}
-		}
-	}
-	if through.IsZero() {
-		through = time.Now()
-	}
-	unread := 0
-	for _, msg := range cache.messages {
-		if msg.ChatID == chatID && msg.CreatedAt.After(through) {
-			unread++
-		}
-	}
-	cache.Unlock()
-	for i := range pins {
-		if pins[i].ChatID != chatID {
-			continue
-		}
-		pins[i].ReadThrough = through
-		pins[i].Unread = unread
-	}
-	if err := s.commAccounts().SaveCommPins(projectID, openID, pins); err != nil {
-		return 0, err
-	}
-	return unread, nil
+	return s.commAccounts().MarkCommRead(projectID, openID, chatID, msg.CreatedAt, cache.messages)
 }
 
 // AllowCommEvent 报告这条沟通群推送能否送给这个人：清单里有、人还在群里，且不是协同群。
 func (s *WorkbenchService) AllowCommEvent(projectID, openID, chatID string, check func(string, string) error) bool {
-	if s.isCollaborationChat(chatID) || !s.commAccounts().HasCommPin(projectID, openID, chatID) {
-		return false
-	}
-	if check == nil {
-		check = s.RequireChatMember
-	}
-	return check(openID, chatID) == nil
+	return s.RequireCommChat(projectID, openID, chatID, check) == nil
 }
