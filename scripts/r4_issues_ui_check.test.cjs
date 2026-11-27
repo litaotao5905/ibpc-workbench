@@ -456,6 +456,7 @@ test('20261124115: personal project workspace shares changes across both entry p
     bindProjectCredentials() {},
     resetCommChats() {},
     pcCopyDevProfile() {},
+    persistUIState() {},
     showToast(message, type) { if (type === 'error') toasts.push(message); },
     document: {
       addEventListener(type, fn) { listeners[type] = fn; },
