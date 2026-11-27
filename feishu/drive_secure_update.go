@@ -145,15 +145,22 @@ func (s *DriveSecureService) UpdateDevEnvDoc(token, docURL, owner string, dev *m
 	if err := s.devDocRequest(http.MethodPost, children+query, body, &inserted); err != nil {
 		return nil, err
 	}
-	if len(root.Block.Children) > 0 {
-		if inserted.Revision <= doc.Document.Revision {
-			return nil, errors.New("新内容已写入，无法确认版本，请检查文档并重试更新")
-		}
-		body := map[string]int{"start_index": len(blocks), "end_index": len(blocks) + len(root.Block.Children)}
-		path := fmt.Sprintf("%s/batch_delete?document_revision_id=%d", children, inserted.Revision)
-		if err := s.devDocRequest(http.MethodDelete, path, body, nil); err != nil {
-			return nil, fmt.Errorf("新内容已写入，但旧正文尚未移除，请重试更新：%w", err)
-		}
+	// Empty children: insert alone finishes the update (no batch_delete).
+	// Non-empty: delete only the previous body after the newly inserted blocks.
+	if len(root.Block.Children) == 0 {
+		return result, nil
+	}
+	if inserted.Revision <= doc.Document.Revision {
+		return nil, errors.New("新内容已写入，无法确认版本，请检查文档并重试更新")
+	}
+	body = map[string]any{
+		"start_index": len(blocks),
+		"end_index":   len(blocks) + len(root.Block.Children),
+	}
+	delPath := fmt.Sprintf("%s/batch_delete?document_revision_id=%d", children, inserted.Revision)
+	if err := s.devDocRequest(http.MethodDelete, delPath, body, nil); err != nil {
+		// Revision conflicts (concurrent edits) surface here; caller can retry the update.
+		return nil, fmt.Errorf("新内容已写入，但旧正文尚未移除，请重试更新：%w", err)
 	}
 	return result, nil
 }
@@ -207,8 +214,23 @@ func (s *DriveSecureService) devDocRequest(method, path string, body, dest any) 
 }
 
 func devDocRemoteError(status, code int) error {
-	if status == http.StatusForbidden || code == 99991672 || code == 99991679 {
+	switch {
+	case status == http.StatusUnauthorized:
+		return ErrUserAuthExpired
+	case status == http.StatusForbidden || code == 99991672 || code == 99991679:
+		if status > 0 {
+			return fmt.Errorf("%w（HTTP %d，飞书错误码 %d）", ErrDevDocPermission, status, code)
+		}
 		return fmt.Errorf("%w（飞书错误码 %d）", ErrDevDocPermission, code)
+	case status == http.StatusNotFound:
+		return fmt.Errorf("飞书未找到目标文档（HTTP 404，错误码 %d），请确认文档是否已被删除或链接有误", code)
+	case status == http.StatusTooManyRequests:
+		return errors.New("飞书文档接口请求过于频繁（HTTP 429），请稍后重试")
+	case status >= http.StatusInternalServerError:
+		return fmt.Errorf("飞书文档服务暂时不可用（HTTP %d），请稍后重试", status)
+	case status > 0:
+		return fmt.Errorf("飞书文档操作失败（HTTP %d，错误码 %d），请核对文档是否存在及操作权限", status, code)
+	default:
+		return fmt.Errorf("飞书文档操作失败（错误码 %d），请核对文档是否存在及操作权限", code)
 	}
-	return fmt.Errorf("飞书文档操作失败（错误码 %d），请核对文档是否存在及操作权限", code)
 }
