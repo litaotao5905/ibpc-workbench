@@ -270,7 +270,7 @@ test('20261119089: New conversation dispatch activates waiting card across 0-mes
 
 test('HTML & CSS wiring and cache-bust version tags', () => {
   assert.match(html, /\/style\.css\?v=20261127ws7/);
-  assert.match(html, /\/app\.js\?v=20261127ws5/);
+  assert.match(html, /\/app\.js\?v=20261127ws8/);
   assert.match(html, /\/local-workspace\.js\?v=20261127ws8/);
   assert.match(html, /\/file-preview\.js\?v=20261127ws5/);
   assert.match(html, /\/insights\.js\?v=20261125v7/);
