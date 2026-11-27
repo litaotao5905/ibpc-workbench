@@ -269,8 +269,8 @@ test('20261119089: New conversation dispatch activates waiting card across 0-mes
 });
 
 test('HTML & CSS wiring and cache-bust version tags', () => {
-  assert.match(html, /\/style\.css\?v=20261125s1/);
-  assert.match(html, /\/app\.js\?v=20261125s1/);
+  assert.match(html, /\/style\.css\?v=20261126bridge1/);
+  assert.match(html, /\/app\.js\?v=20261126bridge1/);
   assert.match(html, /\/insights\.js\?v=20261125v7/);
   for (const id of ['glStatusTabs', 'glBtnFilter', 'glFilterBadge', 'glFilterPop', 'glActiveFilters', 'glAssistWelcome']) {
     assert.ok(html.includes(`id="${id}"`), `missing #${id} in web/index.html`);
@@ -424,6 +424,7 @@ test('20261124115: personal project workspace shares changes across both entry p
   nodes.pcWorkspaceAdd.addEventListener = (type, fn) => { listeners.addWorkspace = fn; };
   const ctx = vm.createContext({
     state,
+    localWorkspace: { mount() {} },
     escapeHTML,
     URLSearchParams,
     DEV_LIST_ID: 'dev',

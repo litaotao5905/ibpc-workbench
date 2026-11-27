@@ -692,6 +692,7 @@ function openImageViewer(imgEl) {
 
 function openImageViewerItems(items, index) {
   ensureImageViewer();
+  imageViewer.list.forEach(item => item.dispose?.());
   imageViewer.list = items;
   imageViewer.index = index;
   imageViewer.lastFocus = document.activeElement;
@@ -724,6 +725,9 @@ function closeImageViewer() {
   if (!imageViewer.root || imageViewer.root.hidden) return;
   imageViewer.root.hidden = true;
   imageViewer.img.removeAttribute('src');
+  imageViewer.download.removeAttribute('href');
+  imageViewer.list.forEach(item => item.dispose?.());
+  imageViewer.list = [];
   document.body.classList.remove('img-viewer-open');
   const f = imageViewer.lastFocus;
   imageViewer.lastFocus = null;
@@ -5386,13 +5390,14 @@ function renderWorkspace() {
       }).join('') : '<div class="ws-hint">还没有关联。点「＋ 关联」选择飞书里的文件夹、文件或知识库。</div>');
     const add = global ? '' : `<button type="button" class="ws-add" data-ws-add="${escapeHTML(sc.scope)}">＋ 关联</button>`;
     const hint = sc.hint ? `<div class="ws-hint">${sc.hint}</div>` : '';
-    return `<div class="ws-section"><div class="ws-section-head"><span class="ws-section-title">${escapeHTML(sc.title)}</span>${add}</div>${hint}${body}</div>`;
+    return `<div class="ws-section"><div class="ws-section-head"><span class="ws-section-title">${escapeHTML(sc.title)}</span>${add}</div>${hint}${body}</div>${sc.scope === 'project' ? '<section id="conversationLocalWorkspace" class="ws-section"></section>' : ''}`;
   }).join('');
   const keys = wsOpenDirectoryKeys(scopes);
   const pages = keys.map(key => WS.kids[key]).filter(Boolean);
   const updated = pages.map(page => page.updatedAt || '').sort().pop();
   const loading = pages.some(page => page.loading);
   panel.innerHTML = `<div class="ws-section-head ws-refresh-bar"><span role="status">${workspaceSyncLabel(updated)}</span><button type="button" class="ws-add" data-ws-refresh${loading ? ' disabled' : ''}>刷新目录</button></div>${sections}`;
+  localWorkspace.mount(document.getElementById('conversationLocalWorkspace'), wsCurrentProjectId());
 }
 
 function wsOpenDirectoryKeys(scopes) {
@@ -5924,6 +5929,7 @@ function initAttachments() {
       e.preventDefault();
       let it = null;
       try { it = JSON.parse(raw); } catch (x) { /* ignore */ }
+      if (it?.from === 'local') { void localWorkspace.attach(it); return; }
       if (it && it.url && isSafeUrl(it.url) && (it.from === 'ws' || (it.from === 'chat' && it.kind === 'link')) && !el.chatInput.disabled) {
         if (!pendingRefs.some(r => r.url === it.url)) pendingRefs.push({ name: it.name || '飞书文件', url: it.url });
         renderAttachChips();
@@ -11787,6 +11793,7 @@ async function pcLoadWorkspace() {
   const defaults = document.getElementById('pcWorkspaceGlobal');
   const personal = document.getElementById('pcWorkspacePersonal');
   const add = document.getElementById('pcWorkspaceAdd');
+  localWorkspace.mount(document.getElementById('pcLocalWorkspace'), pid);
   const loading = '<div class="ws-hint">加载中…</div>';
   defaults.innerHTML = pid ? loading : '<div class="ws-hint">请选择项目</div>';
   personal.innerHTML = pid ? loading : '';

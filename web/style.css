@@ -3745,3 +3745,34 @@ body.has-no-project #navLists { display: none; }
     outline-offset: 2px;
   }
 }
+
+/* 本地工作区 */
+.local-ws-label {
+  flex: 1;
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  text-align: start;
+  font: inherit;
+  color: inherit;
+  background: transparent;
+  border: 0;
+  cursor: pointer;
+}
+.local-ws-row[draggable="true"] { cursor: grab; }
+.local-ws-dialog {
+  width: min(550px, calc(100vw - 32px));
+  max-height: calc(100dvh - 32px);
+  padding: 20px;
+  color: var(--text, #202124);
+  background: var(--card, #fff);
+  border: 1px solid var(--border, #d5dbe2);
+  border-radius: 12px;
+}
+.local-ws-dialog::backdrop { background: rgb(0 0 0 / 38%); }
+.local-ws-dialog h2 { margin: 0; font-size: 1.2rem; }
+.local-ws-step { margin: 14px 0; padding-block: 8px; border-block-start: 1px solid var(--border, #d5dbe2); }
+.local-ws-status { font-weight: 600; }
+.local-ws-step .btn, .local-ws-step select { margin: 0 6px 4px 0; }
+.local-ws-command { display: block; width: 100%; margin: 8px 0; font-family: monospace; box-sizing: border-box; }

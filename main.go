@@ -93,6 +93,7 @@ func main() {
 	// 构建路由
 	mux := http.NewServeMux()
 	handler.RegisterRoutes(mux)
+	api.RegisterLocalBridgeRoutes(mux, localBridgeBinaries)
 
 	// 挂载嵌入式前端静态资源
 	subFS, err := fs.Sub(webFS, "web")
@@ -166,45 +167,43 @@ func main() {
 	}
 }
 
-
- 
 // bindIntegrationKnowledge connects the project-scoped search and memory
 // adapters without granting an AI model additional permissions or write tools.
 func bindIntegrationKnowledge(root *service.WorkbenchService) {
-    root.SetTicketAuthorizedSearchFactory(func(project *service.WorkbenchService) service.TicketAuthorizedSearch {
-        authorized := project.NewKnowledgeSearcher(func(_ context.Context, p *model.Project, viewer *model.WorkbenchUser, feature string) bool {
-            return feature == service.TicketKnowledgeFeature && service.CanAccessProject(p, viewer)
-        })
-        return func(ctx context.Context, req service.TicketSearchRequest) (service.TicketSearchResult, error) {
-            list := project.GetListDef(req.ListID)
-            if list == nil || !list.Editable || req.Feature != service.TicketKnowledgeFeature {
-                return service.TicketSearchResult{}, knowledge.ErrAccessDenied
-            }
-            hits, err := authorized.AuthorizedSearch(ctx, req.ProjectID, req.OpenID, knowledge.Scope{
-                Feature: req.Feature, SourceIDs: []string{req.ListID},
-                SourceTypes: []knowledge.SourceType{knowledge.SourceList},
-            }, knowledge.Query{Text: req.Text, Limit: req.Limit})
-            if err != nil {
-                return service.TicketSearchResult{}, err
-            }
-            if hits.Coverage != knowledge.CoverageComplete && hits.Coverage != knowledge.CoveragePartial {
-                return service.TicketSearchResult{}, knowledge.ErrUnavailable
-            }
-            result := service.TicketSearchResult{Partial: hits.Coverage == knowledge.CoveragePartial}
-            for _, hit := range hits.Hits {
-                if !hit.Invalid && hit.Type == knowledge.SourceList {
-                    result.Hits = append(result.Hits, service.TicketSearchHit{
-                        ProjectID: hit.ProjectID, OpenID: hit.OpenID, SourceID: hit.SourceID,
-                        RecordID: hit.RecordID, URL: hit.URL,
-                    })
-                }
-            }
-            return result, nil
-        }
-    })
-    root.ConfigureProjectMemory(func(project *service.WorkbenchService) knowledge.Searcher {
-        return project.NewMemoryKnowledgeSearcher()
-    }, service.ConservativeMemoryContentScreen)
+	root.SetTicketAuthorizedSearchFactory(func(project *service.WorkbenchService) service.TicketAuthorizedSearch {
+		authorized := project.NewKnowledgeSearcher(func(_ context.Context, p *model.Project, viewer *model.WorkbenchUser, feature string) bool {
+			return feature == service.TicketKnowledgeFeature && service.CanAccessProject(p, viewer)
+		})
+		return func(ctx context.Context, req service.TicketSearchRequest) (service.TicketSearchResult, error) {
+			list := project.GetListDef(req.ListID)
+			if list == nil || !list.Editable || req.Feature != service.TicketKnowledgeFeature {
+				return service.TicketSearchResult{}, knowledge.ErrAccessDenied
+			}
+			hits, err := authorized.AuthorizedSearch(ctx, req.ProjectID, req.OpenID, knowledge.Scope{
+				Feature: req.Feature, SourceIDs: []string{req.ListID},
+				SourceTypes: []knowledge.SourceType{knowledge.SourceList},
+			}, knowledge.Query{Text: req.Text, Limit: req.Limit})
+			if err != nil {
+				return service.TicketSearchResult{}, err
+			}
+			if hits.Coverage != knowledge.CoverageComplete && hits.Coverage != knowledge.CoveragePartial {
+				return service.TicketSearchResult{}, knowledge.ErrUnavailable
+			}
+			result := service.TicketSearchResult{Partial: hits.Coverage == knowledge.CoveragePartial}
+			for _, hit := range hits.Hits {
+				if !hit.Invalid && hit.Type == knowledge.SourceList {
+					result.Hits = append(result.Hits, service.TicketSearchHit{
+						ProjectID: hit.ProjectID, OpenID: hit.OpenID, SourceID: hit.SourceID,
+						RecordID: hit.RecordID, URL: hit.URL,
+					})
+				}
+			}
+			return result, nil
+		}
+	})
+	root.ConfigureProjectMemory(func(project *service.WorkbenchService) knowledge.Searcher {
+		return project.NewMemoryKnowledgeSearcher()
+	}, service.ConservativeMemoryContentScreen)
 }
 
 // localURLFor 生成浏览器访问地址：监听地址无主机或为通配地址（:8099 / 0.0.0.0 / [::]）时使用 127.0.0.1

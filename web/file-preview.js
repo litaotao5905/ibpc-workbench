@@ -60,6 +60,39 @@ function loadPreviewLibrary(path) {
 }
 
 let previewController;
+let localPreviewURL;
+
+const localImageMimes = {
+  png: 'image/png', jpg: 'image/jpeg', jpeg: 'image/jpeg', gif: 'image/gif',
+  webp: 'image/webp', bmp: 'image/bmp', svg: 'image/svg+xml', avif: 'image/avif',
+  ico: 'image/x-icon', heic: 'image/heic', heif: 'image/heif',
+};
+
+async function openLocalFilePreview(file) {
+  const ext = file.name.split('.').pop().toLowerCase();
+  let kind = '';
+  let mime = 'application/octet-stream';
+  if (Object.hasOwn(localImageMimes, ext)) {
+    kind = 'image';
+    mime = localImageMimes[ext];
+  } else if (ext === 'pdf') {
+    if (await file.slice(0, 5).text() !== '%PDF-') throw new Error('文件内容不是 PDF');
+    kind = 'pdf';
+    mime = 'application/pdf';
+  } else if (filePreviewTextTypes.has(ext)) {
+    kind = 'text';
+  } else if (ext === 'docx') {
+    kind = 'docx';
+  } else if (ext === 'xlsx' || ext === 'xls') {
+    kind = 'xlsx';
+  }
+  await openFilePreview(file, kind, file.slice(0, file.size, mime));
+}
+
+function releaseLocalPreviewURL() {
+  if (localPreviewURL) URL.revokeObjectURL(localPreviewURL);
+  localPreviewURL = undefined;
+}
 
 function initFilePreview() {
   const modal = document.getElementById('filePreviewModal');
@@ -68,28 +101,34 @@ function initFilePreview() {
     if (modal.open) return;
     previewController?.abort();
     previewController = undefined;
+    releaseLocalPreviewURL();
+    document.getElementById('filePreviewDownload').removeAttribute('href');
     document.getElementById('filePreviewBody').replaceChildren();
     document.getElementById('filePreviewToolbar').replaceChildren();
   });
 }
 
-async function openFilePreview(file, kind) {
-  const url = filePreviewURL(file, true);
+async function openFilePreview(file, kind, blob) {
+  const url = blob ? URL.createObjectURL(blob) : filePreviewURL(file, true);
   if (!url) {
     showToast('文件预览地址不可用', 'error');
     return;
   }
   if (kind === 'image') {
-    openImageViewerItems([{src: url, alt: file.name, download: filePreviewURL(file, false)}], 0);
+    const item = { src: url, alt: file.name, download: blob ? url : filePreviewURL(file, false) };
+    if (blob) item.dispose = () => URL.revokeObjectURL(url);
+    openImageViewerItems([item], 0);
     return;
   }
+  releaseLocalPreviewURL();
+  if (blob) localPreviewURL = url;
   const modal = document.getElementById('filePreviewModal');
   const body = document.getElementById('filePreviewBody');
   const toolbar = document.getElementById('filePreviewToolbar');
   const status = document.getElementById('filePreviewStatus');
   document.getElementById('filePreviewTitle').textContent = file.name;
   const download = document.getElementById('filePreviewDownload');
-  download.href = filePreviewURL(file, false);
+  download.href = blob ? url : filePreviewURL(file, false);
   download.download = file.name;
   body.replaceChildren();
   toolbar.replaceChildren();
@@ -108,7 +147,11 @@ async function openFilePreview(file, kind) {
   }, 90000);
   if (!modal.open) modal.showModal();
   try {
-    const response = await fetch(url, {method: kind === 'pdf' ? 'HEAD' : 'GET', signal});
+    if (blob && !kind) {
+      status.textContent = '此文件类型可下载原文件';
+      return;
+    }
+    const response = blob ? new Response(blob) : await fetch(url, {method: kind === 'pdf' ? 'HEAD' : 'GET', signal});
     if (!response.ok) {
       const error = await response.json().catch(() => ({}));
       throw new Error(error.msg || '无法读取文件（HTTP ' + response.status + '）');

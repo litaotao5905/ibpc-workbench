@@ -6,7 +6,7 @@
   <meta name="format-detection" content="telephone=no">
   <meta name="theme-color" content="#F3F4F6">
   <title>iBPC 开发工作台</title>
-  <link rel="stylesheet" href="/style.css?v=20261125s1">
+  <link rel="stylesheet" href="/style.css?v=20261126bridge1">
   <link rel="stylesheet" href="/mobile.css?v=20261123s2">
   <link rel="stylesheet" href="/project-memory.css?v=20261120r9">
   <link rel="stylesheet" href="/insights.css?v=20261125v6">
@@ -1138,6 +1138,7 @@
                       <div class="ws-hint">本项目所有会话共享</div>
                       <div id="pcWorkspacePersonal" aria-live="polite"></div>
                     </section>
+                    <section id="pcLocalWorkspace" class="ws-section"></section>
                   </div>
                 </div>
               </div>
@@ -1631,7 +1632,7 @@
     <div class="img-viewer-cap" id="imgViewerCap"></div>
   </div>
 
-  <script src="/file-preview.js?v=20261119drive1"></script>
+  <script src="/file-preview.js?v=20261126bridge1"></script>
   <!-- 方案 C：列表会话右键 / 触屏长按弹出的自定义菜单。放在正文根层，避免被可滚动列表裁切。 -->
   <div id="convContextMenu" class="conv-context-menu" role="menu" aria-label="会话操作" hidden>
     <button type="button" id="convContextPin" class="conv-context-option" role="menuitem" data-pin-conv="">
@@ -1640,8 +1641,9 @@
     </button>
   </div>
   <script src="/ticket-assistant.js?v=20261119ticket2"></script>
+  <script src="/local-workspace.js?v=20261126bridge1"></script>
   <script src="/project-memory.js?v=202611209"></script>
-  <script src="/app.js?v=20261125s1"></script>
+  <script src="/app.js?v=20261126bridge1"></script>
   <script src="/insights.js?v=20261125v7"></script>
   <script src="/mobile.js?v=20261115q78b"></script>
   <dialog id="convSnapshotDialog" class="snap-dialog" aria-labelledby="convSnapshotTitle">
