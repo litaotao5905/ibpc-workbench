@@ -947,6 +947,9 @@ let memoryWorkspace;
 function isUIView(v) { return UI_VIEWS.has(v) || (typeof v === 'string' && /^list:[\w-]{1,80}$/.test(v)); }
 const UI_CONV_FILTERS = new Set(['all', 'current', 'general']);
 const UI_SCOPES = new Set(['mine', 'all']);
+const UI_SETTINGS_TABS = new Set(['feishuAuth', 'projectCfg', 'archives', 'system', 'members', 'ai', 'proxy']);
+const UI_PC_SUBS = new Set(['dev', 'prompts', 'skills', 'workspace', 'comm']);
+const UI_PROJ_TABS = new Set(['basic', 'members', 'lists', 'links', 'env']);
 const TASK_RESYNC_MAX = 30;
 let taskResyncTimer = null;
 let taskResyncTries = 0;
@@ -993,12 +996,18 @@ function normalizeUIState(data, openId) {
   return {
     openId,
     view,
+    projectId: cleanUIId(data.projectId),
     convFilter,
     filterScope,
     filterStatus,
     searchQuery,
     selectedTaskId: cleanUIId(data.selectedTaskId),
     selectedConvId: cleanUIId(data.selectedConvId),
+    settingsTab: UI_SETTINGS_TABS.has(data.settingsTab) ? data.settingsTab : '',
+    pcProjectId: cleanUIId(data.pcProjectId),
+    pcSub: UI_PC_SUBS.has(data.pcSub) ? data.pcSub : '',
+    projMgmtId: cleanUIId(data.projMgmtId),
+    projTab: UI_PROJ_TABS.has(data.projTab) ? data.projTab : '',
   };
 }
 
@@ -1017,15 +1026,22 @@ function persistUIState() {
   if (state.uiHydrating) return;
   const openId = uiOpenId();
   if (!openId) return;
+  const settingsTab = document.querySelector('#settingsTabs .settings-tab-btn.active')?.dataset.tab || '';
   const payload = {
     openId,
     view: isUIView(state.currentView) ? state.currentView : 'tasks',
+    projectId: cleanUIId(state.currentProject?.id || ''),
     selectedTaskId: cleanUIId(state.selectedTaskId || ''),
     selectedConvId: cleanUIId(state.selectedConvId || ''),
     convFilter: UI_CONV_FILTERS.has(state.convFilter) ? state.convFilter : 'all',
     filterScope: UI_SCOPES.has(state.filterScope) ? state.filterScope : 'mine',
     filterStatus: state.filterStatus || 'all',
     searchQuery: String(state.searchQuery || '').trim().toLowerCase().slice(0, 200),
+    settingsTab: UI_SETTINGS_TABS.has(settingsTab) ? settingsTab : '',
+    pcProjectId: cleanUIId(pc.projectId || ''),
+    pcSub: UI_PC_SUBS.has(pc.sub) ? pc.sub : '',
+    projMgmtId: cleanUIId(PM.selectedId || ''),
+    projTab: UI_PROJ_TABS.has(PM.tab) ? PM.tab : '',
   };
   const raw = JSON.stringify(payload);
   try { localStorage.setItem(uiStateStorageKey(openId), raw); } catch (e) { /* 配额满或隐私模式 */ }
@@ -1040,7 +1056,7 @@ function clearUIState() {
   try { localStorage.removeItem(uiStateStorageKey(openId)); } catch (e) { /* 忽略 */ }
 }
 
-function applyUISnapshot(snap) {
+function applyUISnapshot(snap, opts = {}) {
   state.filterScope = snap.filterScope;
   document.querySelectorAll('.scope-btn').forEach(btn => {
     btn.classList.toggle('active', btn.dataset.scope === snap.filterScope);
@@ -1054,6 +1070,11 @@ function applyUISnapshot(snap) {
   state.selectedTaskId = snap.selectedTaskId || '';
   state.selectedConvId = snap.selectedConvId || '';
   state.pendingConvRestore = snap.view === 'conversations' && !!snap.selectedConvId;
+  state.uiSettingsTab = snap.settingsTab || '';
+  if (snap.pcProjectId) pc.projectId = snap.pcProjectId;
+  if (snap.pcSub) pc.sub = snap.pcSub;
+  if (snap.projMgmtId) PM.selectedId = snap.projMgmtId;
+  if (snap.projTab) PM.tab = snap.projTab;
 
   // 手机上会话页默认是话题列表。上次停在某条会话时，刷新后直接回到对话，而不是先闪一下列表。
   if (snap.view === 'conversations' && snap.selectedConvId) {
@@ -1061,7 +1082,7 @@ function applyUISnapshot(snap) {
   } else {
     document.body.classList.remove('m-conv-chat', 'm-conv-detail');
   }
-  switchView(snap.view, { chromeOnly: true });
+  switchView(snap.view, { chromeOnly: true, skipProjectGuard: !!opts.skipProjectGuard });
 }
 
 function resetUIShell() {
@@ -1100,7 +1121,13 @@ function bootUIFromSession() {
   uiBootOpenId = snap.openId;
   state.uiHydrating = true;
   try {
-    applyUISnapshot(snap);
+    applyUISnapshot(snap, { skipProjectGuard: true });
+    // 登录态尚未就绪：用快照 / 本地上次项目 ID 提前画出左侧清单菜单，避免刷新后空白一阵。
+    let projectId = snap.projectId || '';
+    if (!projectId) {
+      try { projectId = localStorage.getItem(PROJ_STORAGE_KEY) || ''; } catch (e) { projectId = ''; }
+    }
+    hydrateNavListsFromCache(snap.openId, projectId || 'default');
   } finally {
     state.uiHydrating = false;
   }
@@ -1191,6 +1218,12 @@ async function init() {
   hydrateTasksFromCache();
   hydrateListsFromCache();
   const restored = restoreUIPlace();
+  if (state.currentView.startsWith('list:') && gl.id !== state.currentView.slice(5)) {
+    glOpen(state.currentView.slice(5));
+  }
+  if (state.currentView === 'settings' || state.currentView.endsWith('-settings')) {
+    applySettingsScope(state.currentView);
+  }
   if (state.currentView === 'project-memory') openMemoryWorkspace();
   if (state.currentView === 'insights' && typeof insightOpen === 'function') void insightOpen();
   else if (typeof insightUpdateAccess === 'function') void insightUpdateAccess();
@@ -1439,6 +1472,7 @@ function bindEvents() {
       const targetPane = document.getElementById('settingsPane' + tab.dataset.tab.charAt(0).toUpperCase() + tab.dataset.tab.slice(1));
       if (targetPane) targetPane.classList.add('active');
       const tabName = tab.dataset.tab;
+      state.uiSettingsTab = tabName || '';
       el.btnSaveAllSettings.hidden = !(tabName === 'system' || (tabName === 'projectCfg' && pc.sub === 'dev'));
       if (tabName === 'projectCfg') pcOpen();
       if (tabName === 'archives') renderArchivesPane();
@@ -1450,6 +1484,7 @@ function bindEvents() {
         proxyCfgLoad(false);
       }
       if (tab.dataset.tab === 'proxy') proxyCfgLoad(true);
+      persistUIState();
     });
   });
   document.getElementById('archivesFilterInput')?.addEventListener('input', () => renderArchivesPane());
@@ -1574,11 +1609,14 @@ function switchView(viewName, opts = {}) {
   if (viewName === 'tasks') viewName = 'list:' + DEV_LIST_ID; // 开发清单已并入通用清单
   if (!isUIView(viewName)) return;
   const hasProjects = Array.isArray(state.projects) && state.projects.length > 0;
-  if (!hasProjects && !['no-project', 'settings', 'project-settings', 'system-settings'].includes(viewName)) {
+  if (!opts.skipProjectGuard && !hasProjects && !['no-project', 'settings', 'project-settings', 'system-settings'].includes(viewName)) {
     viewName = 'no-project';
   }
-  if (viewName === 'project-settings' && !document.body.classList.contains('is-project-mgr')) viewName = hasProjects ? 'tasks' : 'no-project';
-  if (viewName === 'system-settings' && state.sessionUser?.role !== 'admin') viewName = hasProjects ? 'tasks' : 'no-project';
+  // 刷新早期会话 / 项目尚未就绪：跳过权限类重定向，避免先闪到 no-project。
+  if (!opts.skipProjectGuard) {
+    if (viewName === 'project-settings' && !document.body.classList.contains('is-project-mgr')) viewName = hasProjects ? 'tasks' : 'no-project';
+    if (viewName === 'system-settings' && state.sessionUser?.role !== 'admin') viewName = hasProjects ? 'tasks' : 'no-project';
+  }
   if (glEditState.listId && viewName !== 'list:' + glEditState.listId) glCloseEdit({scopeChanged: true});
   if (state.currentView === 'project-settings' && viewName !== 'project-settings' && gl.editProjectId) glCloseAdminForm();
   if (viewName !== 'project-memory') memoryWorkspace?.leave();
@@ -1598,7 +1636,7 @@ function switchView(viewName, opts = {}) {
   document.getElementById('viewConfigCenter')?.classList.toggle('active', viewName === 'config-center');
   document.getElementById('viewInsights')?.classList.toggle('active', viewName === 'insights');
   el.viewSettings.classList.toggle('active', viewName === 'settings' || viewName.endsWith('-settings'));
-  if (el.viewSettings.classList.contains('active')) applySettingsScope(viewName);
+  if (el.viewSettings.classList.contains('active')) applySettingsScope(viewName, opts);
 
   if (!opts.chromeOnly) {
     if (viewName === 'tasks') {
@@ -1618,7 +1656,40 @@ function switchView(viewName, opts = {}) {
   persistUIState();
 }
 
-function applySettingsScope(viewName) {
+function settingsTabVisible(btn, scope) {
+  if (!btn || btn.dataset.settingsScope !== scope || btn.hidden) return false;
+  if (btn.classList.contains('admin-only') && !document.body.classList.contains('is-admin')) return false;
+  return true;
+}
+
+function findSettingsTabBtn(scope, tabName) {
+  const buttons = Array.from(document.querySelectorAll('#settingsTabs .settings-tab-btn'));
+  if (tabName) {
+    const match = buttons.find(btn => btn.dataset.tab === tabName && settingsTabVisible(btn, scope));
+    if (match) return match;
+  }
+  return buttons.find(btn => settingsTabVisible(btn, scope)) || null;
+}
+
+function activateSettingsTabChrome(tabBtn) {
+  if (!tabBtn) return;
+  document.querySelectorAll('#settingsTabs .settings-tab-btn').forEach(t => t.classList.remove('active'));
+  document.querySelectorAll('#settingsPanesCard .pane').forEach(p => p.classList.remove('active'));
+  tabBtn.classList.add('active');
+  const tabName = tabBtn.dataset.tab || '';
+  const targetPane = document.getElementById('settingsPane' + tabName.charAt(0).toUpperCase() + tabName.slice(1));
+  if (targetPane) targetPane.classList.add('active');
+  el.btnSaveAllSettings.hidden = !(tabName === 'system' || (tabName === 'projectCfg' && pc.sub === 'dev'));
+  if (tabName === 'projectCfg') {
+    pcBind();
+    pcRenderProjects();
+    document.querySelectorAll('.pc-subtab').forEach(b => b.classList.toggle('active', b.dataset.pcTab === pc.sub));
+    const panes = { dev: 'pcSubDev', prompts: 'pcSubPrompts', skills: 'pcSubSkills', workspace: 'pcSubWorkspace', comm: 'pcSubComm' };
+    Object.entries(panes).forEach(([k, id]) => document.getElementById(id)?.classList.toggle('active', k === pc.sub));
+  }
+}
+
+function applySettingsScope(viewName, opts = {}) {
   const scope = viewName === 'project-settings' ? 'project' : viewName === 'system-settings' ? 'system' : 'personal';
   const labels = {
     personal: ['个人中心', '飞书个人授权、各项目开发机与 Git、我的提示词和 Skill、已归档会话'],
@@ -1639,14 +1710,39 @@ function applySettingsScope(viewName) {
   if (card) card.hidden = isProject;
   if (isProject) {
     el.btnSaveAllSettings.hidden = true;
+    if (opts.chromeOnly) {
+      const projects = typeof pmProjects === 'function' ? pmProjects() : [];
+      const list = document.getElementById('projMgmtList');
+      if (list && projects.length) {
+        if (!PM.creating && !projects.some(p => p.id === PM.selectedId)) {
+          PM.selectedId = (projects.find(p => p.id === state.currentProject?.id) || projects[0])?.id || '';
+        }
+        list.innerHTML = projects.map(p => `
+          <button type="button" class="proj-mgmt-item${!PM.creating && p.id === PM.selectedId ? ' active' : ''}" data-pm-id="${escapeHTML(p.id)}" role="option" aria-selected="${!PM.creating && p.id === PM.selectedId}">
+            <span class="proj-mgmt-item-name">${escapeHTML(p.name)}</span>
+            ${p.id === state.currentProject?.id ? '<span class="proj-mgmt-item-tag">当前</span>' : ''}
+          </button>`).join('');
+      }
+      const tab = UI_PROJ_TABS.has(PM.tab) ? PM.tab : 'basic';
+      PM.tab = tab;
+      document.querySelectorAll('#projMgmtTabs .proj-tab-btn').forEach(b => b.classList.toggle('active', b.dataset.ptab === tab));
+      document.querySelectorAll('#projMgmt .ppane').forEach(pane => pane.classList.toggle('active', pane.dataset.ptab === tab));
+      return;
+    }
     renderProjectMgmt();
     return;
   }
-  const active = el.viewSettings.querySelector('#settingsTabs .settings-tab-btn.active:not([hidden])');
-  (active || el.viewSettings.querySelector('#settingsTabs .settings-tab-btn:not([hidden])'))?.click();
+  const preferred = findSettingsTabBtn(scope, state.uiSettingsTab || '');
+  if (opts.chromeOnly) {
+    activateSettingsTabChrome(preferred);
+    return;
+  }
+  // pc.projectId / pc.sub 已在 applyUISnapshot 恢复；点 projectCfg 时 pcOpen 会沿用。
+  preferred?.click();
 }
 
 function openPersonalCenter(tab = 'projectCfg') {
+  state.uiSettingsTab = UI_SETTINGS_TABS.has(tab) ? tab : 'projectCfg';
   switchView('settings');
   document.querySelector('.settings-tab-btn[data-tab="' + tab + '"]')?.click();
 }
@@ -9162,7 +9258,6 @@ async function onMemberRemoveClick(e) {
   }
 }
 
-bootUIFromSession();
 document.addEventListener('DOMContentLoaded', init);
 
 // ==========================================================================
@@ -9197,26 +9292,45 @@ function compareCellText(a, b) {
 
 const LISTS_CACHE_PREFIX = 'ibpc.lists.v1.';
 
+function listsCacheKeyFor(openId, projectId) {
+  return openId ? `${LISTS_CACHE_PREFIX}${openId}:${projectId || 'default'}` : '';
+}
+
 function listsCacheKey() {
-  const uid = uiOpenId();
-  const pid = state.currentProject?.id || 'default';
-  return uid ? `${LISTS_CACHE_PREFIX}${uid}:${pid}` : '';
+  return listsCacheKeyFor(uiOpenId(), state.currentProject?.id || 'default');
+}
+
+function readListsCache(openId, projectId) {
+  const key = listsCacheKeyFor(openId, projectId);
+  if (!key) return null;
+  try {
+    const raw = localStorage.getItem(key);
+    if (!raw) return null;
+    const cached = JSON.parse(raw);
+    if (!Array.isArray(cached) || !cached.length) return null;
+    return cached;
+  } catch (e) {
+    return null;
+  }
+}
+
+function applyListsCache(cached) {
+  if (!cached) return false;
+  state.lists = cached;
+  renderNavLists();
+  const createDev = document.getElementById('btnCreateDevelopment');
+  const dev = cached.find(def => def.kind === 'development');
+  if (createDev) createDev.hidden = !dev?.editable || !dev.app_token || !dev.table_id;
+  return true;
+}
+
+// 不依赖 sessionUser：刷新早期用 openId + 项目 ID 即可还原左侧清单菜单。
+function hydrateNavListsFromCache(openId, projectId) {
+  applyListsCache(readListsCache(openId, projectId));
 }
 
 function hydrateListsFromCache() {
-  const key = listsCacheKey();
-  if (!key) return;
-  try {
-    const raw = localStorage.getItem(key);
-    if (!raw) return;
-    const cached = JSON.parse(raw);
-    if (!Array.isArray(cached) || !cached.length) return;
-    state.lists = cached;
-    renderNavLists();
-    const createDev = document.getElementById('btnCreateDevelopment');
-    const dev = cached.find(def => def.kind === 'development');
-    if (createDev) createDev.hidden = !dev?.editable || !dev.app_token || !dev.table_id;
-  } catch (e) { /* 忽略损坏缓存 */ }
+  applyListsCache(readListsCache(uiOpenId(), state.currentProject?.id || 'default'));
 }
 
 function saveListsCache(lists) {
@@ -12378,6 +12492,7 @@ function pmShowTab(tab) {
   if (tab === 'lists') pmRenderLists();
   if (tab === 'links') pmRenderLinks();
   if (tab === 'env') pmRenderEnv();
+  persistUIState();
 }
 
 function pmResetCommChats(project) {
@@ -12876,6 +12991,7 @@ function bindProjectHandlers() {
     PM.creating = false;
     PM.selectedId = item.dataset.pmId;
     renderProjectMgmt();
+    persistUIState();
   });
   document.getElementById('btnProjAdminAdd')?.addEventListener('click', () => {
     PM.creating = true;
@@ -13099,6 +13215,7 @@ function pcSelectProject(id) {
   pc.menuId = '';
   pcRenderProjects();
   pcSwitchSub(pc.sub);
+  persistUIState();
 }
 
 function pcSwitchSub(sub) {
@@ -13112,6 +13229,7 @@ function pcSwitchSub(sub) {
   else if (sub === 'skills') void pcLoadSkills();
   else if (sub === 'workspace') void pcLoadWorkspace();
   else if (sub === 'comm') void pcLoadComm();
+  persistUIState();
 }
 
 async function pcLoadComm() {
@@ -14070,3 +14188,6 @@ function ccOpen() {
   ccRenderMsgs();
   void ccLoadCatalog();
 }
+
+// 等 pc / PM / 清单缓存辅助就绪后再跑：刷新首屏即可还原视图与左侧清单菜单。
+bootUIFromSession();
