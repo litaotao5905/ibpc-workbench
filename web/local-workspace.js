@@ -1,11 +1,9 @@
 const localWorkspace = (() => {
   const downloads = '/api/workspace/local-bridge/';
-  const daemonBase = 'http://127.0.0.1:18099';
-  const tokenKey = 'ibpc_local_bridge_token';
   const maxSize = 20 * 1024 * 1024;
   const projects = new Map();
   const mounts = new WeakMap();
-  let memoryToken = '';
+  let installCredential;
   let connection;
   let detection;
   let pickerProject;
@@ -13,71 +11,26 @@ const localWorkspace = (() => {
   let installingProject;
   let installPollTimer;
 
-  function randomHex(bytes) {
-    const data = crypto.getRandomValues(new Uint8Array(bytes));
-    return Array.from(data, b => b.toString(16).padStart(2, '0')).join('');
-  }
-
-  function getToken() {
-    try {
-      return localStorage.getItem(tokenKey) || memoryToken || '';
-    } catch {
-      return memoryToken || '';
-    }
-  }
-
-  function setToken(token) {
-    memoryToken = token || '';
-    try {
-      if (token) localStorage.setItem(tokenKey, token);
-      else localStorage.removeItem(tokenKey);
-    } catch { /* memory fallback */ }
-  }
-
-  function ensureInstallToken() {
-    const current = getToken();
-    if (/^[0-9a-f]{32,128}$/.test(current)) return current;
-    const token = randomHex(32);
-    setToken(token);
-    return token;
-  }
-
   async function detect() {
     if (!detection) {
       detection = (async () => {
-        let status = { running: false, authorized: false };
+        let data;
         try {
-          const health = await fetch(daemonBase + '/health', { method: 'GET', mode: 'cors' });
-          if (!health.ok) {
-            status = { running: false, authorized: false };
-          } else {
-            const token = getToken();
-            const ping = await fetch(daemonBase + '/rpc', {
-              method: 'POST',
-              mode: 'cors',
-              headers: {
-                'Content-Type': 'application/json',
-                ...(token ? { 'X-IBPC-Bridge-Token': token } : {}),
-              },
-              body: JSON.stringify({ op: 'ping' }),
-            });
-            if (ping.status === 401) {
-              status = { running: true, authorized: false, code: 'UNAUTHORIZED' };
-            } else if (ping.ok) {
-              const body = await ping.json().catch(() => null);
-              status = body?.ok
-                ? { running: true, authorized: true }
-                : { running: true, authorized: false, code: body?.code || 'UNAUTHORIZED' };
-            } else {
-              status = { running: true, authorized: false, code: 'UNAUTHORIZED' };
-            }
-          }
-        } catch {
-          status = { running: false, authorized: false };
-        }
-        if (!connection || Object.keys(status).some(key => status[key] !== connection[key])) {
-          connection = status;
-          if (installDialog?.open) paintInstall(status);
+          const reply = await fetch(downloads + 'status', {
+            credentials: 'same-origin',
+            cache: 'no-store',
+          });
+          if (reply.ok) data = await reply.json();
+        } catch { /* The next detection can recover. */ }
+        const connected = !!data?.connected;
+        const bridges = data?.bridges || [];
+        const changed = !connection || connected !== connection.authorized;
+        if (connection?.bridges[0]?.id !== bridges[0]?.id) projects.clear();
+        connection = { running: connected, authorized: connected, bridges };
+        if (connected) stopInstallPoll();
+        if (changed && installDialog?.open) {
+          paintInstall(connection);
+          if (!connected) startInstallPoll();
         }
         return connection;
       })().finally(() => { detection = null; });
@@ -85,41 +38,34 @@ const localWorkspace = (() => {
     return detection;
   }
 
-  async function call(op, fields, timeout = 12000) {
-    const token = getToken();
-    const controller = typeof AbortController === 'function' ? new AbortController() : null;
-    const timer = setTimeout(() => controller?.abort(), timeout);
+  async function call(op, fields, timeout = 35000) {
+    const controller = new AbortController();
+    const timer = setTimeout(() => controller.abort(), timeout);
     try {
-      const reply = await fetch(daemonBase + '/rpc', {
+      const reply = await fetch(downloads + 'rpc', {
         method: 'POST',
-        mode: 'cors',
-        signal: controller?.signal,
+        credentials: 'same-origin',
+        signal: controller.signal,
         headers: {
           'Content-Type': 'application/json',
-          ...(token ? { 'X-IBPC-Bridge-Token': token } : {}),
+          'X-Workbench-Project': fields.project_id,
         },
-        body: JSON.stringify({ op, ...fields }),
+        body: JSON.stringify({ op, bridge_id: connection?.bridges[0]?.id, ...fields }),
       });
-      if (reply.status === 401) {
-        connection = { running: true, authorized: false, code: 'UNAUTHORIZED' };
-        repaint();
-        throw Object.assign(new Error('本机小程序未授权当前浏览器，请点击一键授权'), { code: 'UNAUTHORIZED' });
-      }
       const body = await reply.json().catch(() => null);
       if (reply.ok && body?.ok) return body;
-      const errors = {
-        UNAUTHORIZED: '本机小程序未授权当前浏览器，请点击一键授权',
-        TIMEOUT: '本地工作区请求超时，请重试',
-        UNKNOWN_OPERATION: '当前本机小程序版本较旧，请前往「个人中心 → 项目配置 → 我的本地工作区 → 安装说明」重新安装升级后再试',
-      };
-      if (op === 'open_file' && !body) throw new Error(errors.UNKNOWN_OPERATION);
-      throw Object.assign(new Error(body?.message || errors[body?.code] || '本地工作区操作失败'), { code: body?.code });
+      const upgrade = '当前本机小程序版本较旧，请前往「个人中心 → 项目配置 → 我的本地工作区 → 安装说明」重新安装升级后再试';
+      if (op === 'open_file' && (body?.code === 'UNKNOWN_OPERATION' || (reply.ok && !body))) {
+        throw new Error(upgrade);
+      }
+      if (body?.code === 'BRIDGE_OFFLINE') {
+        void checkInstall(fields.project_id);
+      }
+      throw Object.assign(new Error(body?.message || '本地工作区操作失败'), { code: body?.code });
     } catch (error) {
       if (error?.name === 'AbortError') throw new Error('本地工作区请求超时，请重试');
-      if (!error?.code && (error instanceof TypeError || /fetch|network|ECONNREFUSED/i.test(error?.message || ''))) {
-        connection = { running: false, authorized: false };
-        repaint();
-        throw new Error('本机小程序未运行或连接失败，请前往「个人中心 → 项目配置 → 我的本地工作区」安装或启动后再试');
+      if (!error?.code && (error instanceof TypeError || /fetch|network/i.test(error?.message || ''))) {
+        throw new Error('无法连接工作台，请重新检测本地工作区');
       }
       throw error;
     } finally {
@@ -128,18 +74,17 @@ const localWorkspace = (() => {
   }
 
   async function pair() {
-    let reply;
-    try {
-      reply = await fetch(daemonBase + '/pair', { method: 'POST', mode: 'cors' });
-    } catch {
-      throw new Error('无法连接本机小程序，请先确认小程序已安装启动');
-    }
+    const reply = await fetch(downloads + 'pair-token', {
+      method: 'POST',
+      credentials: 'same-origin',
+      headers: { 'Content-Type': 'application/json' },
+      body: '{}',
+    });
     const body = await reply.json().catch(() => null);
-    if (!reply.ok || !body?.ok || !body.token) {
-      throw new Error(body?.message || '已取消浏览器授权');
+    if (!reply.ok || !/^[0-9a-f]{16,64}$/.test(body?.bridge_id) || !/^[0-9a-f]{64}$/.test(body?.token)) {
+      throw new Error(body?.message || '无法生成安装命令');
     }
-    setToken(body.token);
-    return body.token;
+    return { bridge_id: body.bridge_id, token: body.token };
   }
 
   function project(pid) {
@@ -356,7 +301,7 @@ const localWorkspace = (() => {
         return;
       }
       if (installDialog?.open) installDialog.close();
-      const result = await call('pick_root', { project_id: pid }, 5 * 60 * 1000);
+      const result = await call('pick_root', { project_id: pid }, 5 * 60 * 1000 + 5000);
       if (!result.cancelled) {
         await project(pid).loading;
         await loadRoots(pid);
@@ -389,8 +334,8 @@ const localWorkspace = (() => {
 
   function installerQuery() {
     const params = new URLSearchParams({
-      origin: location.origin,
-      token: ensureInstallToken(),
+      server: location.origin,
+      ...installCredential,
     });
     return '?' + params.toString();
   }
@@ -426,7 +371,6 @@ const localWorkspace = (() => {
     let host;
     if (!status) host = ['checking', '检测中…'];
     else if (!status.running) host = ['pending', '待安装'];
-    else if (!status.authorized) host = ['warn', '未授权'];
     else host = ['ready', '已就绪'];
     summary.append(statusLine('本机小程序', ...host));
     return summary;
@@ -447,30 +391,13 @@ const localWorkspace = (() => {
       box.append(inlineStatus('checking', '正在检测本地工作区环境…'));
       return;
     }
-    const { running, authorized, code } = connection;
-    const hostStatus = authorized ? ['ready', '已就绪']
-      : !running ? ['pending', '待安装']
-      : code === 'UNAUTHORIZED' || !authorized ? ['warn', '未授权']
-      : ['pending', '待安装'];
+    const { authorized } = connection;
+    const hostStatus = authorized ? ['ready', '已就绪'] : ['pending', '待安装'];
     box.append(inlineStatus(hostStatus[0], '本机小程序：' + hostStatus[1]));
     const recheck = button('重新检测', () => { void checkInstall(pid); }, 'local-ws-link');
     const install = () => { void openInstall(pid, connection); };
     if (authorized) {
       box.append(recheck, button('安装说明', install, 'local-ws-link'));
-    } else if (running && !authorized) {
-      box.append(
-        button('一键授权', async () => {
-          try {
-            await pair();
-            await checkInstall(pid);
-            showToast('已授权本机小程序', 'success');
-          } catch (error) {
-            showToast(error.message, 'error');
-          }
-        }, 'local-ws-link local-ws-link-primary'),
-        button('安装说明', install, 'local-ws-link'),
-        recheck,
-      );
     } else {
       box.append(button('一键安装', install, 'local-ws-link local-ws-link-primary'), recheck);
     }
@@ -499,13 +426,16 @@ const localWorkspace = (() => {
     if (!installDialog) {
       installDialog = element('dialog', 'local-ws-dialog');
       installDialog.setAttribute('aria-labelledby', 'localWorkspaceInstallTitle');
-      installDialog.addEventListener('close', stopInstallPoll);
+      installDialog.addEventListener('close', () => {
+        stopInstallPoll();
+        installCredential = undefined;
+      });
       document.body.append(installDialog);
     }
     paintInstall(status);
     if (!installDialog.open) {
       installDialog.showModal();
-      startInstallPoll();
+      if (!status?.authorized) startInstallPoll();
     }
   }
 
@@ -534,11 +464,13 @@ const localWorkspace = (() => {
     const command = element('input', 'local-ws-command');
     command.readOnly = true;
     command.setAttribute('aria-label', '一键安装命令');
-    const script = downloadLink('下载一键安装脚本', installerFile(os.value));
+    const script = downloadLink('下载一键安装脚本', '');
     const binary = downloadLink('下载二进制', 'binary');
     const sync = () => {
-      command.value = installCommand(os.value);
-      script.href = downloads + installerFile(os.value);
+      command.style.display = installCredential ? '' : 'none';
+      script.style.display = installCredential ? '' : 'none';
+      command.value = installCredential ? installCommand(os.value) : '';
+      script.href = installCredential ? downloads + installerFile(os.value) : '';
       binary.href = downloads + 'binary?os=' + os.value + '&arch=' + arch.value;
     };
     os.addEventListener('change', sync);
@@ -558,7 +490,7 @@ const localWorkspace = (() => {
     }
 
     const downloadsRow = element('div', 'local-ws-controls');
-    downloadsRow.append(button('复制一键安装命令', async () => {
+    const copy = button('复制一键安装命令', async () => {
       try {
         if (await copyCommand(command)) {
           showToast('已复制安装命令', 'success');
@@ -566,7 +498,25 @@ const localWorkspace = (() => {
         }
       } catch { /* Manual copy remains available. */ }
       showToast('请选择并手动复制安装命令', 'info');
-    }, 'btn btn-sm btn-primary'), script);
+    }, 'btn btn-sm btn-primary');
+    const generate = button('生成安装命令', async () => {
+      generate.disabled = true;
+      try {
+        const credential = await pair();
+        if (!generate.isConnected || !installDialog.open) return;
+        installCredential = credential;
+        sync();
+        generate.style.display = 'none';
+        copy.style.display = '';
+      } catch (error) {
+        showToast(error.message, 'error');
+      } finally {
+        generate.disabled = false;
+      }
+    }, 'btn btn-sm btn-primary');
+    generate.style.display = installCredential ? 'none' : '';
+    copy.style.display = installCredential ? '' : 'none';
+    downloadsRow.append(generate, copy, script);
     primary.append(element('h3', '', '一键安装'), selectors, command, downloadsRow,
       hint('复制命令，粘贴到终端（Windows 使用 PowerShell）运行。脚本会自动识别本机架构并启动本机小程序。'),
       hint('完成后点击「重新检测」，或切回此窗口将自动刷新状态。'));
@@ -575,59 +525,24 @@ const localWorkspace = (() => {
     const links = element('div', 'local-ws-controls');
     links.append(binary);
     manual.append(element('summary', '', '手动安装 / 离线下载'), links,
-      hint('下载本机小程序后，在终端运行该二进制的 install 子命令（可附带 --origin 与 --token）。'));
+      hint('下载本机小程序后，在终端运行该二进制的 install 子命令（使用生成的 --server、--bridge-id 与 --token）。'));
 
     const actions = element('div', 'local-ws-controls local-ws-install-actions');
     actions.append(button('重新检测', () => { void checkInstall(installingProject); }));
-    if (status?.running && !status?.authorized) {
-      actions.append(button('一键授权', async () => {
-        try {
-          await pair();
-          await checkInstall(installingProject);
-          showToast('已授权本机小程序', 'success');
-        } catch (error) {
-          showToast(error.message, 'error');
-        }
-      }, 'btn btn-sm btn-primary'));
-    }
     if (status?.authorized) {
       actions.append(button('＋ 关联本地目录', () => { void associate(installingProject); }, 'btn btn-sm btn-primary'));
-    }
-    if (status?.running && !status?.authorized) {
-      const authSec = element('section', 'local-ws-primary');
-      const authBtn = button('一键授权', async () => {
-        try {
-          await pair();
-          await checkInstall(installingProject);
-          showToast('已授权本机小程序', 'success');
-        } catch (error) {
-          showToast(error.message, 'error');
-        }
-      }, 'btn btn-sm btn-primary');
-      const authCtrls = element('div', 'local-ws-controls');
-      authCtrls.append(authBtn, button('重新检测', () => { void checkInstall(installingProject); }));
-      authSec.append(
-        element('h3', '', '授权当前浏览器'),
-        hint('已检测到本机小程序正在运行，点击「一键授权」并在系统弹窗点「允许」即可启用，无需重装。'),
-        authCtrls,
-      );
-      const reinstall = element('details', 'local-ws-manual');
-      reinstall.append(element('summary', '', '如需重装或升级'), primary);
-      const cleanActions = element('div', 'local-ws-controls local-ws-install-actions');
-      cleanActions.append(button('重新检测', () => { void checkInstall(installingProject); }));
-      installDialog.replaceChildren(header, statusSummary(status), authSec, reinstall, manual, cleanActions);
-      return;
     }
     installDialog.replaceChildren(header, statusSummary(status), primary, manual, actions);
   }
 
   async function readFile(fields, expectedSize) {
     if (expectedSize > maxSize) throw new Error('文件超过 20 MB');
+    const bridgeID = connection?.bridges[0]?.id;
     const chunks = [];
     let offset = 0;
     let first;
     for (;;) {
-      const chunk = await call('read_file', { ...fields, offset, limit: 512 * 1024 });
+      const chunk = await call('read_file', { ...fields, bridge_id: bridgeID, offset, limit: 512 * 1024 });
       if (chunk.size > maxSize) throw new Error('文件超过 20 MB');
       first ||= chunk;
       if (first.size !== chunk.size || first.mtime !== chunk.mtime || !Number.isSafeInteger(chunk.size) || chunk.size < 0) {

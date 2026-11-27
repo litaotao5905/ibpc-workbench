@@ -1,6 +1,7 @@
 package main
 
 import (
+	"context"
 	"encoding/base64"
 	"errors"
 	"io"
@@ -179,7 +180,11 @@ func failure(code, message string) response {
 }
 
 func (b bridge) handle(req request) response {
-	reply, err := b.dispatch(req)
+	return b.handleContext(context.Background(), req)
+}
+
+func (b bridge) handleContext(ctx context.Context, req request) response {
+	reply, err := b.dispatch(ctx, req)
 	if errors.Is(err, errUnsafe) {
 		return failure("UNSAFE_PATH", err.Error())
 	}
@@ -200,7 +205,7 @@ func (b bridge) handle(req request) response {
 	return reply
 }
 
-func (b bridge) dispatch(req request) (response, error) {
+func (b bridge) dispatch(ctx context.Context, req request) (response, error) {
 	switch req.Op {
 	case "ping":
 		return response{"ok": true, "version": version, "os": runtime.GOOS, "arch": runtime.GOARCH}, nil
@@ -213,12 +218,15 @@ func (b bridge) dispatch(req request) (response, error) {
 	}
 	switch req.Op {
 	case "pick_root":
-		path, err := pickFolder()
+		path, err := pickFolder(ctx)
 		if err != nil {
 			return nil, err
 		}
 		if path == "" {
 			return response{"ok": true, "cancelled": true}, nil
+		}
+		if err := ctx.Err(); err != nil {
+			return nil, err
 		}
 		root, err := b.addRoot(req.Project, path)
 		return response{"ok": true, "root": root}, err

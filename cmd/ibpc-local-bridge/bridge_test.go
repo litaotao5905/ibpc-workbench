@@ -1,9 +1,9 @@
 package main
 
 import (
+	"context"
 	"encoding/base64"
-	"encoding/json"
-	"net"
+	"github.com/gorilla/websocket"
 	"net/http"
 	"net/http/httptest"
 	"os"
@@ -142,136 +142,8 @@ func TestListAndRead(t *testing.T) {
 	}
 }
 
-func freeAddr(t *testing.T) string {
-	t.Helper()
-	ln, err := net.Listen("tcp", "127.0.0.1:0")
-	if err != nil {
-		t.Fatal(err)
-	}
-	addr := ln.Addr().String()
-	_ = ln.Close()
-	return addr
-}
-
-func TestHTTPDaemonPairRPCAndOrigins(t *testing.T) {
-	b, _ := testBridge(t)
-	addr := freeAddr(t)
-	origPrompt := confirmPairPrompt
-	confirmPairPrompt = func(origin string) bool { return strings.Contains(origin, "localhost") }
-	t.Cleanup(func() { confirmPairPrompt = origPrompt })
-
-	done := make(chan error, 1)
-	go func() { done <- b.serve(addr) }()
-	if err := waitHealth(addr, 3*time.Second); err != nil {
-		t.Fatal(err)
-	}
-
-	client := &http.Client{Timeout: 2 * time.Second}
-	health, err := client.Get("http://" + addr + "/health")
-	if err != nil {
-		t.Fatal(err)
-	}
-	defer health.Body.Close()
-	var healthBody map[string]any
-	if err := json.NewDecoder(health.Body).Decode(&healthBody); err != nil || healthBody["ok"] != true {
-		t.Fatalf("health: %v %v", healthBody, err)
-	}
-	if _, ok := healthBody["token"]; ok {
-		t.Fatal("health must not expose token")
-	}
-
-	forbidden, err := http.NewRequest(http.MethodPost, "http://"+addr+"/pair", nil)
-	if err != nil {
-		t.Fatal(err)
-	}
-	forbidden.Header.Set("Origin", "https://evil.example")
-	resp, err := client.Do(forbidden)
-	if err != nil || resp.StatusCode != http.StatusForbidden {
-		t.Fatalf("pair foreign origin: %v %v", resp, err)
-	}
-	_ = resp.Body.Close()
-
-	pairReq, err := http.NewRequest(http.MethodPost, "http://"+addr+"/pair", nil)
-	if err != nil {
-		t.Fatal(err)
-	}
-	pairReq.Header.Set("Origin", "http://localhost:18080")
-	resp, err = client.Do(pairReq)
-	if err != nil {
-		t.Fatal(err)
-	}
-	var pairBody map[string]any
-	if err := json.NewDecoder(resp.Body).Decode(&pairBody); err != nil {
-		t.Fatal(err)
-	}
-	_ = resp.Body.Close()
-	token, _ := pairBody["token"].(string)
-	if resp.StatusCode != 200 || pairBody["ok"] != true || !validTokenPattern.MatchString(token) {
-		t.Fatalf("pair: %d %v", resp.StatusCode, pairBody)
-	}
-	if resp.Header.Get("Access-Control-Allow-Origin") != "http://localhost:18080" {
-		t.Fatalf("missing CORS origin: %v", resp.Header)
-	}
-
-	unauthorized, err := http.NewRequest(http.MethodPost, "http://"+addr+"/rpc", strings.NewReader(`{"op":"ping"}`))
-	if err != nil {
-		t.Fatal(err)
-	}
-	unauthorized.Header.Set("Origin", "http://localhost:18080")
-	unauthorized.Header.Set("Content-Type", "application/json")
-	unauthorized.Header.Set(tokenHeader, "00")
-	resp, err = client.Do(unauthorized)
-	if err != nil || resp.StatusCode != http.StatusUnauthorized {
-		t.Fatalf("rpc unauthorized: %v %v", resp, err)
-	}
-	_ = resp.Body.Close()
-
-	rpc, err := http.NewRequest(http.MethodPost, "http://"+addr+"/rpc", strings.NewReader(`{"op":"ping"}`))
-	if err != nil {
-		t.Fatal(err)
-	}
-	rpc.Header.Set("Origin", "http://localhost:18080")
-	rpc.Header.Set("Content-Type", "application/json")
-	rpc.Header.Set(tokenHeader, token)
-	resp, err = client.Do(rpc)
-	if err != nil {
-		t.Fatal(err)
-	}
-	var rpcBody map[string]any
-	if err := json.NewDecoder(resp.Body).Decode(&rpcBody); err != nil {
-		t.Fatal(err)
-	}
-	_ = resp.Body.Close()
-	if resp.StatusCode != 200 || rpcBody["ok"] != true {
-		t.Fatalf("rpc ping: %d %v", resp.StatusCode, rpcBody)
-	}
-
-	options, err := http.NewRequest(http.MethodOptions, "http://"+addr+"/rpc", nil)
-	if err != nil {
-		t.Fatal(err)
-	}
-	options.Header.Set("Origin", "http://127.0.0.1:9")
-	options.Header.Set("Access-Control-Request-Private-Network", "true")
-	resp, err = client.Do(options)
-	if err != nil || resp.StatusCode != http.StatusNoContent || resp.Header.Get("Access-Control-Allow-Private-Network") != "true" {
-		t.Fatalf("options: %v %v", resp, err)
-	}
-	_ = resp.Body.Close()
-
-	if err := requestShutdown(addr, token); err != nil {
-		t.Fatal(err)
-	}
-	select {
-	case err := <-done:
-		if err != nil {
-			t.Fatal(err)
-		}
-	case <-time.After(3 * time.Second):
-		t.Fatal("server did not shut down")
-	}
-}
-
 func TestInstallAndUninstall(t *testing.T) {
+	t.Setenv("PATH", t.TempDir()) // Keep autostart commands isolated from the user session.
 	b, root := testBridge(t)
 	for _, platform := range []string{"darwin", "linux"} {
 		source := filepath.Join(root, "source-"+platform)
@@ -280,14 +152,15 @@ func TestInstallAndUninstall(t *testing.T) {
 		}
 		paths := installPaths(platform, b.home, "")
 		token := strings.Repeat("ab", 32)
-		if err := paths.install(b, source, "http://localhost:18080", token, false); err != nil {
+		target := tunnelTarget{"http://localhost:18080", strings.Repeat("cd", 16), token}
+		if err := paths.install(b, source, target, false); err != nil {
 			t.Fatal(err)
 		}
 		if _, err := os.Stat(paths.binary); err != nil {
 			t.Fatal(err)
 		}
 		cfg, err := b.loadDaemon()
-		if err != nil || len(cfg.Tokens) != 1 || cfg.Tokens[0] != token || len(cfg.Origins) != 1 {
+		if err != nil || len(cfg.Tunnels) != 1 || cfg.Tunnels[0] != target {
 			t.Fatalf("daemon.json: %+v %v", cfg, err)
 		}
 		if platform == "linux" {
@@ -344,7 +217,7 @@ func TestInstallAndUninstall(t *testing.T) {
 	}
 }
 
-func TestNormalizeOrigin(t *testing.T) {
+func TestNormalizeServer(t *testing.T) {
 	for _, tc := range []struct {
 		in   string
 		ok   bool
@@ -358,14 +231,12 @@ func TestNormalizeOrigin(t *testing.T) {
 		{"http://evil.com?x=1", false, ""},
 		{"chrome-extension://abc", false, ""},
 	} {
-		got, ok := normalizeOrigin(tc.in)
+		got, ok := normalizeServer(tc.in)
 		if ok != tc.ok || got != tc.want {
-			t.Errorf("normalizeOrigin(%q)=%q,%v want %q,%v", tc.in, got, ok, tc.want, tc.ok)
+			t.Errorf("normalizeServer(%q)=%q,%v want %q,%v", tc.in, got, ok, tc.want, tc.ok)
 		}
 	}
-	if !builtinOriginAllowed("http://localhost:9") || builtinOriginAllowed("http://192.168.3.171:9") {
-		t.Fatal("builtin origin port rules mismatch")
-	}
+
 }
 
 func TestOpenFile(t *testing.T) {
@@ -452,47 +323,191 @@ func TestConcurrentRootUpdatesAndRemoval(t *testing.T) {
 	}
 }
 
-func TestHTTPBridgeShutdownAndPairConcurrency(t *testing.T) {
+func TestTunnelConfigKeepsSeparateWorkbenchPorts(t *testing.T) {
 	b, _ := testBridge(t)
-	if err := b.updateDaemon(func(cfg *daemonConfig) error {
-		cfg.Tokens = []string{"0123456789abcdef0123456789abcdef"}
-		return nil
-	}); err != nil {
+	one := tunnelTarget{"http://localhost:18080", strings.Repeat("a", 32), strings.Repeat("b", 64)}
+	two := tunnelTarget{"http://localhost:18081", strings.Repeat("c", 32), strings.Repeat("d", 64)}
+	replacement := tunnelTarget{"http://LOCALHOST:18080", strings.Repeat("e", 32), strings.Repeat("f", 64)}
+	for _, target := range []tunnelTarget{one, two, replacement} {
+		if err := b.persistInstallOptions(target); err != nil {
+			t.Fatal(err)
+		}
+	}
+	replacement.ServerURL = one.ServerURL
+	cfg, err := b.loadDaemon()
+	if err != nil || !reflect.DeepEqual(cfg.Tunnels, []tunnelTarget{replacement, two}) {
+		t.Fatalf("expected both workbench configurations, got %d (%v)", len(cfg.Tunnels), err)
+	}
+	info, err := os.Stat(b.daemonPath())
+	if err != nil {
 		t.Fatal(err)
 	}
-	h := &httpBridge{bridge: b, shutdown: make(chan struct{})}
-
-	// Browser Origin must be rejected on /shutdown even with valid token
-	reqBrowser := httptest.NewRequest(http.MethodPost, "/shutdown", nil)
-	reqBrowser.Header.Set("Origin", "http://localhost:18081")
-	reqBrowser.Header.Set(tokenHeader, "0123456789abcdef0123456789abcdef")
-	w := httptest.NewRecorder()
-	h.handleShutdown(w, reqBrowser)
-	if w.Code != http.StatusForbidden {
-		t.Fatalf("browser shutdown status = %d, want 403", w.Code)
+	if runtime.GOOS != "windows" && info.Mode().Perm() != 0600 {
+		t.Fatalf("daemon.json mode: %o", info.Mode().Perm())
 	}
-
-	// Concurrent /pair must fail fast with 409 instead of stacking OS dialogs
-	h.pairing.Lock()
-	h.isPair = true
-	h.pairing.Unlock()
-	reqPair := httptest.NewRequest(http.MethodPost, "/pair", nil)
-	reqPair.Header.Set("Origin", "http://localhost:18081")
-	w2 := httptest.NewRecorder()
-	h.handlePair(w2, reqPair)
-	if w2.Code != http.StatusConflict {
-		t.Fatalf("concurrent pair status = %d, want 409", w2.Code)
+	if got := bridgeSocketURL("https://example.com:18081"); got != "wss://example.com:18081/api/workspace/local-bridge/tunnel" {
+		t.Fatalf("unexpected secure tunnel URL %q", got)
 	}
-	h.pairing.Lock()
-	h.isPair = false
-	h.pairing.Unlock()
+}
 
-	// Non-browser local /shutdown with valid token succeeds
-	reqLocal := httptest.NewRequest(http.MethodPost, "/shutdown", nil)
-	reqLocal.Header.Set(tokenHeader, "0123456789abcdef0123456789abcdef")
-	w3 := httptest.NewRecorder()
-	h.handleShutdown(w3, reqLocal)
-	if w3.Code != http.StatusOK {
-		t.Fatalf("local shutdown status = %d, want 200", w3.Code)
+func TestDaemonConnectsTwoWorkbenchTunnelsAndStops(t *testing.T) {
+	b, root := testBridge(t)
+	entry, err := b.addRoot("demo", root)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(root, "file.txt"), []byte("hello"), 0600); err != nil {
+		t.Fatal(err)
+	}
+	conns := make(chan *websocket.Conn, 4)
+	start := func(id, token string) *httptest.Server {
+		server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			if r.URL.Path != "/api/workspace/local-bridge/tunnel" || r.Header.Get("X-IBPC-Bridge-ID") != id ||
+				r.Header.Get("Authorization") != "Bearer "+token || r.Header.Get("X-IBPC-Bridge-OS") != runtime.GOOS {
+				t.Error("missing tunnel credentials or metadata")
+				http.Error(w, "invalid", 401)
+				return
+			}
+			upgrader := websocket.Upgrader{}
+			conn, err := upgrader.Upgrade(w, r, nil)
+			if err != nil {
+				t.Error(err)
+				return
+			}
+			conns <- conn
+		}))
+		t.Cleanup(server.Close)
+		if err := b.persistInstallOptions(tunnelTarget{server.URL, id, token}); err != nil {
+			t.Fatal(err)
+		}
+		return server
+	}
+	start(strings.Repeat("a", 32), strings.Repeat("b", 64))
+	start(strings.Repeat("c", 32), strings.Repeat("d", 64))
+	done := make(chan error, 1)
+	go func() { done <- b.serve() }()
+	t.Cleanup(func() { _ = b.stopDaemon() })
+	if err := b.waitDaemon(3 * time.Second); err != nil {
+		t.Fatal(err)
+	}
+	var sockets []*websocket.Conn
+	for range 2 {
+		select {
+		case conn := <-conns:
+			defer conn.Close()
+			sockets = append(sockets, conn)
+			_ = conn.SetReadDeadline(time.Now().Add(3 * time.Second))
+			for _, req := range []map[string]any{
+				{"req_id": "1", "op": "list_roots", "project_id": "demo"},
+				{"req_id": "2", "op": "read_file", "project_id": "demo", "root_id": entry.ID, "rel_path": "file.txt"},
+			} {
+				if err := conn.WriteJSON(req); err != nil {
+					t.Fatal(err)
+				}
+			}
+			results := make(map[string]response)
+			for range 2 {
+				var reply struct {
+					ID     string   `json:"req_id"`
+					Result response `json:"result"`
+				}
+				if err := conn.ReadJSON(&reply); err != nil {
+					t.Fatal(err)
+				}
+				results[reply.ID] = reply.Result
+			}
+			if results["1"]["ok"] != true || results["2"]["chunk_b64"] != "aGVsbG8=" {
+				t.Fatalf("unexpected RPC results: %#v", results)
+			}
+		case <-time.After(3 * time.Second):
+			t.Fatal("tunnel did not connect")
+		}
+	}
+	_ = sockets[0].Close()
+	select {
+	case replacement := <-conns:
+		defer replacement.Close()
+	case <-time.After(4 * time.Second):
+		t.Fatal("disconnected tunnel did not reconnect")
+	}
+	if err := b.stopDaemon(); err != nil {
+		t.Fatal(err)
+	}
+	select {
+	case err := <-done:
+		if err != nil {
+			t.Fatal(err)
+		}
+	case <-time.After(3 * time.Second):
+		t.Fatal("daemon did not stop")
+	}
+	if b.runningPID() != 0 {
+		t.Fatal("daemon still reported alive")
+	}
+}
+
+func TestTunnelPickerDoesNotBlockOtherCalls(t *testing.T) {
+	if runtime.GOOS != "linux" {
+		t.Skip("uses a test zenity executable")
+	}
+	b, _ := testBridge(t)
+	bin := t.TempDir()
+	marker := filepath.Join(bin, "picker-started")
+	if err := os.WriteFile(filepath.Join(bin, "zenity"), []byte("#!/bin/sh\n: > \"$TEST_BRIDGE_PICKER_MARKER\"\nexec /bin/sleep 30\n"), 0700); err != nil {
+		t.Fatal(err)
+	}
+	t.Setenv("PATH", bin)
+	t.Setenv("TEST_BRIDGE_PICKER_MARKER", marker)
+	socket := make(chan *websocket.Conn, 1)
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		upgrader := websocket.Upgrader{}
+		conn, err := upgrader.Upgrade(w, r, nil)
+		if err != nil {
+			t.Error(err)
+			return
+		}
+		socket <- conn
+	}))
+	defer server.Close()
+	ctx, cancel := context.WithCancel(context.Background())
+	defer cancel()
+	done := make(chan bool, 1)
+	go func() { done <- b.connectTarget(ctx, tunnelTarget{ServerURL: server.URL}) }()
+	var conn *websocket.Conn
+	select {
+	case conn = <-socket:
+		defer conn.Close()
+	case <-time.After(3 * time.Second):
+		t.Fatal("tunnel did not connect")
+	}
+	if err := conn.WriteJSON(map[string]string{"req_id": "picker", "op": "pick_root", "project_id": "demo"}); err != nil {
+		t.Fatal(err)
+	}
+	pickerDeadline := time.Now().Add(3 * time.Second)
+	for {
+		if _, err := os.Stat(marker); err == nil {
+			break
+		}
+		if time.Now().After(pickerDeadline) {
+			t.Fatal("local picker did not start")
+		}
+		time.Sleep(10 * time.Millisecond)
+	}
+	if err := conn.WriteJSON(map[string]string{"req_id": "ping", "op": "ping"}); err != nil {
+		t.Fatal(err)
+	}
+	_ = conn.SetReadDeadline(time.Now().Add(3 * time.Second))
+	var reply struct {
+		ID     string   `json:"req_id"`
+		Result response `json:"result"`
+	}
+	if err := conn.ReadJSON(&reply); err != nil || reply.ID != "ping" || reply.Result["ok"] != true {
+		t.Fatalf("pending picker blocked ping: %+v (%v)", reply, err)
+	}
+	cancel()
+	select {
+	case <-done:
+	case <-time.After(3 * time.Second):
+		t.Fatal("closing the tunnel did not cancel the local picker")
 	}
 }

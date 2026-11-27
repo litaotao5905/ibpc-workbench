@@ -1,6 +1,5 @@
 const assert = require('node:assert/strict');
 const { File } = require('node:buffer');
-const { webcrypto } = require('node:crypto');
 const fs = require('node:fs');
 const vm = require('node:vm');
 const test = require('node:test');
@@ -9,7 +8,9 @@ const workspaceSource = fs.readFileSync('web/local-workspace.js', 'utf8');
 const previewSource = fs.readFileSync('web/file-preview.js', 'utf8');
 const appSource = fs.readFileSync('web/app.js', 'utf8');
 const origin = 'http://localhost:18080';
-const daemon = 'http://127.0.0.1:18099';
+const bridgeAPI = '/api/workspace/local-bridge';
+const bridgeID = 'ab'.repeat(16);
+const token = 'cd'.repeat(32);
 
 class Element {
   constructor(tag, text = '') {
@@ -31,7 +32,8 @@ class Element {
   }
 
   replaceChildren(...children) {
-    for (const child of children) if (child && typeof child === 'object') child.parent = this;
+    for (const child of this.children) child.parent = null;
+    for (const child of children) child.parent = this;
     this.children = children;
     this.textContent = children.map(c => c.textContent ?? '').join('');
   }
@@ -39,6 +41,7 @@ class Element {
   removeAttribute(key) { delete this.attributes[key]; this[key] = ''; }
   addEventListener(name, fn) { this.events[name] = fn; }
   getClientRects() { return [1]; }
+  get isConnected() { return this.tagName === 'body' || !!this.parent?.isConnected; }
   showModal() { this.open = true; }
   close() { this.open = false; this.events.close?.(); }
   find(text) {
@@ -60,7 +63,7 @@ function jsonResponse(status, body, headers = {}) {
 }
 
 function harness(navigator = { userAgent: 'Linux' }) {
-  const browser = { running: false, authorized: false, roots: [], token: 'aa'.repeat(32) };
+  const browser = { connected: false, roots: [] };
   const calls = [];
   const fetches = [];
   const attached = [];
@@ -88,7 +91,6 @@ function harness(navigator = { userAgent: 'Linux' }) {
   };
   async function reply(req) {
     calls.push(req);
-    if (!browser.authorized) return { ok: false, code: 'UNAUTHORIZED' };
     switch (req.op) {
       case 'ping': return { ok: true };
       case 'list_roots': return { ok: true, roots: browser.roots.slice() };
@@ -120,24 +122,20 @@ function harness(navigator = { userAgent: 'Linux' }) {
   }
   const fetchImpl = async (url, options = {}) => {
     fetches.push({ url, options });
-    if (url === daemon + '/health') {
-      if (!browser.running) throw new Error('ECONNREFUSED');
-      return jsonResponse(200, { ok: true, version: '1.0.0', os: 'linux', arch: 'amd64' });
+    assert.equal(options.credentials, 'same-origin');
+    if (url === bridgeAPI + '/status') {
+      return jsonResponse(200, { connected: browser.connected, bridges: browser.connected ? [{ id: bridgeID }] : [] });
     }
-    if (url === daemon + '/pair') {
-      if (!browser.running) throw new Error('ECONNREFUSED');
-      if (browser.pairDenied) return jsonResponse(403, { ok: false, code: 'PAIR_DENIED', message: '已取消浏览器授权' });
-      browser.authorized = true;
-      browser.token = 'bb'.repeat(32);
-      return jsonResponse(200, { ok: true, token: browser.token });
+    if (url === bridgeAPI + '/pair-token') {
+      assert.equal(options.method, 'POST');
+      assert.equal(options.headers['Content-Type'], 'application/json');
+      return jsonResponse(200, { bridge_id: bridgeID, token });
     }
-    if (url === daemon + '/rpc') {
-      if (!browser.running) throw new Error('ECONNREFUSED');
-      const headerToken = options.headers?.['X-IBPC-Bridge-Token'] || options.headers?.['x-ibpc-bridge-token'];
-      if (!browser.authorized || headerToken !== browser.token) {
-        return jsonResponse(401, { ok: false, code: 'UNAUTHORIZED', message: '本机小程序未授权当前浏览器，请点击一键授权' });
-      }
-      const req = JSON.parse(options.body || '{}');
+    if (url === bridgeAPI + '/rpc') {
+      if (!browser.connected) return jsonResponse(503, { ok: false, code: 'BRIDGE_OFFLINE' });
+      const req = JSON.parse(options.body);
+      assert.equal(options.headers['X-Workbench-Project'], req.project_id);
+      assert.equal(options.headers['X-IBPC-Bridge-Token'], undefined);
       const body = await reply(req);
       if (body === undefined) return jsonResponse(200, null);
       return jsonResponse(200, body);
@@ -156,7 +154,7 @@ function harness(navigator = { userAgent: 'Linux' }) {
   };
   const context = vm.createContext({
     window, document, Option, location: { origin }, navigator, fetch: fetchImpl,
-    crypto: webcrypto, File, atob, state, el: { chatInput: {} },
+    File, atob, state, el: { chatInput: {} },
     localStorage: {
       getItem(key) { return storage.has(key) ? storage.get(key) : null; },
       setItem(key, value) { storage.set(key, String(value)); },
@@ -226,16 +224,18 @@ test('Personal Center and install guide track daemon readiness and recheck on fo
   await until(() => arch.value === 'arm64');
   assert.equal(dialog.children[0].children[0].children[0].src, '/api/workspace/local-bridge/icon.png');
   assert.equal(command().readOnly, true);
-  const token = h.storage.get('ibpc_local_bridge_token');
-  assert.match(token, /^[0-9a-f]{64}$/);
+  assert.equal(command().value, '');
+  await dialog.find('生成安装命令').events.click();
+  assert.ok(h.fetches.some(item => item.url === bridgeAPI + '/pair-token'));
+  assert.equal(h.storage.size, 0);
   for (const platform of ['linux', 'darwin']) {
     os.value = platform;
     os.events.change();
-    assert.match(command().value, new RegExp(`curl --noproxy '\\*' -fsS '${origin}/api/workspace/local-bridge/install\\.sh\\?origin=${encodeURIComponent(origin)}&token=${token}' \\| bash`));
+    assert.match(command().value, new RegExp(`curl --noproxy '\\*' -fsS '${origin}/api/workspace/local-bridge/install\\.sh\\?server=${encodeURIComponent(origin)}&bridge_id=${bridgeID}&token=${token}' \\| bash`));
   }
   os.value = 'windows';
   os.events.change();
-  assert.match(command().value, /Invoke-RestMethod .*install\.ps1\?origin=.*&token=/);
+  assert.match(command().value, /Invoke-RestMethod .*install\.ps1\?server=.*&bridge_id=.*&token=/);
   assert.deepEqual(badges(dialog), [['本机小程序', '待安装']]);
   const manual = dialog.children.find(node => node.tagName === 'details');
   assert.ok(manual.find('手动安装 / 离线下载'));
@@ -244,20 +244,10 @@ test('Personal Center and install guide track daemon readiness and recheck on fo
   assert.equal(h.calls.some(request => request.op === 'pick_root'), false);
   assert.ok(dialog.textContent.includes('本机小程序') && !dialog.textContent.includes('Chrome 扩展'));
 
-  h.browser.running = true;
-  h.browser.authorized = false;
-  dialog.find('重新检测').events.click();
-  await until(() => h.statusBox.find('本机小程序：未授权'));
-  assert.deepEqual(statusItems(), [
-    ['local-ws-dot is-warn', '本机小程序：未授权'],
-  ]);
-  assert.deepEqual(badges(dialog), [['本机小程序', '未授权']]);
-  assert.ok(dialog.find('一键授权'));
-  assert.deepEqual(actions()[0], ['local-ws-link local-ws-link-primary', '一键授权']);
-
-  h.statusBox.find('一键授权').events.click();
+  h.browser.connected = true;
   await until(() => h.statusBox.find('本机小程序：已就绪'));
-  assert.equal(h.storage.get('ibpc_local_bridge_token'), h.browser.token);
+  await until(() => h.calls.some(req => req.op === 'list_roots'));
+  assert.equal(h.storage.size, 0);
   assert.deepEqual(statusItems(), [
     ['local-ws-dot is-ready', '本机小程序：已就绪'],
   ]);
@@ -279,21 +269,20 @@ test('install dialog polls detect until closed', async () => {
   const h = harness();
   h.mount(h.box, 'personal');
   await until(() => h.statusBox.find('一键安装'));
-  const before = h.fetches.filter(item => item.url === daemon + '/health').length;
+  const before = h.fetches.filter(item => item.url === bridgeAPI + '/status').length;
   h.statusBox.find('一键安装').events.click();
   const dialog = h.body.children.find(node => node.tagName === 'dialog');
-  await until(() => h.fetches.filter(item => item.url === daemon + '/health').length > before + 1);
+  await until(() => h.fetches.filter(item => item.url === bridgeAPI + '/status').length > before + 1);
   dialog.close();
-  const afterClose = h.fetches.filter(item => item.url === daemon + '/health').length;
+  const afterClose = h.fetches.filter(item => item.url === bridgeAPI + '/status').length;
   await new Promise(resolve => setTimeout(resolve, 40));
-  assert.equal(h.fetches.filter(item => item.url === daemon + '/health').length, afterClose);
+  assert.equal(h.fetches.filter(item => item.url === bridgeAPI + '/status').length, afterClose);
   for (const id of h.timers) clearInterval(id);
 });
 
 test('ready bridge opens native picker directly, renders nested directories and removes root', async () => {
   const h = harness();
-  h.browser.running = h.browser.authorized = true;
-  h.storage.set('ibpc_local_bridge_token', h.browser.token);
+  h.browser.connected = true;
   h.mount(h.box, 'personal');
   h.mount(h.session, 'session');
   await until(() => h.empty.session && h.empty.personal);
@@ -348,8 +337,7 @@ test('ready bridge opens native picker directly, renders nested directories and 
 
 test('local workspace rows align indent and arrow/icon structure with cloud ws-rows', async () => {
   const h = harness();
-  h.browser.running = h.browser.authorized = true;
-  h.storage.set('ibpc_local_bridge_token', h.browser.token);
+  h.browser.connected = true;
   h.mount(h.box, 'personal');
   h.mount(h.session, 'session');
   await h.workspace.associate('project');
@@ -444,8 +432,7 @@ test('file preview consumes local blobs and revokes image and dialog URLs', asyn
 
 test('previewable local files keep read_file preview; non-previewable use open_file and ↗', async () => {
   const h = harness();
-  h.browser.running = h.browser.authorized = true;
-  h.storage.set('ibpc_local_bridge_token', h.browser.token);
+  h.browser.connected = true;
   h.mount(h.box, 'personal');
   h.mount(h.session, 'session');
   await h.workspace.associate('project');
@@ -490,7 +477,7 @@ test('previewable local files keep read_file preview; non-previewable use open_f
   h.browser.openFileIgnored = true;
   h.session.find('📄deck.pptx').events.click();
   await until(() => h.notifications.some(args => /重新安装升级/.test(args[0])));
-  assert.ok(h.fetches.every(item => String(item.url).startsWith(daemon)));
+  assert.ok(h.fetches.every(item => String(item.url).startsWith(bridgeAPI)));
   assert.match(appSource, /it\?\.from === 'local'.*localWorkspace\.attach\(it\)/);
 });
 

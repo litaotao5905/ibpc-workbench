@@ -24,6 +24,8 @@ var ErrConversationNotFound = errors.New("会话不存在")
 const defaultStatusField = "状态"
 
 type StoreData struct {
+	LocalBridgeDevices map[string][]model.LocalBridgeDevice `json:"local_bridge_devices,omitempty"`
+
 	SenderProfiles map[string]SenderProfile         `json:"sender_profiles,omitempty"`
 	UserAuth       *model.FeishuUserAuth            `json:"user_auth,omitempty"`     // 旧版单槽；仍写入最近一次个人令牌，供兼容读取
 	UserAuths      map[string]*model.FeishuUserAuth `json:"user_auths,omitempty"`    // 按 open_id 保存的个人 user_access_token

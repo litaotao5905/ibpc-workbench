@@ -19,7 +19,8 @@ func (h *Handler) canManageProject(u *model.WorkbenchUser) bool {
 
 func projectScopedRoute(path string) bool {
 	switch path {
-	case "/api/events", "/api/health", "/api/auth/options", "/api/auth/login", "/api/auth/mock-login",
+	case localBridgePrefix + "pair-token", localBridgePrefix + "status",
+		"/api/events", "/api/health", "/api/auth/options", "/api/auth/login", "/api/auth/mock-login",
 		"/api/auth/me", "/api/auth/logout", "/api/system-config", "/api/personal-config",
 		"/api/ai-config", "/api/ai-config/test", "/api/admin/users", "/api/admin/users/",
 		"/api/proxy-config", "/api/proxy-config/test",
@@ -102,7 +103,7 @@ func (h *Handler) projectRoute(pattern string, fn func(*Handler, http.ResponseWr
 			h.error(w, http.StatusInternalServerError, "加载项目失败")
 			return
 		}
-		child := &Handler{svc: ws, cfg: cfg, project: p, assumeUser: h.assumeUser, checkChatMember: h.checkChatMember}
+		child := &Handler{bridgeHub: h.bridgeHub, svc: ws, cfg: cfg, project: p, assumeUser: h.assumeUser, checkChatMember: h.checkChatMember}
 		child.guard(func(w http.ResponseWriter, r *http.Request) { fn(child, w, r) }, false)(w, r)
 	}
 }
