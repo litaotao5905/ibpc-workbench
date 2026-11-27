@@ -4,6 +4,7 @@ const localWorkspace = (() => {
   const maxSize = 20 * 1024 * 1024;
   const pending = new Map();
   const projects = new Map();
+  const mounts = new WeakMap();
   let connection;
   let detection;
   let pickerProject;
@@ -61,10 +62,11 @@ const localWorkspace = (() => {
     return projects.get(pid);
   }
 
-  function mount(box, pid) {
+  function mount(box, pid, options) {
     if (!box) return;
     pid ||= '';
     box.dataset.localWorkspace = pid;
+    mounts.set(box, options);
     render(box, pid);
     if (pid && (!connection || (connection.host && project(pid).roots === null))) void refresh(pid);
   }
@@ -131,33 +133,22 @@ const localWorkspace = (() => {
   }
 
   function render(box, pid) {
-    const title = element('div', 'ws-section-head');
-    title.append(element('span', 'ws-section-title', '我的本地工作区（仅当前电脑）'));
-    const add = button('＋ 关联本地目录', () => { void associate(pid); });
-    add.disabled = !pid || !!pickerProject;
-    title.append(add);
-    box.replaceChildren(title);
-    if (!pid) { box.append(hint('请选择项目')); return; }
-    if (!connection) { box.append(hint('正在检测本地工作区…')); return; }
-    if (!connection.host) {
-      box.append(button('去启用本地工作区', () => { void associate(pid); }));
-      return;
-    }
-    const model = project(pid);
-    if (model.error) box.append(hint(model.error));
-    if (!model.roots) {
-      if (!model.error) box.append(hint('正在读取本地目录…'));
-      return;
-    }
-    if (!model.roots.length) box.append(hint('尚未关联本地目录'));
-    for (const root of model.roots) {
-      box.append(treeRow(pid, root.id, '', { name: root.name, kind: 'folder', hint: root.path_hint }, 0));
+    const { mode, onStateChange } = mounts.get(box);
+    const personal = mode === 'personal';
+    box.replaceChildren();
+    const model = pid && connection?.host ? project(pid) : null;
+    const empty = !!pid && !!connection && (!connection.host || (!model.error && model.roots?.length === 0));
+    onStateChange?.(empty);
+    if (!model) return;
+    if (personal && model.error) box.append(hint(model.error));
+    for (const root of model.roots || []) {
+      box.append(treeRow(pid, root.id, '', { name: root.name, kind: 'folder', hint: root.path_hint }, 0, personal));
     }
   }
 
   function directoryKey(root, path) { return JSON.stringify([root, path]); }
 
-  function treeRow(pid, root, path, item, depth) {
+  function treeRow(pid, root, path, item, depth, personal) {
     const group = element('div', 'local-ws-group');
     const row = element('div', 'ws-row local-ws-row');
     row.style.paddingInlineStart = Math.min(depth, 20) * 12 + 'px';
@@ -171,7 +162,8 @@ const localWorkspace = (() => {
     label.title = item.hint || item.name;
     if (folder) label.setAttribute('aria-expanded', String(!!dir?.open));
     row.append(label);
-    if (!path) {
+    if (!path) row.append(element('span', 'ws-loc-tag ws-loc-local', '本地'));
+    if (!path && personal) {
       const remove = button('×', () => { void removeRoot(pid, root); });
       remove.setAttribute('aria-label', '取消关联 ' + item.name);
       remove.disabled = !!project(pid).removing?.has(root);
@@ -193,7 +185,7 @@ const localWorkspace = (() => {
       else if (dir.error) group.append(hint(dir.error));
       else if (!dir.items.length) group.append(hint('空目录'));
       else for (const child of dir.items) {
-        group.append(treeRow(pid, root, path ? path + '/' + child.name : child.name, child, depth + 1));
+        group.append(treeRow(pid, root, path ? path + '/' + child.name : child.name, child, depth + 1, personal));
       }
     }
     return group;
@@ -275,7 +267,7 @@ const localWorkspace = (() => {
     const url = location.origin + downloads + (os === 'windows' ? 'install.ps1' : 'install.sh');
     return os === 'windows'
       ? "Invoke-RestMethod -UseBasicParsing '" + url + "' | Invoke-Expression"
-      : "curl -fsS '" + url + "' | bash";
+      : "curl --noproxy '*' -fsS '" + url + "' | bash";
   }
 
   async function copyCommand(command) {
@@ -414,5 +406,5 @@ const localWorkspace = (() => {
     }
   }
 
-  return { mount, attach };
+  return { mount, associate, attach };
 })();

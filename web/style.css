@@ -2894,6 +2894,19 @@ img.cell-thumb:hover { transform: scale(1.06); box-shadow: 0 4px 12px rgba(16, 2
 }
 
 /* 项目配置与工作区全局标签样式 */
+.ws-loc-tag {
+  flex: none;
+  padding: 1px 6px;
+  border: 1px solid currentColor;
+  border-radius: 999px;
+  font-size: 11px;
+  font-weight: 600;
+  line-height: 1.4;
+  white-space: nowrap;
+}
+.ws-loc-cloud { color: var(--primary); background: var(--primary-bg); }
+.ws-loc-local { color: var(--text-muted); background: var(--bg-hover); }
+
 .ws-global-tag {
   display: inline-block;
   font-size: 11px;
@@ -3185,6 +3198,8 @@ body:not(.is-project-mgr) .project-mgr-only { display: none !important; }
 .pc-subtab.active { color: var(--accent); border-bottom-color: var(--accent); font-weight: 600; }
 .pc-sub { display: none; }
 .pc-sub.active { display: block; }
+#pcSubWorkspace .ws-section-head { flex-wrap: wrap; gap: 8px; }
+#pcSubWorkspace .ws-section-actions { display: flex; flex-wrap: wrap; gap: 6px; }
 #pcSubWorkspace .ws-section-title { margin: 0; }
 #pcSubWorkspace .ws-row { gap: 8px; min-height: 34px; padding: 2px 6px; }
 #pcSubWorkspace .ws-row .btn { flex-shrink: 0; }
@@ -3755,9 +3770,6 @@ body.has-no-project #navLists { display: none; }
   }
 }
 
-/* 本地工作区 */
-.local-ws-label {
-  flex: 1;
 .detail-panel-body.comm-panel:not([hidden]) {
   display: flex;
   flex-direction: column;
@@ -3788,6 +3800,17 @@ body.has-no-project #navLists { display: none; }
   cursor: pointer;
 }
 .comm-switch-name {
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  font-size: 13px;
+  font-weight: 590;
+  line-height: 28px;
+}
+/* 本地工作区 */
+.local-ws-label {
+  flex: 1;
   min-width: 0;
   overflow: hidden;
   text-overflow: ellipsis;

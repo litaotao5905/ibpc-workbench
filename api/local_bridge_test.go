@@ -83,7 +83,7 @@ func TestLocalBridgeInstallers(t *testing.T) {
 		name     string
 		contains []string
 	}{
-		{"install.sh", []string{"#!/usr/bin/env bash", "uname -m", "binary?os=$os&arch=$arch", `"$bin" install`}},
+		{"install.sh", []string{"#!/usr/bin/env bash", "uname -m", "curl --noproxy '*' -fsS", "binary?os=$os&arch=$arch", `"$bin" install`}},
 		{"install.ps1", []string{"Invoke-WebRequest", "binary?os=windows&arch=$Arch", "& $Bin install"}},
 	} {
 		req := httptest.NewRequest("GET", "http://localhost:18080"+localBridgePrefix+tc.name, nil)

@@ -5975,7 +5975,7 @@ async function wsLoadLinks(scope, projectId = wsCurrentProjectId()) {
     if (json.code === 0) links = json.data || [];
   } catch (e) { /* 保留上次读取的关联 */ }
   if (WS.linkRequests[scope] === request && projectId === wsCurrentProjectId()) {
-    WS.links[scope] = links ?? WS.links[scope] ?? [];
+    WS.links[scope] = links ?? WS.links[scope] ?? (scope === 'project' ? false : []);
     delete WS.linkRequests[scope];
   }
 }
@@ -6053,6 +6053,10 @@ function wsLinkLabel(n) {
     : `<span class="ws-name" title="${name}">${name}</span>`;
 }
 
+function wsCloudTag() {
+  return '<span class="ws-loc-tag ws-loc-cloud">云端</span>';
+}
+
 function wsGlobalTag() {
   return '<span class="ws-global-tag" title="项目默认全局资料">项目</span>';
 }
@@ -6076,7 +6080,7 @@ function wsRowsHTML(ctx, nodes, depth, opts) {
     const busyBadge = busyInfo?.count > 0
       ? `<span class="ws-row-status" role="status"><span class="ws-mini-spin" aria-hidden="true"></span><span>${escapeHTML(busyInfo.label || '放入中…')}</span></span>`
       : '';
-    let html = `<div class="ws-row${busyInfo?.count > 0 ? ' is-busy' : ''}"${dragAttr} style="padding-left:${6 + depth * 14}px" data-ws-node="${escapeHTML(key)}">${arrow}<span class="ws-ico">${wsIcon(n)}</span>${label}${busyBadge}${act}</div>`;
+    let html = `<div class="ws-row${busyInfo?.count > 0 ? ' is-busy' : ''}"${dragAttr} style="padding-left:${6 + depth * 14}px" data-ws-node="${escapeHTML(key)}">${arrow}<span class="ws-ico">${wsIcon(n)}</span>${label}${busyBadge}${depth === 0 && opts.scope === 'project' ? wsCloudTag() : ''}${act}</div>`;
     if (open && isExpandable) {
       const k = WS.kids[key];
       if (!k || k.loading && !k.items.length) html += `<div class="ws-hint" style="padding-left:${24 + depth * 14}px">加载中…</div>`;
@@ -6104,24 +6108,39 @@ function renderWorkspace() {
   if (!scopes.length) { panel.innerHTML = '<div class="ws-hint">请先选择一个项目或会话</div>'; return; }
   const sections = scopes.map(sc => {
     const global = sc.scope === 'global';
+    const project = sc.scope === 'project';
+    const conversation = sc.scope.startsWith('conv:');
     if (!global && WS.links[sc.scope] === undefined) { WS.links[sc.scope] = null; wsLoadLinks(sc.scope).then(wsRefresh); }
     const list = wsSectionLinks(sc.scope);
-    const body = !global && WS.links[sc.scope] === null
-      ? '<div class="ws-hint">加载中…</div>'
-      : (list.length ? list.map(l => {
+    let body;
+    if (!global && WS.links[sc.scope] === null) {
+      body = '<div class="ws-hint">加载中…</div>';
+    } else if (project && WS.links[sc.scope] === false) {
+      body = '<div class="ws-hint ws-err">读取工作区失败</div>';
+    } else if (list.length) {
+      body = list.map(l => {
         const n = { ...l, expandable: ['folder', 'space', 'node'].includes(l.kind) };
-        return wsRowsHTML(sc.scope + '#' + l.id, [n], 0, { removeId: global ? null : l.id, isGlobal: global, scope: sc.scope });
-      }).join('') : '<div class="ws-hint">还没有关联。点「＋ 关联」选择飞书里的文件夹、文件或知识库。</div>');
-    const add = global ? '' : `<button type="button" class="ws-add" data-ws-add="${escapeHTML(sc.scope)}">＋ 关联</button>`;
+        return wsRowsHTML(sc.scope + '#' + l.id, [n], 0, { removeId: conversation ? l.id : null, isGlobal: global, scope: sc.scope });
+      }).join('');
+    } else {
+      body = project
+        ? '<div id="projectWorkspaceEmpty" class="ws-hint" hidden>还没有关联。可在「个人中心 → 项目配置 → 我的工作区」添加。</div>'
+        : '<div class="ws-hint">还没有关联。点「＋ 关联」选择飞书里的文件夹、文件或知识库。</div>';
+    }
+    const add = conversation || sc.scope.startsWith('item:') ? `<button type="button" class="ws-add" data-ws-add="${escapeHTML(sc.scope)}">＋ 关联</button>` : '';
     const hint = sc.hint ? `<div class="ws-hint">${sc.hint}</div>` : '';
-    return `<div class="ws-section"><div class="ws-section-head"><span class="ws-section-title">${escapeHTML(sc.title)}</span>${add}</div>${hint}${body}</div>${sc.scope === 'project' ? '<section id="conversationLocalWorkspace" class="ws-section"></section>' : ''}`;
+    return `<div class="ws-section"><div class="ws-section-head"><span class="ws-section-title">${escapeHTML(sc.title)}</span>${add}</div>${hint}${body}${project ? '<div id="projectLocalWorkspace"></div>' : ''}</div>`;
   }).join('');
   const keys = wsOpenDirectoryKeys(scopes);
   const pages = keys.map(key => WS.kids[key]).filter(Boolean);
   const updated = pages.map(page => page.updatedAt || '').sort().pop();
   const loading = pages.some(page => page.loading);
   panel.innerHTML = `<div class="ws-section-head ws-refresh-bar"><span role="status">${workspaceSyncLabel(updated)}</span><button type="button" class="ws-add" data-ws-refresh${loading ? ' disabled' : ''}>刷新目录</button></div>${sections}`;
-  localWorkspace.mount(document.getElementById('conversationLocalWorkspace'), wsCurrentProjectId());
+  const empty = document.getElementById('projectWorkspaceEmpty');
+  localWorkspace.mount(document.getElementById('projectLocalWorkspace'), wsCurrentProjectId(), {
+    mode: 'session',
+    onStateChange(localEmpty) { if (empty) empty.hidden = !localEmpty; },
+  });
 }
 
 function wsOpenDirectoryKeys(scopes) {
@@ -12792,11 +12811,20 @@ async function pcLoadWorkspace() {
   const defaults = document.getElementById('pcWorkspaceGlobal');
   const personal = document.getElementById('pcWorkspacePersonal');
   const add = document.getElementById('pcWorkspaceAdd');
-  localWorkspace.mount(document.getElementById('pcLocalWorkspace'), pid);
+  const localAdd = document.getElementById('pcLocalWorkspaceAdd');
+  const empty = document.getElementById('pcWorkspaceEmpty');
+  let cloudEmpty = false;
+  let localEmpty = false;
+  const updateEmpty = () => { empty.hidden = !(cloudEmpty && localEmpty); };
+  updateEmpty();
+  localWorkspace.mount(document.getElementById('pcLocalWorkspace'), pid, {
+    mode: 'personal',
+    onStateChange(isEmpty) { localEmpty = isEmpty; updateEmpty(); },
+  });
   const loading = '<div class="ws-hint">加载中…</div>';
   defaults.innerHTML = pid ? loading : '<div class="ws-hint">请选择项目</div>';
   personal.innerHTML = pid ? loading : '';
-  add.disabled = !pid;
+  add.disabled = localAdd.disabled = !pid;
   const request = Symbol();
   pc.workspaceLoad = request;
   if (!pid) return;
@@ -12809,10 +12837,12 @@ async function pcLoadWorkspace() {
     const rows = (global) => links.filter(link => !!link.is_global === global).map(link => {
       const action = global ? wsGlobalTag()
         : `<button type="button" class="btn btn-sm btn-secondary" data-ws-del="${escapeHTML(link.id)}" data-ws-del-scope="project" data-ws-project="${escapeHTML(pid)}" aria-label="移除 ${escapeHTML(link.name)}">移除</button>`;
-      return `<div class="ws-row"><span class="ws-ico" aria-hidden="true">${wsIcon(link)}</span>${wsLinkLabel(link)}${action}</div>`;
+      return `<div class="ws-row"><span class="ws-ico" aria-hidden="true">${wsIcon(link)}</span>${wsLinkLabel(link)}${global ? '' : wsCloudTag()}${action}</div>`;
     }).join('');
     defaults.innerHTML = rows(true) || '<div class="ws-hint">暂无项目默认工作区</div>';
-    personal.innerHTML = rows(false) || '<div class="ws-hint">暂无个人关联。点击「＋ 关联工作区」添加。</div>';
+    personal.innerHTML = rows(false);
+    cloudEmpty = !links.some(link => !link.is_global);
+    updateEmpty();
   } catch (err) {
     if (!isCurrent()) return;
     defaults.innerHTML = `<div class="ws-hint ws-err" role="status">${escapeHTML(err.message)}</div>`;
@@ -13168,6 +13198,10 @@ function pcBind() {
   document.getElementById('pcWorkspaceAdd')?.addEventListener('click', () => {
     const pid = pcProjectId();
     if (pid) openWsPicker('pc-project:' + pid);
+  });
+  document.getElementById('pcLocalWorkspaceAdd')?.addEventListener('click', () => {
+    const pid = pcProjectId();
+    if (pid) void localWorkspace.associate(pid);
   });
   document.getElementById('pcCopyBtn')?.addEventListener('click', pcCopyDevProfile);
   document.getElementById('pcPromptMenus')?.addEventListener('click', e => {

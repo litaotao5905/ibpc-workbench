@@ -51,9 +51,14 @@ function harness() {
   const attached = [];
   const previews = [];
   const notifications = [];
-  const box = new Element('section');
+  const box = new Element('div');
+  const session = new Element('div');
+  const empty = {};
+  function mount(node, mode) {
+    workspace.mount(node, 'project', { mode, onStateChange: value => { empty[mode] = value; } });
+  }
   const body = new Element('body');
-  body.append(box);
+  body.append(box, session);
   const handlers = new Map();
   const state = { selectedConvId: 'conversation' };
   const window = {
@@ -94,7 +99,7 @@ function harness() {
   const document = {
     body, createElement: tag => new Element(tag),
     addEventListener() {},
-    querySelectorAll: () => [box],
+    querySelectorAll: () => [box, session].filter(node => node.dataset.localWorkspace),
   };
   const Option = function (name, value) {
     const element = new Element('option', name);
@@ -110,7 +115,7 @@ function harness() {
     openLocalFilePreview: file => previews.push(file), addPendingFiles: files => attached.push(...files),
   });
   const workspace = vm.runInContext(workspaceSource + '\nlocalWorkspace', context);
-  return { workspace, browser, calls, box, body, handlers, attached, previews, notifications };
+  return { workspace, mount, empty, browser, calls, box, session, body, handlers, attached, previews, notifications };
 }
 
 async function until(predicate) {
@@ -123,10 +128,29 @@ async function until(predicate) {
 
 test('on-demand guide distinguishes extension and host and rechecks on focus', async () => {
   const h = harness();
-  h.workspace.mount(h.box, 'project');
-  await until(() => h.box.find('去启用本地工作区'));
-  h.box.find('去启用本地工作区').events.click();
+  h.mount(h.box, 'personal');
+  h.mount(h.session, 'session');
+  assert.equal(h.empty.session, false);
+  await until(() => h.empty.session && h.empty.personal);
+  assert.deepEqual(h.box.children, []);
+  assert.deepEqual(h.session.children, []);
+  assert.equal(h.body.find('启用本地工作区'), undefined);
+  await h.workspace.associate('project');
   await until(() => h.body.find('启用本地工作区'));
+  const dialog = h.body.children.find(node => node.tagName === 'dialog');
+  const hostStep = dialog.children[2];
+  const command = hostStep.children.find(node => node.tagName === 'input');
+  const os = hostStep.children.find(node => node.tagName === 'select');
+  for (const platform of ['linux', 'darwin']) {
+    os.value = platform;
+    os.events.change();
+    assert.equal(command.value, "curl --noproxy '*' -fsS '" + origin + "/api/workspace/local-bridge/install.sh' | bash");
+  }
+  os.value = 'windows';
+  os.events.change();
+  assert.match(command.value, /^Invoke-RestMethod .*install\.ps1/);
+  os.value = 'linux';
+  os.events.change();
   assert.ok(h.body.find('Chrome 扩展 · 待安装'));
   assert.ok(h.body.find('本机小程序 · 待安装'));
   assert.match(h.body.find('下载扩展 ZIP').href, /extension\.zip$/);
@@ -140,7 +164,6 @@ test('on-demand guide distinguishes extension and host and rechecks on focus', a
   h.browser.host = true;
   h.handlers.get('focus')();
   await until(() => h.body.find('本机小程序 · 已就绪'));
-  const dialog = h.body.children.find(node => node.tagName === 'dialog');
   dialog.find('＋ 关联本地目录').events.click();
   await until(() => h.box.find('▸ 📁 代码'));
   assert.equal(dialog.open, false);
@@ -149,13 +172,21 @@ test('on-demand guide distinguishes extension and host and rechecks on focus', a
 test('ready bridge opens native picker directly, renders nested directories and removes root', async () => {
   const h = harness();
   h.browser.extension = h.browser.host = true;
-  h.workspace.mount(h.box, 'project');
-  await until(() => h.box.find('尚未关联本地目录'));
-  h.box.find('＋ 关联本地目录').events.click();
+  h.mount(h.box, 'personal');
+  h.mount(h.session, 'session');
+  await until(() => h.empty.session && h.empty.personal);
+  assert.deepEqual(h.session.children, []);
+  await h.workspace.associate('project');
   await until(() => h.box.find('▸ 📁 代码'));
   assert.equal(h.body.find('启用本地工作区'), undefined);
 
-  h.box.find('▸ 📁 代码').events.click();
+  for (const mode of ['personal', 'session']) assert.equal(h.empty[mode], false);
+  assert.equal(h.box.find('本地').className, 'ws-loc-tag ws-loc-local');
+  assert.equal(h.session.find('本地').className, 'ws-loc-tag ws-loc-local');
+  assert.ok(h.session.find('▸ 📁 代码'));
+  assert.equal(h.session.find('×'), undefined);
+  assert.equal(h.session.find('＋ 关联本地目录'), undefined);
+  h.session.find('▸ 📁 代码').events.click();
   await until(() => h.box.find('▸ 📁 子目录'));
   h.box.find('▸ 📁 子目录').events.click();
   await until(() => h.box.find('📄 info.txt'));
@@ -164,7 +195,10 @@ test('ready bridge opens native picker directly, renders nested directories and 
   h.box.find('📄 info.txt').events.click();
   await until(() => h.previews.length === 1);
   assert.equal(await h.previews[0].text(), 'hello');
-  const group = h.box.children[1].children[1].children[1];
+  const subdirectory = h.session.children[0].children[1];
+  assert.equal(subdirectory.find('本地'), undefined);
+  assert.equal(subdirectory.find('×'), undefined);
+  const group = subdirectory.children[1];
   const row = group.children[0];
   assert.equal(row.draggable, true);
   let payload;
@@ -182,7 +216,9 @@ test('ready bridge opens native picker directly, renders nested directories and 
   assert.deepEqual(h.calls.filter(req => req.op === 'read_file').map(req => req.offset), [0, 2, 0, 2]);
 
   h.box.find('×').events.click();
-  await until(() => h.box.find('尚未关联本地目录'));
+  await until(() => h.empty.session && h.empty.personal);
+  assert.deepEqual(h.box.children, []);
+  assert.deepEqual(h.session.children, []);
   assert.equal(h.calls.at(-1).op, 'remove_root');
 });
 

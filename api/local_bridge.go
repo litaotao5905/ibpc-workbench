@@ -109,7 +109,7 @@ esac
 tmp=$(mktemp -d)
 trap 'rm -rf -- "$tmp"' EXIT
 bin="$tmp/ibpc-local-bridge"
-if ! curl -fsS -o "$bin" -- "${base}binary?os=$os&arch=$arch"; then
+if ! curl --noproxy '*' -fsS -o "$bin" -- "${base}binary?os=$os&arch=$arch"; then
   echo 'Bridge download failed. Check that the workbench has built this platform with scripts/build-local-bridge.sh.' >&2
   exit 1
 fi
