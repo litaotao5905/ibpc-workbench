@@ -25,9 +25,11 @@ import (
 )
 
 type Handler struct {
-	cfg     *config.AppConfig
-	svc     *service.WorkbenchService
-	project *model.Project
+	bridgeHub         *service.TunnelHub
+	bridgeCredentials sync.Mutex
+	cfg               *config.AppConfig
+	svc               *service.WorkbenchService
+	project           *model.Project
 	// mux 根路由（配置中心转调已有接口用；项目子处理器不持有）
 	mux *http.ServeMux
 
@@ -133,8 +135,9 @@ func writeOAuthResultPage(w http.ResponseWriter, status int, ok bool, title, det
 
 func NewHandler(cfg *config.AppConfig, svc *service.WorkbenchService) *Handler {
 	return &Handler{
-		cfg: cfg,
-		svc: svc,
+		cfg:       cfg,
+		svc:       svc,
+		bridgeHub: &service.TunnelHub{},
 	}
 }
 
@@ -169,6 +172,10 @@ func (h *Handler) RegisterRoutes(mux *http.ServeMux) {
 		{"/api/conversation-search", (*Handler).handleConversationSearch, false},
 		{"/api/conversation-pins", (*Handler).handleConversationPins, false},
 		{"/api/link-titles", (*Handler).handleLinkTitles, false},
+		{"POST " + localBridgePrefix + "pair-token", (*Handler).handleLocalBridgePair, false},
+		{"GET " + localBridgePrefix + "status", (*Handler).handleLocalBridgeStatus, false},
+		{"GET " + localBridgePrefix + "tunnel", (*Handler).handleLocalBridgeTunnel, true},
+		{"POST " + localBridgePrefix + "rpc", (*Handler).handleLocalBridgeRPC, false},
 		{"/api/workspace/browse", (*Handler).handleWorkspaceBrowse, false},
 		{"/api/workspace/resolve", (*Handler).handleWorkspaceResolve, false},
 		{"/api/workspace/links", (*Handler).handleWorkspaceLinks, false},
@@ -245,7 +252,11 @@ func (h *Handler) RegisterRoutes(mux *http.ServeMux) {
 		{"/api/dev-doc/rotate", (*Handler).handleRotateDevDoc, false},
 	}
 	for _, rt := range routes {
-		mux.HandleFunc(rt.pattern, h.projectRoute(rt.pattern, rt.fn, rt.public))
+		_, path, hasMethod := strings.Cut(rt.pattern, " ")
+		if !hasMethod {
+			path = rt.pattern
+		}
+		mux.HandleFunc(rt.pattern, h.projectRoute(path, rt.fn, rt.public))
 	}
 }
 
@@ -331,6 +342,11 @@ func (h *Handler) guard(next http.HandlerFunc, public bool) http.HandlerFunc {
 			return
 		}
 		r = r.WithContext(withUser(r.Context(), user))
+		// Tunnel RPCs may wait for a local picker and do not use Feishu credentials.
+		if strings.HasPrefix(r.URL.Path, localBridgePrefix) {
+			next(w, r)
+			return
+		}
 		// A project membership does NOT imply membership in its Feishu group.
 		// Reject cached conversation, message, file/media and send requests
 		// before entering the Feishu actor lock to avoid nested lock deadlocks.

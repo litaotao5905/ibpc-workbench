@@ -29,7 +29,8 @@ func TestLocalBridgeIcon(t *testing.T) {
 func TestLocalBridgeInstallers(t *testing.T) {
 	mux := http.NewServeMux()
 	registerLocalBridgeRoutes(mux, nil, nil)
-	origin := "http://localhost:18080"
+	server := "http://localhost:18080"
+	id := strings.Repeat("cd", 16)
 	token := strings.Repeat("ab", 32)
 	for _, tc := range []struct {
 		name     string
@@ -37,14 +38,14 @@ func TestLocalBridgeInstallers(t *testing.T) {
 		absent   []string
 	}{
 		{"install.sh", []string{"#!/usr/bin/env bash", "uname -m", "curl --noproxy '*' -fsS", "binary?os=$os&arch=$arch",
-			`"$bin" install`, "install_args+=(--origin", "install_args+=(--token", "origin='" + origin + "'", "token='" + token + "'"},
+			`"$bin" install`, "--server", "--bridge-id", "--token", "server='" + server + "'", "bridge_id='" + id + "'", "token='" + token + "'"},
 			[]string{"extension.zip", "chrome://extensions", "pbcopy", "setup_ext"}},
 		{"install.ps1", []string{"Invoke-WebRequest", "binary?os=windows&arch=$Arch", "& $Download @InstallArgs",
-			"$Origin = '" + origin + "'", "$Token = '" + token + "'", "--origin", "--token"},
+			"$Server = '" + server + "'", "$BridgeID = '" + id + "'", "$Token = '" + token + "'", "--server", "--bridge-id", "--token"},
 			[]string{"extension.zip", "chrome://extensions", "Expand-Archive", "Set-Clipboard"}},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
-			req := httptest.NewRequest("GET", "http://localhost:18080"+localBridgePrefix+tc.name+"?origin="+origin+"&token="+token, nil)
+			req := httptest.NewRequest("GET", "http://localhost:18080"+localBridgePrefix+tc.name+"?server="+server+"&bridge_id="+id+"&token="+token, nil)
 			req.Header.Set("X-Forwarded-Proto", "https")
 			w := httptest.NewRecorder()
 			mux.ServeHTTP(w, req)
@@ -77,24 +78,21 @@ func TestLocalBridgeInstallers(t *testing.T) {
 	}
 
 	for _, bad := range []string{
-		"?origin=javascript:alert(1)",
-		"?origin=http://evil.com/path",
-		"?token=ZZZ",
-		"?token=abcd",
+		"",
+		"?server=javascript:alert(1)&bridge_id=" + id + "&token=" + token,
+		"?server=http://evil.com/path&bridge_id=" + id + "&token=" + token,
+		"?server=" + server + "&bridge_id=invalid&token=" + token,
+		"?server=" + server + "&bridge_id=" + id + "&token=ZZZ",
+		"?server=" + server + "&bridge_id=" + id + "&token=abcd",
 	} {
-		req := httptest.NewRequest("GET", "http://localhost:18080"+localBridgePrefix+"install.sh"+bad, nil)
-		w := httptest.NewRecorder()
-		mux.ServeHTTP(w, req)
-		if w.Code != 400 {
-			t.Fatalf("%s returned %d", bad, w.Code)
+		for _, name := range []string{"install.sh", "install.ps1"} {
+			req := httptest.NewRequest("GET", "http://localhost:18080"+localBridgePrefix+name+bad, nil)
+			w := httptest.NewRecorder()
+			mux.ServeHTTP(w, req)
+			if w.Code != 400 {
+				t.Fatalf("%s%s returned %d", name, bad, w.Code)
+			}
 		}
-	}
-
-	req = httptest.NewRequest("GET", "http://localhost:18080"+localBridgePrefix+"install.sh", nil)
-	w = httptest.NewRecorder()
-	mux.ServeHTTP(w, req)
-	if w.Code != 200 || !strings.Contains(w.Body.String(), "origin=''") || !strings.Contains(w.Body.String(), "token=''") {
-		t.Fatalf("empty query install.sh: %d %s", w.Code, w.Body.String())
 	}
 }
 

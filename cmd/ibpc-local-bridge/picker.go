@@ -1,6 +1,7 @@
 package main
 
 import (
+	"context"
 	"errors"
 	"os"
 	"os/exec"
@@ -8,13 +9,13 @@ import (
 	"strings"
 )
 
-func pickFolder() (string, error) {
+func pickFolder(ctx context.Context) (string, error) {
 	var command *exec.Cmd
 	switch runtime.GOOS {
 	case "darwin":
-		command = exec.Command("osascript", "-e", `POSIX path of (choose folder with prompt "选择 iBPC 本地工作区目录")`)
+		command = exec.CommandContext(ctx, "osascript", "-e", `POSIX path of (choose folder with prompt "选择 iBPC 本地工作区目录")`)
 	case "windows":
-		command = exec.Command("powershell.exe", "-NoProfile", "-STA", "-Command", `
+		command = exec.CommandContext(ctx, "powershell.exe", "-NoProfile", "-STA", "-Command", `
 $ErrorActionPreference = 'Stop'
 [Console]::OutputEncoding = [System.Text.UTF8Encoding]::new($false)
 Add-Type -AssemblyName System.Windows.Forms
@@ -33,7 +34,7 @@ try {
 }
 `)
 	case "linux":
-		return pickLinuxFolder()
+		return pickLinuxFolder(ctx)
 	}
 	if command == nil {
 		return "", errors.New("原生目录选择器不可用，Linux 请安装 zenity 或 kdialog")
@@ -53,7 +54,7 @@ try {
 	return path, nil
 }
 
-func pickLinuxFolder() (string, error) {
+func pickLinuxFolder(ctx context.Context) (string, error) {
 	options := [][]string{
 		{"zenity", "--file-selection", "--directory", "--title=选择 iBPC 本地工作区目录"},
 		{"kdialog", "--getexistingdirectory", ".", "--title", "选择 iBPC 本地工作区目录"},
@@ -65,7 +66,7 @@ func pickLinuxFolder() (string, error) {
 			continue
 		}
 		available = true
-		result, err := exec.Command(path, args[1:]...).Output()
+		result, err := exec.CommandContext(ctx, path, args[1:]...).Output()
 		if err == nil {
 			return strings.TrimSuffix(string(result), "\n"), nil
 		}

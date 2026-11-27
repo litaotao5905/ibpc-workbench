@@ -8,7 +8,6 @@ import (
 	"flag"
 	"fmt"
 	"io"
-	"net/http"
 	"os"
 	"os/exec"
 	"os/user"
@@ -68,22 +67,6 @@ func writeInstallFile(path string, mode os.FileMode, write func(io.Writer) error
 		return err
 	}
 	return os.Rename(f.Name(), path)
-}
-
-func (b bridge) stopRunningDaemon() {
-	cfg, err := b.loadDaemon()
-	if err == nil && len(cfg.Tokens) > 0 {
-		_ = requestShutdown(defaultAddr, cfg.Tokens[len(cfg.Tokens)-1])
-	}
-	waitPortFree(defaultAddr, 2*time.Second)
-	if runtime.GOOS == "windows" {
-		client := &http.Client{Timeout: 500 * time.Millisecond}
-		if resp, err := client.Get("http://" + defaultAddr + "/health"); err == nil {
-			_ = resp.Body.Close()
-			_ = exec.Command("taskkill", "/IM", filepath.Base(installPaths("windows", b.home, os.Getenv("LOCALAPPDATA")).binary), "/F").Run()
-			waitPortFree(defaultAddr, 2*time.Second)
-		}
-	}
 }
 
 func (p installation) stopAutostart() {
@@ -146,30 +129,17 @@ func (p installation) installBinary(source string) error {
 	})
 }
 
-func (b bridge) persistInstallOptions(origin, token string) error {
+func (b bridge) persistInstallOptions(target tunnelTarget) error {
+	target.ServerURL, _ = normalizeServer(target.ServerURL)
 	return b.updateDaemon(func(cfg *daemonConfig) error {
-		if origin != "" {
-			normalized, ok := normalizeOrigin(origin)
-			if !ok {
-				return errors.New("invalid --origin")
-			}
-			found := false
-			for _, item := range cfg.Origins {
-				if stored, ok := normalizeOrigin(item); ok && stored == normalized {
-					found = true
-					break
-				}
-			}
-			if !found {
-				cfg.Origins = append(cfg.Origins, normalized)
+		for i, existing := range cfg.Tunnels {
+			server, _ := normalizeServer(existing.ServerURL)
+			if server == target.ServerURL {
+				cfg.Tunnels[i] = target
+				return nil
 			}
 		}
-		if token != "" {
-			if !validTokenPattern.MatchString(token) {
-				return errors.New("invalid --token")
-			}
-			cfg.Tokens = appendToken(cfg.Tokens, token)
-		}
+		cfg.Tunnels = append(cfg.Tunnels, target)
 		return nil
 	})
 }
@@ -238,7 +208,7 @@ NoDisplay=true
 	})
 }
 
-func (p installation) startDaemon() error {
+func (p installation) startDaemon(b bridge) error {
 	switch {
 	case p.launchAgent != "":
 		if err := p.writeLaunchAgent(); err != nil {
@@ -270,7 +240,7 @@ func (p installation) startDaemon() error {
 		}
 		if err := exec.Command("systemctl", "--user", "daemon-reload").Run(); err == nil {
 			if err := exec.Command("systemctl", "--user", "enable", "--now", "ibpc-local-bridge.service").Run(); err == nil {
-				return waitHealth(defaultAddr, 8*time.Second)
+				return b.waitDaemon(8 * time.Second)
 			}
 		}
 		cmd := exec.Command(p.binary, "serve")
@@ -285,42 +255,113 @@ func (p installation) startDaemon() error {
 		}
 		_ = cmd.Process.Release()
 	}
-	return waitHealth(defaultAddr, 8*time.Second)
+	return b.waitDaemon(8 * time.Second)
 }
 
-func (p installation) install(b bridge, source, origin, token string, start bool) error {
-	if origin != "" {
-		if _, ok := normalizeOrigin(origin); !ok {
-			return errors.New("invalid --origin")
-		}
+func (b bridge) lockInstallation() (*os.File, error) {
+	if err := os.MkdirAll(filepath.Dir(b.config), 0700); err != nil {
+		return nil, err
 	}
-	if token != "" && !validTokenPattern.MatchString(token) {
-		return errors.New("invalid --token")
+	file, err := os.OpenFile(b.daemonStatePath("install"), os.O_CREATE|os.O_RDWR, 0600)
+	if err != nil {
+		return nil, err
+	}
+	if err := lockRoots(file); err != nil {
+		_ = file.Close()
+		return nil, err
+	}
+	return file, nil
+}
+
+func (p installation) stopLegacyDaemon(cfg daemonConfig) error {
+	if len(cfg.Tokens) > 0 {
+		return legacyShutdown(cfg.Tokens)
+	}
+	if runtime.GOOS != "windows" || len(cfg.Tunnels) > 0 {
+		return nil
+	}
+	if _, err := os.Stat(p.binary); errors.Is(err, os.ErrNotExist) {
+		return nil
+	} else if err != nil {
+		return err
+	}
+	// The unpaired Windows legacy daemon has no authenticated shutdown token.
+	// Limit fallback termination to the existing installed executable in serve mode.
+	cmd := exec.Command("powershell.exe", "-NoProfile", "-NonInteractive", "-Command", `
+$ErrorActionPreference = 'Stop'
+Get-CimInstance Win32_Process -Filter "Name = 'ibpc-local-bridge.exe'" | Where-Object {
+  $_.ExecutablePath -eq $env:IBPC_LEGACY_BRIDGE_BIN -and $_.CommandLine -match '\sserve(\s|$)'
+} | ForEach-Object {
+  Stop-Process -Id $_.ProcessId
+  Wait-Process -Id $_.ProcessId -ErrorAction SilentlyContinue
+}
+`)
+	cmd.Env = append(os.Environ(), "IBPC_LEGACY_BRIDGE_BIN="+p.binary)
+	return cmd.Run()
+}
+
+func (p installation) install(b bridge, source string, target tunnelTarget, start bool) error {
+	if err := target.validate(); err != nil {
+		return err
+	}
+	lock, err := b.lockInstallation()
+	if err != nil {
+		return err
+	}
+	defer lock.Close()
+	cfg, err := b.loadDaemon()
+	if err != nil {
+		return err
+	}
+	if err := b.persistInstallOptions(target); err != nil {
+		return err
 	}
 	p.stopAutostart()
-	b.stopRunningDaemon()
+	if err := b.stopDaemon(); err != nil {
+		return err
+	}
+	if err := p.stopLegacyDaemon(cfg); err != nil {
+		return err
+	}
 	if err := p.installBinary(source); err != nil {
 		return err
 	}
-	b.cleanupLegacyExtension(b.home, p)
-	if origin != "" || token != "" {
-		if err := b.persistInstallOptions(origin, token); err != nil {
+	if len(cfg.Tokens) > 0 {
+		if err := b.updateDaemon(func(current *daemonConfig) error {
+			current.Tokens = nil
+			return nil
+		}); err != nil {
 			return err
 		}
 	}
+	b.cleanupLegacyExtension(b.home, p)
 	if runtime.GOOS == "darwin" {
 		_ = exec.Command("xattr", "-dr", "com.apple.quarantine", p.binary).Run()
 	}
 	if !start {
 		return nil
 	}
-	return p.startDaemon()
+	return p.startDaemon(b)
 }
 
 func (p installation) uninstall(b bridge, executable string) error {
 	var result error
+	lock, err := b.lockInstallation()
+	if err != nil {
+		return err
+	}
+	defer lock.Close()
 	p.stopAutostart()
-	b.stopRunningDaemon()
+	cfg, err := b.loadDaemon()
+	if err != nil {
+		return err
+	}
+	if err := b.stopDaemon(); err != nil {
+		return err
+	}
+	if err := p.stopLegacyDaemon(cfg); err != nil {
+		return err
+	}
 	if p.launchAgent != "" {
 		if err := os.Remove(p.launchAgent); err != nil && !errors.Is(err, os.ErrNotExist) {
 			result = errors.Join(result, err)
@@ -343,7 +384,6 @@ func (p installation) uninstall(b bridge, executable string) error {
 	if err := os.Remove(b.daemonPath()); err != nil && !errors.Is(err, os.ErrNotExist) {
 		result = errors.Join(result, err)
 	}
-	_ = os.Remove(filepath.Join(filepath.Dir(b.daemonPath()), "daemon.lock"))
 	if p.runKey != "" && within(executable, p.binary) && within(p.binary, executable) {
 		command := exec.Command("powershell.exe", "-NoProfile", "-NonInteractive", "-Command",
 			`Wait-Process -Id $env:IBPC_UNINSTALL_PID -ErrorAction SilentlyContinue; Remove-Item -LiteralPath $env:IBPC_UNINSTALL_BINARY -Force`)
@@ -368,7 +408,8 @@ func (b bridge) cli(op string, args []string) error {
 	switch op {
 	case "install":
 		flags := flag.NewFlagSet(op, flag.ContinueOnError)
-		origin := flags.String("origin", "", "allowed browser origin")
+		server := flags.String("server", "", "workbench server URL")
+		bridgeID := flags.String("bridge-id", "", "paired device ID")
 		token := flags.String("token", "", "pre-shared pairing token")
 		noStart := flags.Bool("no-start", false, "install without starting daemon")
 		_ = flags.String("ext-id", "", "ignored (legacy Chrome extension id)")
@@ -376,9 +417,9 @@ func (b bridge) cli(op string, args []string) error {
 			return err
 		}
 		if flags.NArg() > 0 {
-			return errors.New("usage: ibpc-local-bridge install [--origin URL] [--token HEX] [--no-start]")
+			return errors.New("usage: ibpc-local-bridge install --server URL --bridge-id HEX --token HEX [--no-start]")
 		}
-		if err := p.install(b, executable, *origin, *token, !*noStart); err != nil {
+		if err := p.install(b, executable, tunnelTarget{ServerURL: *server, BridgeID: *bridgeID, Token: *token}, !*noStart); err != nil {
 			return err
 		}
 		fmt.Println(p.binary)
@@ -410,17 +451,18 @@ func (b bridge) doctor(p installation) error {
 		autostartOK = true
 	}
 	configOK := b.checkConfig()
-	daemonOK := false
-	docClient := &http.Client{Timeout: 2 * time.Second}
-	if resp, err := docClient.Get("http://" + defaultAddr + "/health"); err == nil {
-		_ = resp.Body.Close()
-		daemonOK = resp.StatusCode == http.StatusOK
+	cfg, err := b.loadDaemon()
+	tunnelsOK := err == nil && len(cfg.Tunnels) > 0
+	for _, target := range cfg.Tunnels {
+		tunnelsOK = tunnelsOK && target.validate() == nil
 	}
-	ok := hasBinary && autostartOK && configOK && daemonOK
+	pid := b.runningPID()
+	daemonOK := pid > 0
+	ok := hasBinary && autostartOK && configOK && tunnelsOK && daemonOK
 	return json.NewEncoder(os.Stdout).Encode(response{
 		"ok": ok, "binary": p.binary, "binary_ready": hasBinary,
 		"autostart_ready": autostartOK, "config": b.config, "config_ready": configOK,
-		"daemon_ready": daemonOK, "addr": defaultAddr,
+		"daemon_ready": daemonOK, "pid": pid, "tunnels_ready": tunnelsOK, "tunnel_count": len(cfg.Tunnels),
 	})
 }
 

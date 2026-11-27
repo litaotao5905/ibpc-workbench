@@ -16,7 +16,8 @@ const localBridgePrefix = "/api/workspace/local-bridge/"
 const extensionDir = "ibpc-workspace-bridge"
 
 var bridgeHost = regexp.MustCompile(`^(?:[a-zA-Z0-9.-]+|\[[a-fA-F0-9:.]+\])(?::[0-9]{1,5})?$`)
-var bridgeOriginQuery = regexp.MustCompile(`^https?://[a-zA-Z0-9.-]+(?::[0-9]{1,5})?$`)
+var bridgeServerQuery = regexp.MustCompile(`^https?://[a-zA-Z0-9.-]+(?::[0-9]{1,5})?$`)
+var bridgeIDQuery = regexp.MustCompile(`^[0-9a-f]{16,64}$`)
 var bridgeTokenQuery = regexp.MustCompile(`^[0-9a-f]{32,128}$`)
 
 // RegisterLocalBridgeRoutes serves public installers so terminal downloads do not need browser cookies.
@@ -41,13 +42,18 @@ func registerLocalBridgeRoutes(mux *http.ServeMux, embedded, disk fs.FS) {
 				http.Error(w, "invalid request host", http.StatusBadRequest)
 				return
 			}
-			origin := r.URL.Query().Get("origin")
+			server := r.URL.Query().Get("server")
+			bridgeID := r.URL.Query().Get("bridge_id")
 			token := r.URL.Query().Get("token")
-			if origin != "" && !bridgeOriginQuery.MatchString(origin) {
-				http.Error(w, "invalid origin", http.StatusBadRequest)
+			if !bridgeServerQuery.MatchString(server) {
+				http.Error(w, "invalid server", http.StatusBadRequest)
 				return
 			}
-			if token != "" && !bridgeTokenQuery.MatchString(token) {
+			if !bridgeIDQuery.MatchString(bridgeID) {
+				http.Error(w, "invalid bridge_id", http.StatusBadRequest)
+				return
+			}
+			if !bridgeTokenQuery.MatchString(token) {
 				http.Error(w, "invalid token", http.StatusBadRequest)
 				return
 			}
@@ -56,7 +62,7 @@ func registerLocalBridgeRoutes(mux *http.ServeMux, embedded, disk fs.FS) {
 				scheme = "https"
 			}
 			base := scheme + "://" + r.Host + localBridgePrefix
-			bridgeDownload(w, script.name, "text/plain; charset=utf-8", []byte(fmt.Sprintf(script.body, base, origin, token)))
+			bridgeDownload(w, script.name, "text/plain; charset=utf-8", []byte(fmt.Sprintf(script.body, base, server, bridgeID, token)))
 		})
 	}
 	mux.HandleFunc("GET "+localBridgePrefix+"binary", func(w http.ResponseWriter, r *http.Request) {
@@ -98,7 +104,8 @@ func bridgeJSONError(w http.ResponseWriter, status int, code, message string) {
 const bridgeShell = `#!/usr/bin/env bash
 set -euo pipefail
 base='%s'
-origin='%s'
+server='%s'
+bridge_id='%s'
 token='%s'
 case "$(uname -s)" in
   Darwin) os=darwin ;;
@@ -118,10 +125,7 @@ if ! curl --noproxy '*' -fsS -o "$bin" -- "${base}binary?os=$os&arch=$arch"; the
   exit 1
 fi
 chmod 700 "$bin"
-install_args=()
-[ -n "$origin" ] && install_args+=(--origin "$origin")
-[ -n "$token" ] && install_args+=(--token "$token")
-"$bin" install "${install_args[@]}"
+"$bin" install --server "$server" --bridge-id "$bridge_id" --token "$token"
 if [ "$os" = darwin ]; then
   xattr -dr com.apple.quarantine "$HOME/.local/bin/ibpc-local-bridge" 2>/dev/null || true
 fi
@@ -130,7 +134,8 @@ echo 'iBPC local workspace bridge installed.'
 
 const bridgePowerShell = `$ErrorActionPreference = 'Stop'
 $Base = '%s'
-$Origin = '%s'
+$Server = '%s'
+$BridgeID = '%s'
 $Token = '%s'
 $Cpu = $env:PROCESSOR_ARCHITEW6432
 if (!$Cpu) { $Cpu = $env:PROCESSOR_ARCHITECTURE }
@@ -144,9 +149,7 @@ New-Item -ItemType Directory -Path $Temp | Out-Null
 $Download = Join-Path $Temp 'ibpc-local-bridge.exe'
 try {
   Invoke-WebRequest -UseBasicParsing -Uri "${Base}binary?os=windows&arch=$Arch" -OutFile $Download
-  $InstallArgs = @('install')
-  if ($Origin) { $InstallArgs += @('--origin', $Origin) }
-  if ($Token) { $InstallArgs += @('--token', $Token) }
+  $InstallArgs = @('install', '--server', $Server, '--bridge-id', $BridgeID, '--token', $Token)
   $Bin = & $Download @InstallArgs
   if ($LASTEXITCODE -ne 0) { throw "Bridge install failed ($LASTEXITCODE)" }
   Write-Output $Bin
