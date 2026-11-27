@@ -26,6 +26,7 @@ type CommChatView struct {
 }
 
 type CommChatMessage struct {
+	Deleted      bool           `json:"-"`
 	MessageID    string         `json:"message_id"`
 	ChatID       string         `json:"chat_id"`
 	SenderID     string         `json:"sender_id"`

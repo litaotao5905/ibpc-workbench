@@ -194,6 +194,10 @@ func writeMediaCache(path string, data []byte) error {
 // ConversationFiles 会话「文件」页签：从本地已同步的消息里识别飞书云文档链接与附件（不访问飞书）。
 // 附件地址改写为本会话的资源下载代理；会话不存在返回 ErrResourceNotFound。
 func (s *WorkbenchService) ConversationFiles(convID string) ([]feishu.ConvFile, error) {
+	return s.ConversationFilesForActor("", convID)
+}
+
+func (s *WorkbenchService) ConversationFilesForActor(openID, convID string) ([]feishu.ConvFile, error) {
 	if s.store.GetConversationByID(convID) == nil {
 		return nil, ErrResourceNotFound
 	}
@@ -212,7 +216,11 @@ func (s *WorkbenchService) ConversationFiles(convID string) ([]feishu.ConvFile, 
 	files := feishu.CollectConversationFiles(src)
 	for i := range files {
 		f := &files[i]
-		if f.Kind != feishu.ConvFileLink {
+		if f.Kind == feishu.ConvFileLink {
+			if f.Name == "" {
+				f.Name = feishu.CachedLinkTitle(openID, f.URL)
+			}
+		} else {
 			name := ""
 			if f.Kind == feishu.ConvFileFile {
 				name = f.Name

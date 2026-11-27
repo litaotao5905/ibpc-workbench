@@ -45,7 +45,11 @@ func (s *IMService) fetchChatMessages(chatID, pageToken string, pageSize int, re
 	}
 	messages := make([]model.CommChatMessage, 0, len(items))
 	for _, item := range items {
-		if item.Deleted || !ValidResourceID(item.MessageID) || (item.ChatID != "" && item.ChatID != chatID) {
+		if !ValidResourceID(item.MessageID) || (item.ChatID != "" && item.ChatID != chatID) {
+			continue
+		}
+		if item.Deleted {
+			messages = append(messages, model.CommChatMessage{MessageID: item.MessageID, ChatID: chatID, Deleted: true})
 			continue
 		}
 		msg := s.parseFeishuMessage(item)

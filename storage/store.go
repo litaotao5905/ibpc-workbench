@@ -47,6 +47,8 @@ type StoreData struct {
 	ConvTitles map[string]string `json:"conv_titles,omitempty"`
 	// ConvPins 每个人自己的置顶：open_id → conversation_id → 置顶时间（Unix 毫秒）
 	ConvPins map[string]map[string]int64 `json:"conv_pins,omitempty"`
+	// ConvArchives 每个人自己的归档：open_id → conversation_id → 归档时间（Unix 毫秒）
+	ConvArchives map[string]map[string]int64 `json:"conv_archives,omitempty"`
 	// DriveCacheFolders 每个人的云盘附件缓存文件夹 token：open_id → folder token（兼容保留及应用根目录 token）
 	DriveCacheFolders map[string]string `json:"drive_cache_folders,omitempty"`
 	// FileDriveCache 会话/项目非图片文件懒转存飞书云盘后的链接缓存：key → url
@@ -57,7 +59,8 @@ type StoreData struct {
 	ListDefs   map[string]*model.ListDef   `json:"list_defs,omitempty"`
 	ListCaches map[string]*model.ListCache `json:"list_caches,omitempty"`
 	// AIConfig 通用 AI 能力配置（管理员维护；api_key 只存服务端）
-	AIConfig *model.AIConfig `json:"ai_config,omitempty"`
+	AIConfig    *model.AIConfig    `json:"ai_config,omitempty"`
+	ProxyConfig *model.ProxyConfig `json:"proxy_config,omitempty"`
 	// DevDoc 旧版全局单条记录：只在加载时读出并作废（见 discardLegacyDevDocLocked），不再写入
 	DevDoc *model.DevDocRecord `json:"dev_doc,omitempty"`
 	// PersonalPrompts 个人提示词：open_id → 菜单 ID → 提示词（项目库各存一份）
@@ -253,6 +256,7 @@ func cloneMessage(m *model.Message) *model.Message {
 		return nil
 	}
 	cp := *m
+	cp.MentionOpenIDs = slices.Clone(m.MentionOpenIDs)
 	return &cp
 }
 
@@ -541,6 +545,9 @@ func (s *Store) backupBeforeDevMigrationLocked(raw []byte) error {
 func (s *Store) convViewLocked(c *model.Conversation) *model.Conversation {
 	cp := cloneConversation(c)
 	cp.CustomTitle = s.data.ConvTitles[c.ID]
+	// Archived / ArchivedAt 是按登录人填充的视图字段，不入库、不从会话本体带出。
+	cp.Archived = false
+	cp.ArchivedAt = 0
 	if n := len(s.data.Messages[c.ID]); n > 0 {
 		cp.MessageCount = n
 	}
@@ -961,12 +968,23 @@ func sameStoredMessage(a, b *model.Message) bool {
 	if a == nil || b == nil {
 		return a == b
 	}
-	left, right := *a, *b
-	if !left.CreatedAt.Equal(right.CreatedAt) {
+	if !a.CreatedAt.Equal(b.CreatedAt) || !slices.Equal(a.MentionOpenIDs, b.MentionOpenIDs) {
 		return false
 	}
-	left.CreatedAt, right.CreatedAt = time.Time{}, time.Time{}
-	return left == right
+	return a.ID == b.ID &&
+		a.ConversationID == b.ConversationID &&
+		a.TaskCode == b.TaskCode &&
+		a.FeishuMsgID == b.FeishuMsgID &&
+		a.ReplyTo == b.ReplyTo &&
+		a.SenderID == b.SenderID &&
+		a.SenderType == b.SenderType &&
+		a.SenderName == b.SenderName &&
+		a.SenderAvatar == b.SenderAvatar &&
+		a.MsgType == b.MsgType &&
+		a.Content == b.Content &&
+		a.Thinking == b.Thinking &&
+		a.IsCard == b.IsCard &&
+		a.CardTemplate == b.CardTemplate
 }
 
 // ClearConversationNew 清除会话的「有新消息」标记（打开会话时调用）；本来就没有标记时不落盘

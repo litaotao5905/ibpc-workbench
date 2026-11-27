@@ -1147,6 +1147,7 @@ func (s *IMService) parseFeishuMessage(raw rawFeishuMessage) *model.Message {
 
 	// 解析内容：卡片/富文本统一转为 Markdown 全量输出（不再拆分「思考过程」）
 	msg.Content = parseMessageBody(raw.MsgType, raw.Body.Content, raw.MessageID, raw.Mentions)
+	msg.MentionOpenIDs = mentionOpenIDs(raw.Mentions)
 	if raw.MsgType == "interactive" && strings.Contains(msg.Content, cardFetchFailedText) {
 		log.Printf("⚠️ 卡片消息 %s 仍为降级内容（未拿到完整卡片），已标注「%s」", raw.MessageID, cardFetchFailedText)
 	}

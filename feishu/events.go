@@ -74,9 +74,18 @@ func receiveMessage(data *larkim.P2MessageReceiveV1Data) ReceivedMessage {
 		}
 	}
 	for _, mention := range m.Mentions {
-		if mention != nil {
-			event.raw.Mentions = append(event.raw.Mentions, rawMention{Key: eventString(mention.Key), Name: eventString(mention.Name)})
+		if mention == nil {
+			continue
 		}
+		rm := rawMention{Key: eventString(mention.Key), Name: eventString(mention.Name)}
+		if mention.Id != nil {
+			if oid := eventString(mention.Id.OpenId); oid != "" {
+				if b, err := json.Marshal(oid); err == nil {
+					rm.ID = b
+				}
+			}
+		}
+		event.raw.Mentions = append(event.raw.Mentions, rm)
 	}
 	return event
 }

@@ -147,7 +147,7 @@ func (s *WorkbenchService) persistPersonalAuth(auth *model.FeishuUserAuth) error
 // CompleteLogin 用授权码完成工作台登录：换票、校验成员名单、保存该用户的个人令牌并签发会话。
 // 不在名单中的飞书用户不会留下令牌。
 func (s *WorkbenchService) CompleteLogin(code, redirectURI string) (*model.WorkbenchUser, *model.Session, error) {
-	auth, err := feishu.NewClient(s.cfg).ExchangeOAuthCode(code, redirectURI)
+	auth, err := s.newAccessFeishuClient().ExchangeOAuthCode(code, redirectURI)
 	if err != nil {
 		return nil, nil, err
 	}
@@ -175,7 +175,7 @@ func (s *WorkbenchService) CompleteLogin(code, redirectURI string) (*model.Workb
 // BindOAuthCode 把 OAuth 换到的个人令牌绑到当前登录用户。expectedOpenID 非空时必须一致。
 // 使用独立客户端换票，避免改动正在使用的共享飞书身份。
 func (s *WorkbenchService) BindOAuthCode(expectedOpenID, code, redirectURI string) (*model.FeishuUserAuth, error) {
-	auth, err := feishu.NewClient(s.cfg).ExchangeOAuthCode(code, redirectURI)
+	auth, err := s.newAccessFeishuClient().ExchangeOAuthCode(code, redirectURI)
 	if err != nil {
 		return nil, err
 	}
@@ -199,7 +199,7 @@ func (s *WorkbenchService) ExchangeOAuthCode(code, redirectURI string) (*model.F
 // VerifyAndSaveManualTokenFor 校验手动粘贴的 user_access_token。
 // expectedOpenID 非空时，令牌所属用户必须是当前登录用户。
 func (s *WorkbenchService) VerifyAndSaveManualTokenFor(expectedOpenID, token string) (*model.FeishuUserAuth, error) {
-	auth, err := feishu.NewClient(s.cfg).VerifyManualToken(token)
+	auth, err := s.newAccessFeishuClient().VerifyManualToken(token)
 	if err != nil {
 		return nil, err
 	}
@@ -298,4 +298,10 @@ func (s *WorkbenchService) UpsertWorkbenchUser(openID, name, role string) (*mode
 // RemoveWorkbenchUser 移除成员。
 func (s *WorkbenchService) RemoveWorkbenchUser(openID string) error {
 	return s.accountStore.RemoveWorkbenchUser(openID)
+}
+
+func (s *WorkbenchService) newAccessFeishuClient() *feishu.Client {
+	client := feishu.NewClient(s.cfg)
+	client.SetProxyFunc(dynamicProxy(s.accountStore, false))
+	return client
 }

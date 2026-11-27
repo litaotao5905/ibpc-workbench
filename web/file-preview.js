@@ -72,8 +72,21 @@ const localImageMimes = {
   ico: 'image/x-icon', heic: 'image/heic', heif: 'image/heif',
 };
 
+function localFileExtension(name) {
+  const base = String(name || '').split(/[/\\]/).pop() || '';
+  const i = base.lastIndexOf('.');
+  if (i <= 0 || i === base.length - 1) return '';
+  return base.slice(i + 1).toLowerCase();
+}
+
+function isLocalFilePreviewable(name) {
+  const ext = localFileExtension(name);
+  return !!ext && (Object.hasOwn(localImageMimes, ext) || ext === 'pdf' || filePreviewTextTypes.has(ext)
+    || ext === 'docx' || ext === 'xlsx' || ext === 'xls');
+}
+
 async function openLocalFilePreview(file) {
-  const ext = file.name.split('.').pop().toLowerCase();
+  const ext = localFileExtension(file.name);
   let kind = '';
   let mime = 'application/octet-stream';
   if (Object.hasOwn(localImageMimes, ext)) {

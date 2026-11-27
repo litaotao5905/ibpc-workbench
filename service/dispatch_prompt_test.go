@@ -137,7 +137,7 @@ func TestDispatchTask_SavesJSONSnapshotAndUnstructuredMessage(t *testing.T) {
 		t.Fatalf("local initial message should include doc ID reference when attach_dev_profile=true: %s", msg.Content)
 	}
 
-	snap, err := svc.GetConversationSnapshot(conv.ID)
+	snap, err := svc.GetConversationSnapshot(conv.ID, testAdmin.OpenID, true)
 	if err != nil || snap == nil || len(snap.Items) != 1 {
 		t.Fatalf("expected persisted snapshot for %s, got %+v err=%v", conv.ID, snap, err)
 	}

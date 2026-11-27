@@ -1,10 +1,13 @@
 package feishu
 
 import (
+	"fmt"
 	"net/http"
 	"net/http/httptest"
+	"sync"
 	"sync/atomic"
 	"testing"
+	"time"
 )
 
 func TestParseFeishuLink(t *testing.T) {
@@ -58,5 +61,69 @@ func TestResolveLinkTitles_CachePerUser(t *testing.T) {
 	s.ResolveLinkTitles("ou_b", []string{doc})
 	if n := atomic.LoadInt32(&metaCalls); n != 2 {
 		t.Errorf("不同人不应共用缓存，实际查了 %d 次", n)
+	}
+}
+
+func TestResolveLinkTitlesBoundsWikiConcurrency(t *testing.T) {
+	started := make(chan struct{}, 6)
+	release := make(chan struct{})
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		started <- struct{}{}
+		<-release
+		writeJSON(w, 200, map[string]any{"code": 0, "data": map[string]any{"node": map[string]any{"title": "Wiki"}}})
+	}))
+	defer srv.Close()
+	unblock := sync.OnceFunc(func() { close(release) })
+	defer unblock()
+	cfg := newTestConfig(srv.URL)
+	im := NewIMService(newUserAuthedClient(cfg), cfg)
+	var urls []string
+	for i := range 6 {
+		urls = append(urls, fmt.Sprintf("https://x.feishu.cn/wiki/concurrent%02d", i))
+	}
+	result := make(chan map[string]string, 1)
+	go func() { result <- im.ResolveLinkTitles(t.Name(), urls) }()
+	for range wikiTitleConcurrency {
+		select {
+		case <-started:
+		case <-time.After(2 * time.Second):
+			t.Fatal("wiki node requests did not run concurrently")
+		}
+	}
+	select {
+	case <-started:
+		t.Fatal("wiki node requests exceeded the concurrency limit")
+	case <-time.After(50 * time.Millisecond):
+	}
+	unblock()
+	select {
+	case titles := <-result:
+		if len(titles) != len(urls) {
+			t.Fatalf("titles = %v", titles)
+		}
+	case <-time.After(2 * time.Second):
+		t.Fatal("wiki lookups did not complete")
+	}
+}
+
+func TestLinkTitleFailureCooldown(t *testing.T) {
+	for _, tc := range []struct {
+		code int
+		err  error
+		want time.Duration
+	}{
+		{0, ErrUserAuthExpired, titleRetryTTL},
+		{0, &apiError{HTTPStatus: http.StatusTooManyRequests}, titleRetryTTL},
+		{99991400, nil, titleRetryTTL},
+		{1061045, nil, titleRetryTTL},
+		{1061004, nil, titleMissTTL},
+		{0, &apiError{HTTPStatus: http.StatusBadRequest, Code: 131006}, titleMissTTL},
+		{0, &apiError{HTTPStatus: http.StatusForbidden}, titleMissTTL},
+		{0, &apiError{HTTPStatus: http.StatusNotFound}, titleMissTTL},
+		{0, nil, titleMissTTL},
+	} {
+		if got := linkTitleMissTTL(tc.code, tc.err); got != tc.want {
+			t.Errorf("code %d, error %v: cooldown = %v, want %v", tc.code, tc.err, got, tc.want)
+		}
 	}
 }

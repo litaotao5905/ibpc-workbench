@@ -118,10 +118,67 @@ func escapeLinkText(s string) string {
 
 // ---------------- @ 提及 ----------------
 
-// rawMention 消息列表 items[].mentions 条目（id 字段在不同接口里可能是字符串或对象，这里不解析）
+// rawMention 消息列表 / 事件里的 mentions 条目。
+// id 在列表接口常为字符串 "ou_..."，在事件里多为对象 {"open_id":"ou_..."}，用 RawMessage 兼容两者。
 type rawMention struct {
-	Key  string `json:"key"`
-	Name string `json:"name"`
+	Key  string          `json:"key"`
+	Name string          `json:"name"`
+	ID   json.RawMessage `json:"id"`
+}
+
+// mentionOpenID 解析 mentions[].id：兼容 "ou_..." 字符串与 {"open_id":"ou_..."}；@_all/all 返回空。
+func mentionOpenID(raw json.RawMessage) string {
+	raw = bytesTrimSpace(raw)
+	if len(raw) == 0 || string(raw) == "null" {
+		return ""
+	}
+	var asString string
+	if err := json.Unmarshal(raw, &asString); err == nil {
+		return normalizeMentionOpenID(asString)
+	}
+	var asObj struct {
+		OpenID string `json:"open_id"`
+	}
+	if err := json.Unmarshal(raw, &asObj); err == nil {
+		return normalizeMentionOpenID(asObj.OpenID)
+	}
+	return ""
+}
+
+func normalizeMentionOpenID(id string) string {
+	id = strings.TrimSpace(id)
+	if id == "" || id == "all" || id == "@_all" || strings.EqualFold(id, "all") {
+		return ""
+	}
+	return id
+}
+
+func bytesTrimSpace(b []byte) []byte {
+	return []byte(strings.TrimSpace(string(b)))
+}
+
+// mentionOpenIDs 从 mentions 提取去重后的 open_id（跳过 @_all/all）
+func mentionOpenIDs(mentions []rawMention) []string {
+	if len(mentions) == 0 {
+		return nil
+	}
+	seen := make(map[string]bool, len(mentions))
+	out := make([]string, 0, len(mentions))
+	for _, m := range mentions {
+		key := strings.TrimSpace(m.Key)
+		name := strings.TrimSpace(m.Name)
+		if key == "@_all" || strings.EqualFold(strings.TrimPrefix(key, "@"), "all") ||
+			strings.EqualFold(name, "所有人") || strings.EqualFold(name, "all") {
+			continue
+		}
+		id := mentionOpenID(m.ID)
+		if id == "" || seen[id] {
+			continue
+		}
+		seen[id] = true
+		out = append(out, id)
+	}
+	return out
 }
 
 // applyMentions 把 @_user_N / @_all 占位替换为 @姓名（长 key 先替换，避免 @_user_1 误伤 @_user_10）

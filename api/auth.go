@@ -273,7 +273,10 @@ func (h *Handler) handleAuthLogout(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	if c, err := r.Cookie(sessionCookieName); err == nil {
-		_ = h.svc.DeleteSession(c.Value)
+		if err := h.svc.DeleteSession(c.Value); err != nil {
+			h.error(w, http.StatusInternalServerError, "注销会话失败，请重试")
+			return
+		}
 	}
 	h.clearSessionCookie(w, r)
 	h.json(w, http.StatusOK, map[string]interface{}{

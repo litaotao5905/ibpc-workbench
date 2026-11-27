@@ -241,3 +241,64 @@ func TestAdmitOAuthUser_AutoAddsMemberAndBlocksRemoved(t *testing.T) {
 		t.Fatalf("restored user should be admitted again, got u=%+v err=%v", u, err)
 	}
 }
+
+func TestSessionScopeVersionRequiresLoginAfterReload(t *testing.T) {
+	for _, legacy := range []struct {
+		name    string
+		version string
+	}{
+		{"missing", ""},
+		{"zero", `,"scope_version":0`},
+	} {
+		t.Run(legacy.name, func(t *testing.T) {
+			dir := t.TempDir()
+			st, err := NewStore(dir)
+			if err != nil {
+				t.Fatal(err)
+			}
+			openID := model.SeedAdminOpenID
+			if err := st.SaveUserAuth(&model.FeishuUserAuth{OpenID: openID, AccessToken: "saved-token"}); err != nil {
+				t.Fatal(err)
+			}
+			path := filepath.Join(dir, "workbench_store.json")
+			raw, err := os.ReadFile(path)
+			if err != nil {
+				t.Fatal(err)
+			}
+			var root map[string]json.RawMessage
+			if err := json.Unmarshal(raw, &root); err != nil {
+				t.Fatal(err)
+			}
+			expires := time.Now().Add(time.Hour).UTC().Format(time.RFC3339)
+			root["sessions"] = json.RawMessage(`{"legacy":{"id":"legacy","open_id":"` + openID +
+				`","expires_at":"` + expires + `"` + legacy.version + `}}`)
+			raw, err = json.Marshal(root)
+			if err != nil {
+				t.Fatal(err)
+			}
+			if err := os.WriteFile(path, raw, 0o600); err != nil {
+				t.Fatal(err)
+			}
+			reloaded, err := NewStore(dir)
+			if err != nil {
+				t.Fatal(err)
+			}
+			if reloaded.data.Sessions["legacy"] == nil {
+				t.Fatal("legacy fixture did not load")
+			}
+			if reloaded.SessionUser("legacy") != nil {
+				t.Fatal("legacy session must require login")
+			}
+			if a := reloaded.GetUserAuthByOpenID(openID); a == nil || a.AccessToken != "saved-token" {
+				t.Fatal("stored OAuth grant was changed")
+			}
+			session, err := reloaded.CreateSession(openID)
+			if err != nil {
+				t.Fatal(err)
+			}
+			if session.ScopeVersion != model.CurrentAuthScopeVersion || reloaded.SessionUser(session.ID) == nil {
+				t.Fatalf("new session should be valid: %+v", session)
+			}
+		})
+	}
+}

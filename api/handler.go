@@ -222,6 +222,8 @@ func (h *Handler) RegisterRoutes(mux *http.ServeMux) {
 		// 通用 AI 能力配置（管理员）
 		{"/api/ai-config", (*Handler).handleAIConfig, false},
 		{"/api/ai-config/test", (*Handler).handleAIConfigTest, false},
+		{"/api/proxy-config", (*Handler).handleProxyConfig, false},
+		{"/api/proxy-config/test", (*Handler).handleProxyConfigTest, false},
 
 		// 飞书个人身份授权（绑定令牌需已登录；回调本身公开，用 state 区分登录与绑定）
 		{"/api/feishu/auth/status", (*Handler).handleAuthStatus, false},
@@ -389,8 +391,8 @@ func (h *Handler) guard(next http.HandlerFunc, public bool) http.HandlerFunc {
 		if (r.Method == http.MethodPost && listAction == "records") || ((r.Method == http.MethodGet || r.Method == http.MethodHead) && r.URL.Query().Get("preview") == "1") {
 			_ = http.NewResponseController(w).SetWriteDeadline(time.Now().Add(syncWriteTimeout))
 		}
-		// 链接解析使用独立的个人飞书客户端。
-		if r.URL.Path == "/api/workspace/resolve" {
+		// 链接解析与工作区链接复制使用独立的个人飞书客户端。
+		if r.URL.Path == "/api/workspace/resolve" || r.URL.Path == "/api/link-titles" || r.URL.Path == "/api/workspace/copy" {
 			next(w, r)
 			return
 		}
@@ -412,7 +414,7 @@ func (h *Handler) guard(next http.HandlerFunc, public bool) http.HandlerFunc {
 			next(w, r)
 			return
 		}
-		if strings.HasPrefix(r.URL.Path, "/api/config-center/") {
+		if strings.HasPrefix(r.URL.Path, "/api/config-center/") || r.URL.Path == "/api/proxy-config" || r.URL.Path == "/api/proxy-config/test" {
 			next(w, r)
 			return
 		}
@@ -477,13 +479,13 @@ func isCachedMessageRead(r *http.Request) bool {
 	}
 	rest := strings.Trim(strings.TrimPrefix(r.URL.Path, prefix), "/")
 	parts := strings.Split(rest, "/")
-	return len(parts) == 2 && parts[0] != "" && (parts[1] == "messages" || parts[1] == "snapshot")
+	return len(parts) == 2 && parts[0] != "" && (parts[1] == "messages" || parts[1] == "snapshot" || parts[1] == "files")
 }
 
 // isMediaRead 媒体代理与会话资源下载接口优先无锁读本地磁盘缓存，仅在缓存未命中时在 service 层内部按需获取 actorMu，
 // 避免后台/手动全表同步持有 actorMu 时阻塞表格图片缩略图加载。
 func isMediaRead(r *http.Request) bool {
-	if r.Method != http.MethodGet {
+	if r.Method != http.MethodGet && r.Method != http.MethodHead {
 		return false
 	}
 	if r.URL.Path == "/api/media-proxy" {
@@ -734,9 +736,15 @@ func (h *Handler) handleConversationSnapshot(w http.ResponseWriter, r *http.Requ
 		h.error(w, http.StatusMethodNotAllowed, "Method not allowed")
 		return
 	}
-	snap, err := h.svc.GetConversationSnapshot(convID)
+	user := userFrom(r)
+	w.Header().Set("Cache-Control", "private, no-store")
+	snap, err := h.svc.GetConversationSnapshot(convID, user.OpenID, user.Role == model.RoleAdmin)
 	if err != nil {
-		h.serviceError(w, http.StatusNotFound, "获取会话快照失败: ", err)
+		if errors.Is(err, storage.ErrConversationNotFound) {
+			h.error(w, http.StatusNotFound, "会话不存在")
+		} else {
+			h.viewerScopeError(w, err)
+		}
 		return
 	}
 	h.json(w, http.StatusOK, map[string]interface{}{"code": 0, "data": snap})
@@ -859,7 +867,9 @@ func (h *Handler) handleConversationsList(w http.ResponseWriter, r *http.Request
 
 	respond := func(convs []*model.Conversation) {
 		visible := h.visibleConversations(r, convs)
-		h.svc.BackfillConversationCreators(visible, userFrom(r).OpenID)
+		actor := service.ActorFromUser(userFrom(r))
+		h.svc.BackfillConversationCreators(visible, actor.OpenID)
+		h.svc.ApplyConversationArchives(actor, visible)
 		h.json(w, http.StatusOK, map[string]interface{}{"code": 0, "data": visible})
 	}
 	taskID := strings.TrimSpace(r.URL.Query().Get("task_id"))
@@ -893,7 +903,9 @@ func (h *Handler) handleConversationSearch(w http.ResponseWriter, r *http.Reques
 		})
 		return
 	}
+	actor := service.ActorFromUser(userFrom(r))
 	visible := h.visibleConversations(r, h.svc.GetAllConversations())
+	h.svc.ApplyConversationArchives(actor, visible)
 	hits := h.svc.SearchConversationMessages(visible, query)
 	h.json(w, http.StatusOK, map[string]interface{}{
 		"code": 0,
@@ -954,6 +966,10 @@ func (h *Handler) handleConversations(w http.ResponseWriter, r *http.Request) {
 	}
 	if len(parts) == 2 && parts[1] == "pin" {
 		h.handleConversationPin(w, r, convID)
+		return
+	}
+	if len(parts) == 2 && parts[1] == "archive" {
+		h.handleConversationArchive(w, r, convID)
 		return
 	}
 
@@ -1195,7 +1211,7 @@ func (h *Handler) handleConversationFiles(w http.ResponseWriter, r *http.Request
 		h.error(w, http.StatusMethodNotAllowed, "Method not allowed")
 		return
 	}
-	files, err := h.svc.ConversationFiles(convID)
+	files, err := h.svc.ConversationFilesForActor(service.ActorFromUser(userFrom(r)).OpenID, convID)
 	if err != nil {
 		if errors.Is(err, service.ErrResourceNotFound) {
 			h.error(w, http.StatusNotFound, "会话不存在")
@@ -1571,6 +1587,34 @@ func (h *Handler) handleConversationPins(w http.ResponseWriter, r *http.Request)
 	h.json(w, http.StatusOK, map[string]interface{}{"code": 0, "data": h.svc.GetConversationPins(service.ActorFromUser(userFrom(r)))})
 }
 
+// handleConversationArchive PUT|POST /api/conversations/{id}/archive {archived}：归档/取消（每人独立）
+func (h *Handler) handleConversationArchive(w http.ResponseWriter, r *http.Request, convID string) {
+	if r.Method != http.MethodPut && r.Method != http.MethodPost {
+		h.error(w, http.StatusMethodNotAllowed, "Method not allowed")
+		return
+	}
+	var req struct {
+		Archived bool `json:"archived"`
+	}
+	if err := json.NewDecoder(r.Body).Decode(&req); err != nil {
+		h.error(w, http.StatusBadRequest, "参数解析失败: "+err.Error())
+		return
+	}
+	actor := service.ActorFromUser(userFrom(r))
+	if err := h.svc.SetConversationArchive(actor, convID, req.Archived); err != nil {
+		h.error(w, http.StatusBadRequest, err.Error())
+		return
+	}
+	at := int64(0)
+	if req.Archived {
+		at = h.svc.GetConversationArchives(actor)[convID]
+	}
+	h.json(w, http.StatusOK, map[string]interface{}{
+		"code": 0,
+		"data": map[string]interface{}{"archived": req.Archived, "archived_at": at},
+	})
+}
+
 // handleLinkTitles POST /api/link-titles {urls:[...]}：飞书链接 → 文档名（取不到的不返回）
 func (h *Handler) handleLinkTitles(w http.ResponseWriter, r *http.Request) {
 	if r.Method != http.MethodPost {
@@ -1707,7 +1751,17 @@ func (h *Handler) handleWorkspaceCopy(w http.ResponseWriter, r *http.Request) {
 		h.error(w, http.StatusBadRequest, "参数解析失败: "+err.Error())
 		return
 	}
-	name, u, err := h.svc.CopyToWorkspace(service.ActorFromUser(userFrom(r)), req)
+	actor := service.ActorFromUser(userFrom(r))
+	var name, u string
+	var err error
+	copyFile := func() {
+		name, u, err = h.svc.CopyToWorkspace(actor, req)
+	}
+	if req.Kind == "link" {
+		copyFile()
+	} else {
+		h.svc.WithActor(actor.OpenID, copyFile)
+	}
 	if err != nil {
 		if errors.Is(err, feishu.ErrDrivePermission) || feishu.IsPermissionError(err) || feishu.IsMissingScopeError(err) {
 			h.json(w, http.StatusOK, map[string]interface{}{"code": 1, "msg": err.Error(), "need_scope": true})

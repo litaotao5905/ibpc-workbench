@@ -6,8 +6,8 @@
   <meta name="format-detection" content="telephone=no">
   <meta name="theme-color" content="#F3F4F6">
   <title>iBPC 开发工作台</title>
-  <link rel="stylesheet" href="/style.css?v=20261127ws2">
-  <link rel="stylesheet" href="/mobile.css?v=20261126comm1">
+  <link rel="stylesheet" href="/style.css?v=20261127ws7">
+  <link rel="stylesheet" href="/mobile.css?v=20261127ui1">
   <link rel="stylesheet" href="/project-memory.css?v=20261120r9">
   <link rel="stylesheet" href="/insights.css?v=20261125v6">
   <link rel="icon" type="image/png" sizes="32x32" href="/favicon-workbench.png?v=20261123brand">
@@ -976,9 +976,11 @@
           <div class="settings-tabs" id="settingsTabs">
             <button class="settings-tab-btn" data-tab="feishuAuth" data-settings-scope="personal">飞书个人授权</button>
             <button class="settings-tab-btn active" data-tab="projectCfg" data-settings-scope="personal">项目配置</button>
+            <button class="settings-tab-btn" data-tab="archives" data-settings-scope="personal">已归档会话</button>
             <button class="settings-tab-btn admin-only" data-tab="system" data-settings-scope="system">飞书应用</button>
             <button class="settings-tab-btn admin-only" data-settings-scope="system" data-tab="members">成员管理</button>
             <button class="settings-tab-btn admin-only" data-settings-scope="system" data-tab="ai">AI 能力</button>
+            <button class="settings-tab-btn admin-only" data-settings-scope="system" data-tab="proxy">网络代理</button>
           </div>
           <p class="m-admin-desktop-note admin-only">成员管理请在桌面浏览器中操作。手机上仍可保存自己的开发机、Git，以及完成飞书个人授权。</p>
 
@@ -1136,21 +1138,37 @@
                     <section class="ws-section">
                       <div class="ws-section-head">
                         <h4 class="ws-section-title">我的项目工作区</h4>
-                        <div class="ws-section-actions">
-                          <button type="button" class="btn btn-sm btn-secondary" id="pcWorkspaceAdd">＋ 关联工作区</button>
-                          <button type="button" class="btn btn-sm btn-secondary" id="pcLocalWorkspaceAdd">＋ 关联本地目录</button>
-                        </div>
+                        <button type="button" class="btn btn-sm btn-secondary" id="pcWorkspaceAdd">＋ 关联工作区</button>
                       </div>
                       <div class="ws-hint">本项目所有会话共享</div>
                       <div id="pcWorkspacePersonal" aria-live="polite"></div>
+                    </section>
+                    <section class="ws-section">
+                      <div class="ws-section-head">
+                        <h4 class="ws-section-title">我的本地工作区（仅当前电脑）</h4>
+                        <button type="button" class="btn btn-sm btn-secondary" id="pcLocalWorkspaceAdd">＋ 关联本地目录</button>
+                      </div>
+                      <div id="pcLocalBridgeStatus" class="local-ws-status-line" aria-live="polite"></div>
                       <div id="pcLocalWorkspace"></div>
-                      <div id="pcWorkspaceEmpty" class="ws-hint" aria-live="polite" hidden>还没有关联。可关联飞书工作区或本地目录。</div>
                     </section>
                   </div>
                   <div class="pc-sub" id="pcSubComm" aria-live="polite"></div>
                 </div>
               </div>
             </div>
+
+            <div class="pane" id="settingsPaneArchives">
+              <p class="section-intro">当前项目下你本人归档的会话。归档后主列表默认隐藏；被 @ 本人时会自动取消归档。查看或打开不会自动取消归档。</p>
+              <div class="archives-toolbar">
+                <input type="search" id="archivesFilterInput" class="archives-filter-input" placeholder="按标题 / 编号过滤…" autocomplete="off" aria-label="过滤已归档会话" />
+                <div class="archives-toolbar-actions">
+                  <label class="archives-check-all"><input type="checkbox" id="archivesSelectAll" aria-label="全选已归档会话" /> 全选</label>
+                  <button type="button" class="btn btn-secondary btn-sm" id="archivesBatchUnarchive" disabled>批量取消归档</button>
+                </div>
+              </div>
+              <div id="archivesList" class="archives-list" role="list" aria-live="polite"></div>
+            </div>
+
             <div class="pane admin-only" id="settingsPaneSystem">
               <div class="form-grid-2">
                 <div class="form-group"><label for="cfgAppId">飞书 App ID</label><input id="cfgAppId" type="text"></div>
@@ -1291,6 +1309,7 @@
             <!-- Pane: AI 能力（通用，管理员配置） -->
             <div class="pane admin-only" id="settingsPaneAi">
               <p class="section-intro">兼容 OpenAI 接口格式（/chat/completions），如 DeepSeek、豆包火山方舟、内网网关均可。API Key 只保存在服务端，页面不回显明文。</p>
+              <p class="field-hint"><span id="aiProxyStatus"></span> <button type="button" id="aiProxySettings" class="btn btn-secondary btn-sm">打开网络代理设置</button></p>
               <form id="aiCfgForm" class="ai-cfg-form" autocomplete="off">
                 <div class="form-group"><label for="aiBaseUrl">接口地址 <span class="label-sub">填到 /v1 等前缀为止，或完整的 …/chat/completions</span></label><input type="text" id="aiBaseUrl" placeholder="例 https://api.deepseek.com/v1" /></div>
                 <div class="form-group"><label for="aiApiKey">API Key</label>
@@ -1307,6 +1326,25 @@
                 </div>
                 <div id="aiTestResult" class="ai-test-result" hidden></div>
                 <p class="field-hint" id="aiCfgMeta"></p>
+              </form>
+            </div>
+            <div class="pane admin-only" id="settingsPaneProxy">
+              <form id="proxyCfgForm" class="ai-cfg-form" autocomplete="off">
+                <div class="form-group"><label><input type="checkbox" id="proxyEnabled" /> 启用网络代理</label><p class="field-hint">关闭后沿用容器的代理环境变量。保存后即时生效。</p></div>
+                <div class="form-group"><label for="proxyScope">作用域</label>
+                  <select id="proxyScope"><option value="ai">仅用于 AI 模型请求（推荐）</option><option value="global">全局出网请求</option></select>
+                </div>
+                <div class="form-group"><label for="proxyURL">代理地址</label>
+                  <div class="ai-key-row"><input type="text" id="proxyURL" placeholder="http://proxy.example:8080" autocomplete="off" spellcheck="false" /><button type="button" class="btn btn-secondary btn-sm" id="proxyAuthClear" hidden>清除凭据</button></div>
+                </div>
+                <div class="form-group"><label for="proxyNoProxy">直连例外（NO_PROXY）</label><input type="text" id="proxyNoProxy" spellcheck="false" /><p class="field-hint">使用逗号分隔主机名、.domain 后缀或 CIDR。</p></div>
+                <div class="form-group"><label for="proxyTargetURL">测试目标地址</label><input type="url" id="proxyTargetURL" value="https://generativelanguage.googleapis.com" /></div>
+                <div class="gl-form-actions">
+                  <button type="button" class="btn btn-secondary btn-sm" id="proxyTestBtn">测试连通性</button>
+                  <button type="submit" class="btn btn-primary btn-sm" id="proxySaveBtn">保存</button>
+                </div>
+                <div id="proxyTestResult" class="ai-test-result" role="status" hidden></div>
+                <p class="field-hint" id="proxyCfgMeta" role="status"></p>
               </form>
             </div>
           </div>
@@ -1652,18 +1690,22 @@
     <div class="img-viewer-cap" id="imgViewerCap"></div>
   </div>
 
-  <script src="/file-preview.js?v=20261127ws2"></script>
+  <script src="/file-preview.js?v=20261127ws5"></script>
   <!-- 方案 C：列表会话右键 / 触屏长按弹出的自定义菜单。放在正文根层，避免被可滚动列表裁切。 -->
   <div id="convContextMenu" class="conv-context-menu" role="menu" aria-label="会话操作" hidden>
     <button type="button" id="convContextPin" class="conv-context-option" role="menuitem" data-pin-conv="">
       <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M12 17v5"/><path d="M9 3h6l-1 6 3 3v2H7v-2l3-3z"/></svg>
       <span id="convContextPinLabel">置顶会话</span>
     </button>
+    <button type="button" id="convContextArchive" class="conv-context-option" role="menuitem" data-archive-conv="">
+      <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M3 7h18"/><path d="M5 7v12a2 2 0 0 0 2 2h10a2 2 0 0 0 2-2V7"/><path d="M9 11h6"/></svg>
+      <span id="convContextArchiveLabel">归档会话</span>
+    </button>
   </div>
   <script src="/ticket-assistant.js?v=20261119ticket2"></script>
-  <script src="/local-workspace.js?v=20261127ws2"></script>
+  <script src="/local-workspace.js?v=20261127ws7"></script>
   <script src="/project-memory.js?v=202611209"></script>
-  <script src="/app.js?v=20261127ws2"></script>
+  <script src="/app.js?v=20261127ws5"></script>
   <script src="/insights.js?v=20261125v7"></script>
   <script src="/mobile.js?v=20261115q78b"></script>
   <dialog id="convSnapshotDialog" class="snap-dialog" aria-labelledby="convSnapshotTitle">

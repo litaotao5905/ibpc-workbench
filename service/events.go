@@ -249,18 +249,57 @@ func (s *WorkbenchService) mergeRemoteMessages(conv *model.Conversation, message
 			message.TaskCode = conv.TaskCode
 		}
 	}
+	// 合并前记录已有飞书消息 ID，合并落盘后再对真正新增的消息做 @ 唤醒（避免在 store 写锁内嵌套加锁）。
+	known := s.knownFeishuMsgIDs(conv.ID)
 	_, changedID, err := s.store.MergeConversationMessagesWithChange(conv.ID, messages, fromEvent)
 	if err != nil {
 		log.Printf("⚠️ 合并飞书话题消息失败 (会话 %s): %v", conv.ID, err)
 		return
 	}
-	if changedID != "" {
-		chatID := conv.ChatID
-		if chatID == "" {
-			chatID = s.ProjectChatID()
+	chatID := conv.ChatID
+	if chatID == "" {
+		chatID = s.ProjectChatID()
+	}
+	awakened := false
+	for _, message := range messages {
+		if message == nil {
+			continue
 		}
+		id := message.FeishuMsgID
+		if id == "" {
+			id = message.ID
+		}
+		if id == "" || known[id] {
+			continue
+		}
+		known[id] = true
+		if len(s.store.UnarchiveOnMention(conv.ID, message.SenderID, message.SenderName, message.Content, message.MentionOpenIDs)) > 0 {
+			awakened = true
+		}
+	}
+	if changedID != "" {
 		s.publishEvent("message", chatID, conv.ID, changedID)
 	}
+	if awakened {
+		s.publishEvent("conv_list", chatID, conv.ID, "")
+	}
+}
+
+func (s *WorkbenchService) knownFeishuMsgIDs(convID string) map[string]bool {
+	msgs := s.store.GetMessagesByConversationID(convID)
+	out := make(map[string]bool, len(msgs))
+	for _, m := range msgs {
+		if m == nil {
+			continue
+		}
+		if m.FeishuMsgID != "" {
+			out[m.FeishuMsgID] = true
+		}
+		if m.ID != "" {
+			out[m.ID] = true
+		}
+	}
+	return out
 }
 
 func (s *WorkbenchService) publishEvent(kind, chatID, convID, msgID string) {

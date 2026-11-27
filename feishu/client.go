@@ -9,12 +9,15 @@ import (
 	"math/rand/v2"
 	"mime/multipart"
 	"net/http"
+	"net/url"
 	"strconv"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"time"
 
 	"ibpc-workbench/config"
+	"ibpc-workbench/internal/netproxy"
 	"ibpc-workbench/model"
 )
 
@@ -40,6 +43,7 @@ const (
 type Client struct {
 	cfg        *config.AppConfig
 	httpClient *http.Client
+	proxyFunc  *atomic.Pointer[netproxy.Func]
 
 	tokenMu     sync.RWMutex
 	tenantToken string
@@ -84,13 +88,33 @@ func (c *Client) refreshFailure(a *model.FeishuUserAuth) userRefreshFailure {
 }
 
 func NewClient(cfg *config.AppConfig) *Client {
+	proxyFunc := new(atomic.Pointer[netproxy.Func])
+	transport := netproxy.NewTransport()
+	transport.Proxy = netproxy.Func(func(req *http.Request) (*url.URL, error) {
+		if fn := proxyFunc.Load(); fn != nil {
+			return (*fn)(req)
+		}
+		return http.ProxyFromEnvironment(req)
+	}).Track
 	return &Client{
 		cfg:             cfg,
+		proxyFunc:       proxyFunc,
 		refreshFailures: make(map[string]userRefreshFailure),
 		httpClient: &http.Client{
-			Timeout: 60 * time.Second,
+			Timeout:   60 * time.Second,
+			Transport: netproxy.DefaultOverride{Transport: transport},
 		},
 	}
+}
+
+// SetProxyFunc updates proxy routing for this client and its actor clones.
+func (c *Client) SetProxyFunc(fn func(*http.Request) (*url.URL, error)) {
+	if fn == nil {
+		c.proxyFunc.Store(nil)
+		return
+	}
+	proxy := netproxy.Func(fn)
+	c.proxyFunc.Store(&proxy)
 }
 
 type tokenResp struct {
@@ -214,6 +238,7 @@ func (c *Client) GetTenantAccessToken() (string, error) {
 	}
 	req.Header.Set("Content-Type", "application/json; charset=utf-8")
 
+	req, redact := netproxy.Track(req)
 	resp, err := c.httpClient.Do(req)
 	if err != nil {
 		return "", fmt.Errorf("请求飞书获取 token 网络错误: %w", err)
@@ -231,7 +256,7 @@ func (c *Client) GetTenantAccessToken() (string, error) {
 	}
 
 	if tr.Code != 0 {
-		return "", fmt.Errorf("获取飞书 token 失败 [code=%d]: %s", tr.Code, tr.Msg)
+		return "", fmt.Errorf("获取飞书 token 失败 [code=%d]: %s", tr.Code, redact(tr.Msg))
 	}
 
 	c.tenantToken = tr.TenantAccessToken
@@ -299,6 +324,7 @@ func (c *Client) CloneForActor(auth *model.FeishuUserAuth) *Client {
 	return &Client{
 		cfg:             c.cfg,
 		httpClient:      c.httpClient,
+		proxyFunc:       c.proxyFunc,
 		userAuth:        cloneUserAuth(auth),
 		refreshFailures: make(map[string]userRefreshFailure),
 		persistHook:     hook,
@@ -673,6 +699,7 @@ func (c *Client) requestWithToken(method, path string, body any, token string) (
 	}
 	req.Header.Set("Content-Type", "application/json; charset=utf-8")
 
+	req, redact := netproxy.Track(req)
 	resp, err := c.httpClient.Do(req)
 	if err != nil {
 		return nil, &netError{err: err}, 0
@@ -710,9 +737,10 @@ func (c *Client) requestWithToken(method, path string, body any, token string) (
 			}
 		}
 		if ae.Msg == "" {
-			ae.Msg = truncateForLog(string(respData), 300)
+			ae.Msg = truncateForLog(redact(string(respData)), 300)
 		}
-		return respData, ae, retryAfter
+		ae.Msg = redact(ae.Msg)
+		return []byte(redact(string(respData))), ae, retryAfter
 	}
 
 	return respData, nil, retryAfter
@@ -778,6 +806,7 @@ func (c *Client) doRawWithToken(method, path, token string, maxBytes int64) ([]b
 	if token != "" {
 		req.Header.Set("Authorization", "Bearer "+token)
 	}
+	req, redact := netproxy.Track(req)
 	resp, err := c.httpClient.Do(req)
 	if err != nil {
 		return nil, "", &netError{err: err}
@@ -810,8 +839,9 @@ func (c *Client) doRawWithToken(method, path, token string, maxBytes int64) ([]b
 		if resp.StatusCode >= 400 || (parsed && r.Code != 0) {
 			ae := &apiError{HTTPStatus: resp.StatusCode, Code: r.Code, Msg: r.Msg}
 			if ae.Msg == "" {
-				ae.Msg = truncateForLog(string(data), 300)
+				ae.Msg = truncateForLog(redact(string(data)), 300)
 			}
+			ae.Msg = redact(ae.Msg)
 			return nil, "", ae
 		}
 	}
@@ -896,6 +926,7 @@ func (c *Client) multipartWithToken(path string, fields map[string]string, fileF
 	}
 	req.Header.Set("Authorization", "Bearer "+token)
 	req.Header.Set("Content-Type", mw.FormDataContentType())
+	req, redact := netproxy.Track(req)
 	resp, err := c.httpClient.Do(req)
 	if err != nil {
 		return nil, &netError{err: err}
@@ -915,9 +946,10 @@ func (c *Client) multipartWithToken(path string, fields map[string]string, fileF
 			ae.Code, ae.Msg = r.Code, r.Msg
 		}
 		if ae.Msg == "" {
-			ae.Msg = truncateForLog(string(respData), 300)
+			ae.Msg = truncateForLog(redact(string(respData)), 300)
 		}
-		return respData, ae
+		ae.Msg = redact(ae.Msg)
+		return []byte(redact(string(respData))), ae
 	}
 	return respData, nil
 }

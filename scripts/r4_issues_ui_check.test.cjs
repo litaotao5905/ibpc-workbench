@@ -269,10 +269,10 @@ test('20261119089: New conversation dispatch activates waiting card across 0-mes
 });
 
 test('HTML & CSS wiring and cache-bust version tags', () => {
-  assert.match(html, /\/style\.css\?v=20261127ws2/);
-  assert.match(html, /\/app\.js\?v=20261127ws2/);
-  assert.match(html, /\/local-workspace\.js\?v=20261127ws2/);
-  assert.match(html, /\/file-preview\.js\?v=20261127ws2/);
+  assert.match(html, /\/style\.css\?v=20261127ws7/);
+  assert.match(html, /\/app\.js\?v=20261127ws5/);
+  assert.match(html, /\/local-workspace\.js\?v=20261127ws7/);
+  assert.match(html, /\/file-preview\.js\?v=20261127ws5/);
   assert.match(html, /\/insights\.js\?v=20261125v7/);
   for (const id of ['glStatusTabs', 'glBtnFilter', 'glFilterBadge', 'glFilterPop', 'glActiveFilters', 'glAssistWelcome']) {
     assert.ok(html.includes(`id="${id}"`), `missing #${id} in web/index.html`);
@@ -283,7 +283,7 @@ test('HTML & CSS wiring and cache-bust version tags', () => {
   assert.match(app, /who\.textContent = role === 'user' \? .* : '提单助手'/);
   assert.match(app, /sum\.textContent = '提单助手思考过程'/);
   assert.match(app, /details\.open = false/);
-  assert.match(app, /if \(event\.key === 'Enter' && !event\.shiftKey && !event\.isComposing\)/);
+  assert.match(app, /bindSendOnEnter\(document\.getElementById\('glAssistText'\), glAssistEdit\)/);
   assert.equal(html.includes('data-empty-hint='), false);
 });
 
@@ -411,10 +411,13 @@ test('20261124114: conversation list keeps unknown owners and their default avat
 
 test('20261124115: personal project workspace shares changes across both entry points', async () => {
   assert.match(html, /data-pc-tab="workspace">我的工作区<\/button>/);
-  assert.match(html, /id="pcSubWorkspace"/);
-  assert.match(html, /我的项目工作区<\/h4>\s*<div class="ws-section-actions">\s*<button[^>]*id="pcWorkspaceAdd"[^>]*>[^<]+<\/button>\s*<button[^>]*id="pcLocalWorkspaceAdd">＋ 关联本地目录<\/button>/);
-  assert.match(html, /id="pcWorkspacePersonal"[^>]*><\/div>\s*<div id="pcLocalWorkspace"><\/div>/);
-  assert.doesNotMatch(html, /我的本地工作区/);
+  const workspaceSections = html.slice(html.indexOf('id="pcSubWorkspace"'), html.indexOf('id="pcSubComm"'))
+    .match(/<section class="ws-section">[\s\S]*?<\/section>/g);
+  assert.equal(workspaceSections.length, 3);
+  assert.match(workspaceSections[0], /项目默认工作区<\/h4>[\s\S]*id="pcWorkspaceGlobal"/);
+  assert.match(workspaceSections[1], /我的项目工作区<\/h4>[\s\S]*id="pcWorkspaceAdd">＋ 关联工作区<\/button>[\s\S]*本项目所有会话共享[\s\S]*id="pcWorkspacePersonal"/);
+  assert.doesNotMatch(workspaceSections[1], /pcLocalWorkspace|pcLocalBridgeStatus|pcWorkspaceEmpty/);
+  assert.match(workspaceSections[2], /我的本地工作区（仅当前电脑）<\/h4>\s*<button[^>]*id="pcLocalWorkspaceAdd">＋ 关联本地目录<\/button>\s*<\/div>\s*<div id="pcLocalBridgeStatus" class="local-ws-status-line" aria-live="polite"><\/div>\s*<div id="pcLocalWorkspace"><\/div>/);
   const folder = { name: '我的目录', source: 'drive', kind: 'folder', token: 'folder_personal', url: 'https://example.feishu.cn/drive/folder/folder_personal' };
   const file = { name: '我的文档', source: 'drive', kind: 'file', token: 'file_personal', url: 'https://example.feishu.cn/docx/file_personal' };
   const defaults = { ...folder, id: 'global1', name: '项目共享目录', token: 'folder_shared', is_global: true };
@@ -425,7 +428,7 @@ test('20261124115: personal project workspace shares changes across both entry p
   const listeners = {};
   const toasts = [];
   const node = () => ({ innerHTML: '', classList: { toggle() {} }, querySelector: () => null });
-  const nodes = Object.fromEntries(['workspacePanel', 'wsPicker', 'pcSubWorkspace', 'pcWorkspaceGlobal', 'pcWorkspacePersonal', 'pcWorkspaceAdd', 'pcLocalWorkspaceAdd', 'pcWorkspaceEmpty', 'pcLocalWorkspace', 'projectLocalWorkspace', 'projectWorkspaceEmpty'].map(id => [id, node()]));
+  const nodes = Object.fromEntries(['workspacePanel', 'wsPicker', 'pcSubWorkspace', 'pcWorkspaceGlobal', 'pcWorkspacePersonal', 'pcLocalBridgeStatus', 'pcWorkspaceAdd', 'pcLocalWorkspaceAdd', 'pcLocalWorkspace', 'projectLocalWorkspace', 'projectWorkspaceEmpty'].map(id => [id, node()]));
   const linkForm = { elements: { url: { value: '' } }, querySelector: () => null };
   nodes.wsPicker.querySelector = selector => selector === '[data-ws-link-form]' ? linkForm : null;
   nodes.pcWorkspaceAdd.addEventListener = (type, fn) => { listeners.addWorkspace = fn; };
@@ -439,7 +442,7 @@ test('20261124115: personal project workspace shares changes across both entry p
     localWorkspace: {
       mount(box, pid, options) {
         mounts.set(box, { pid, ...options });
-        options.onStateChange(localEmpty[pid]);
+        options.onStateChange?.(localEmpty[pid]);
       },
       associate(pid) { associations.push(pid); },
     },
@@ -500,7 +503,8 @@ test('20261124115: personal project workspace shares changes across both entry p
   ctx.renderWorkspace();
   await flush();
   assert.match(panel.innerHTML, /项目默认工作区[\s\S]*我的项目工作区[\s\S]*本项目所有会话共享[\s\S]*本会话/);
-  assert.equal((panel.innerHTML.match(/>项目共享目录<\/a>/g) || []).length, 1);
+  assert.equal((panel.innerHTML.match(/ws-name-toggle"[^>]*>项目共享目录<\/span>/g) || []).length, 1);
+  assert.match(panel.innerHTML, /class="ws-act ws-ext"[^>]*aria-label="在飞书打开 项目共享目录"/);
   assert.match(panel.innerHTML, /data-ws-add="item:dev:r1"/);
   assert.match(panel.innerHTML, /data-ws-add="item:lst1:r2"/);
   assert.match(panel.innerHTML, /data-ws-add="conv:c1"/);
@@ -525,11 +529,10 @@ test('20261124115: personal project workspace shares changes across both entry p
   assert.match(nodes.pcWorkspaceGlobal.innerHTML, /暂无项目默认工作区/);
   const personalMount = mounts.get(nodes.pcLocalWorkspace);
   assert.equal(personalMount.mode, 'personal');
+  assert.equal(personalMount.statusBox, nodes.pcLocalBridgeStatus);
   assert.equal(personalMount.pid, 'b');
-  assert.equal(nodes.pcWorkspaceEmpty.hidden, false);
-  personalMount.onStateChange(false);
-  assert.equal(nodes.pcWorkspaceEmpty.hidden, true);
-  personalMount.onStateChange(true);
+  assert.match(nodes.pcWorkspacePersonal.innerHTML, /暂无个人关联。点击「＋ 关联工作区」添加。/);
+  assert.equal(nodes.pcLocalWorkspaceAdd.disabled, false);
   listeners.addLocal();
   assert.deepEqual(associations, ['b']);
   listeners.addWorkspace();
@@ -541,8 +544,8 @@ test('20261124115: personal project workspace shares changes across both entry p
   }
   assert.equal(ws.picker.scope, 'pc-project:b', 'picker remains open for consecutive selections');
   assert.match(nodes.pcWorkspacePersonal.innerHTML, /href="https:\/\/example\.feishu\.cn\/docx\/file_personal"/);
-  assert.match(nodes.pcWorkspacePersonal.innerHTML, /ws-loc-cloud">云端<\/span><button[^>]*>移除<\/button>/);
-  assert.equal(nodes.pcWorkspaceEmpty.hidden, true);
+  assert.match(nodes.pcWorkspacePersonal.innerHTML, /<button[^>]*data-ws-del-scope="project"[^>]*>移除<\/button>/);
+  assert.doesNotMatch(nodes.pcWorkspacePersonal.innerHTML, /ws-loc-cloud|云端|暂无个人关联/);
   assert.equal(personal.b.length, 2);
   assert.doesNotMatch(panel.innerHTML, /file_personal/);
 

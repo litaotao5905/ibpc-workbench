@@ -268,25 +268,30 @@ type Conversation struct {
 	RemoteLatestAt    time.Time `json:"remote_latest_at,omitzero"`      // 该消息的创建时间
 	HistoryPending    bool      `json:"history_pending,omitempty"`      // 已收到事件，尚待补齐话题历史
 	HistoryCursorMS   int64     `json:"history_cursor_ms,omitempty"`    // 最近成功拉到的话题历史时间，事件不会推进此游标
+
+	// Archived / ArchivedAt 只读视图字段：按当前登录人从 ConvArchives 填充，不入库会话本体
+	Archived   bool  `json:"archived,omitempty"`
+	ArchivedAt int64 `json:"archived_at,omitempty"` // 归档时间（Unix 毫秒）；未归档为 0
 }
 
 // Message 表示会话内的一条对话消息
 type Message struct {
 	SenderID       string    `json:"-"`
-	ID             string    `json:"id"`                      // 消息ID
-	ConversationID string    `json:"conversation_id"`         // 归属会话ID
-	TaskCode       string    `json:"task_code"`               // 冗余开发编号
-	FeishuMsgID    string    `json:"feishu_msg_id,omitempty"` // 飞书平台 Message ID
-	ReplyTo        string    `json:"reply_to,omitempty"`      // 引用回复：被回复消息的飞书 Message ID（话题内 parent_id 且不等于 root_id 时）
-	SenderType     string    `json:"sender_type"`             // user (我) | bot (呆呆鸟) | system (系统通知)
-	SenderName     string    `json:"sender_name"`             // 发送者显示名称
-	SenderAvatar   string    `json:"sender_avatar,omitempty"` // 头像URL或内嵌标识
-	MsgType        string    `json:"msg_type"`                // text | post | interactive
-	Content        string    `json:"content"`                 // 消息文本或 Markdown 渲染内容
-	Thinking       string    `json:"thinking,omitempty"`      // 呆呆鸟的思考过程
-	IsCard         bool      `json:"is_card,omitempty"`       // 是否为交互卡片
-	CardTemplate   string    `json:"card_template,omitempty"` // 卡片颜色模板
-	CreatedAt      time.Time `json:"created_at"`              // 消息产生时间
+	ID             string    `json:"id"`                         // 消息ID
+	ConversationID string    `json:"conversation_id"`            // 归属会话ID
+	TaskCode       string    `json:"task_code"`                  // 冗余开发编号
+	FeishuMsgID    string    `json:"feishu_msg_id,omitempty"`    // 飞书平台 Message ID
+	ReplyTo        string    `json:"reply_to,omitempty"`         // 引用回复：被回复消息的飞书 Message ID（话题内 parent_id 且不等于 root_id 时）
+	SenderType     string    `json:"sender_type"`                // user (我) | bot (呆呆鸟) | system (系统通知)
+	SenderName     string    `json:"sender_name"`                // 发送者显示名称
+	SenderAvatar   string    `json:"sender_avatar,omitempty"`    // 头像URL或内嵌标识
+	MsgType        string    `json:"msg_type"`                   // text | post | interactive
+	Content        string    `json:"content"`                    // 消息文本或 Markdown 渲染内容
+	Thinking       string    `json:"thinking,omitempty"`         // 呆呆鸟的思考过程
+	IsCard         bool      `json:"is_card,omitempty"`          // 是否为交互卡片
+	CardTemplate   string    `json:"card_template,omitempty"`    // 卡片颜色模板
+	MentionOpenIDs []string  `json:"mention_open_ids,omitempty"` // 消息 @ 到的用户 open_id（去重；不含 @所有人）
+	CreatedAt      time.Time `json:"created_at"`                 // 消息产生时间
 }
 
 // DispatchTaskReq 发起开发任务到飞书群话题的请求体
@@ -579,6 +584,7 @@ type Project struct {
 	MembersManaged        bool                    `json:"members_managed,omitempty"`
 	RepoURL               string                  `json:"repo_url,omitempty"`
 	ServerHost            string                  `json:"server_host,omitempty"`
+	DriveCacheProjectID   string                  `json:"drive_cache_project_id,omitempty"`
 	DriveCacheFolderToken string                  `json:"drive_cache_folder_token,omitempty"`
 	DriveCacheFolderURL   string                  `json:"drive_cache_folder_url,omitempty"`
 	BitableSettings       *ProjectBitableSettings `json:"bitable_settings,omitempty"`

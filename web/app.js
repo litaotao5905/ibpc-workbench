@@ -429,41 +429,67 @@ function isFeishuDocLink(href) { return FEISHU_LINK_RE.test(String(href || '').t
 function stripTags(h) { return String(h || '').replace(/<[^>]*>/g, ''); }
 
 let linkTitleTimer = 0;
-let linkTitleBusy = false;
+const linkTitleInFlight = new Map();
+const linkTitleMissCooldown = 30_000;
 function scheduleLinkTitles() {
   clearTimeout(linkTitleTimer);
   linkTitleTimer = setTimeout(resolvePendingLinkTitles, 150);
 }
-async function resolvePendingLinkTitles() {
-  if (linkTitleBusy || !el.messageStream) return;
-  if (!state.linkTitles) state.linkTitles = {};
-  if (!state.linkTitleMiss) state.linkTitleMiss = {};
-  const nodes = Array.from(el.messageStream.querySelectorAll('a.flink[data-flink]'));
-  const need = new Set();
-  nodes.forEach(a => {
-    const u = a.dataset.flink;
-    if (state.linkTitles[u]) { a.textContent = '📄 ' + state.linkTitles[u]; a.classList.remove('flink-pending'); }
-    else if (state.linkTitleMiss[u]) { a.textContent = '📄 飞书链接'; a.classList.remove('flink-pending'); }
-    else need.add(u);
-  });
-  if (!need.size) return;
-  linkTitleBusy = true;
-  const urls = Array.from(need).slice(0, 50);
-  try {
-    const { json } = await apiFetch('/api/link-titles', { method: 'POST', body: JSON.stringify({ urls }) });
-    const got = (json.code === 0 && json.data) || {};
-    urls.forEach(u => { if (got[u]) state.linkTitles[u] = got[u]; else state.linkTitleMiss[u] = true; });
-  } catch (e) {
-    urls.forEach(u => { state.linkTitleMiss[u] = true; });
-  } finally {
-    linkTitleBusy = false;
+function needsLinkTitle(url) {
+  return !!url && !state.linkTitles?.[url] && !(state.linkTitleMiss?.[url] > Date.now());
+}
+function paintMessageLinkTitles() {
+  const need = [];
+  const nodes = el.messageStream?.querySelectorAll('a.flink[data-flink]') || [];
+  for (const a of nodes) {
+    const url = a.dataset.flink;
+    if (needsLinkTitle(url)) {
+      need.push(url);
+      continue;
+    }
+    const label = '📄 ' + (state.linkTitles?.[url] || '飞书链接');
+    if (a.textContent !== label) a.textContent = label;
+    a.classList.remove('flink-pending');
   }
-  // 回写到页面上已有的链接（消息区可能已经重绘，重新取一遍）
-  (el.messageStream ? el.messageStream.querySelectorAll('a.flink[data-flink]') : []).forEach(a => {
-    const u = a.dataset.flink;
-    if (state.linkTitles[u]) { a.textContent = '📄 ' + state.linkTitles[u]; a.classList.remove('flink-pending'); }
-    else if (state.linkTitleMiss[u]) { a.textContent = '📄 飞书链接'; a.classList.remove('flink-pending'); }
-  });
+  return need;
+}
+function requestLinkTitles(candidates) {
+  const urls = [...new Set(candidates)].filter(needsLinkTitle);
+  const waiting = new Set();
+  const fresh = [];
+  for (const url of urls) {
+    const pending = linkTitleInFlight.get(url);
+    if (pending) waiting.add(pending);
+    else if (fresh.length < 50) fresh.push(url);
+  }
+  if (fresh.length) {
+    const pending = Promise.resolve().then(async () => {
+      let titles = {};
+      try {
+        const { json } = await apiFetch('/api/link-titles', { method: 'POST', body: JSON.stringify({ urls: fresh }) });
+        titles = (json.code === 0 && json.data) || {};
+      } catch {
+        // A later refresh can retry the batch after the cooldown.
+      }
+      state.linkTitles ||= {};
+      state.linkTitleMiss ||= {};
+      const retryAt = Date.now() + linkTitleMissCooldown;
+      for (const url of fresh) {
+        if (titles[url]) state.linkTitles[url] = titles[url];
+        if (state.linkTitles[url]) delete state.linkTitleMiss[url];
+        else state.linkTitleMiss[url] = retryAt;
+        linkTitleInFlight.delete(url);
+      }
+      paintMessageLinkTitles();
+      if (WS.tab === 'files' && CF.items.some(f => f.kind === 'link' && titles[f.url])) renderConvFiles();
+    });
+    for (const url of fresh) linkTitleInFlight.set(url, pending);
+    waiting.add(pending);
+  }
+  return Promise.all(waiting);
+}
+function resolvePendingLinkTitles() {
+  return requestLinkTitles(paintMessageLinkTitles());
 }
 
 function setupMarkedRenderer() {
@@ -753,6 +779,16 @@ function installDelegatedHandlers() {
       if (!convId || pinBtn.disabled) return;
       closeConvContextMenu();
       toggleConvPin(convId);
+      return;
+    }
+    const archiveBtn = e.target.closest('#convContextMenu [data-archive-conv]');
+    if (archiveBtn) {
+      e.preventDefault();
+      e.stopPropagation();
+      const convId = archiveBtn.dataset.archiveConv;
+      if (!convId || archiveBtn.disabled) return;
+      closeConvContextMenu();
+      toggleConvArchive(convId);
       return;
     }
     if (!e.target.closest('#convContextMenu')) closeConvContextMenu();
@@ -1105,6 +1141,29 @@ function openMemoryWorkspace() {
 }
 
 // 应用入口
+function bindSendOnEnter(input, send) {
+  if (!input) return;
+  let composing = false;
+  let lastCompositionEnd = null;
+  input.addEventListener('compositionstart', () => {
+    composing = true;
+    lastCompositionEnd = null;
+  });
+  input.addEventListener('compositionend', () => {
+    composing = false;
+    lastCompositionEnd = performance.now();
+  });
+  input.addEventListener('keydown', event => {
+    if (event.key !== 'Enter') return;
+    const justComposed = lastCompositionEnd !== null && performance.now() - lastCompositionEnd <= 80;
+    lastCompositionEnd = null;
+    if (event.isComposing || event.keyCode === 229 || composing) return;
+    if (event.shiftKey) return;
+    event.preventDefault();
+    if (!justComposed) send();
+  });
+}
+
 async function init() {
   setupMarkedRenderer();
   installImageFallback();
@@ -1349,12 +1408,8 @@ function bindEvents() {
   el.chatInput.addEventListener('keydown', (e) => { if (e.key === 'Escape' && state.inputExpanded) { e.preventDefault(); setInputExpanded(false); } });
   window.addEventListener('resize', autoGrowChatInput);
   autoGrowChatInput();
-  el.chatInput.addEventListener('keydown', (e) => {
-    if (e.key === 'Enter' && !e.shiftKey) {
-      e.preventDefault();
-      sendMessage();
-    }
-  });
+  bindSendOnEnter(el.chatInput, sendMessage);
+  observeChatScrollbar(el.messageStream);
 
   // 会话详情侧栏状态选择（真实「开发状态」选项）
   if (el.chatStatusSelect) {
@@ -1386,11 +1441,56 @@ function bindEvents() {
       const tabName = tab.dataset.tab;
       el.btnSaveAllSettings.hidden = !(tabName === 'system' || (tabName === 'projectCfg' && pc.sub === 'dev'));
       if (tabName === 'projectCfg') pcOpen();
+      if (tabName === 'archives') renderArchivesPane();
       if (tabName === 'auth') void loadDevDoc();
       if (tabName === 'system') void loadSystemSettings();
       if (tabName === 'members') loadMembers();
-      if (tab.dataset.tab === 'ai') aiCfgLoad();
+      if (tab.dataset.tab === 'ai') {
+        aiCfgLoad();
+        proxyCfgLoad(false);
+      }
+      if (tab.dataset.tab === 'proxy') proxyCfgLoad(true);
     });
+  });
+  document.getElementById('archivesFilterInput')?.addEventListener('input', () => renderArchivesPane());
+  document.getElementById('archivesSelectAll')?.addEventListener('change', (e) => {
+    document.querySelectorAll('#archivesList [data-archive-check]').forEach((box) => {
+      box.checked = !!e.target.checked;
+    });
+    syncArchivesBatchBtn();
+  });
+  document.getElementById('archivesBatchUnarchive')?.addEventListener('click', () => batchUnarchiveSelected());
+  document.getElementById('archivesList')?.addEventListener('change', (e) => {
+    if (e.target.matches('[data-archive-check]')) syncArchivesBatchBtn();
+  });
+  document.getElementById('archivesList')?.addEventListener('click', async (e) => {
+    const openBtn = e.target.closest('[data-archive-open]');
+    if (openBtn) {
+      e.preventDefault();
+      const id = openBtn.dataset.archiveOpen;
+      if (!id) return;
+      switchView('conversations');
+      await selectConversation(id);
+      return;
+    }
+    const unBtn = e.target.closest('[data-archive-unarchive]');
+    if (unBtn) {
+      e.preventDefault();
+      if (unBtn.disabled) return;
+      const id = unBtn.dataset.archiveUnarchive;
+      if (!id) return;
+      unBtn.disabled = true;
+      try {
+        await setConvArchive(id, false);
+        filterAndRenderConversations();
+        renderArchivesPane();
+        showToast('已取消归档', 'info');
+      } catch (err) {
+        showToast('取消归档失败: ' + (err?.message || '请求失败'), 'error');
+      } finally {
+        unBtn.disabled = false;
+      }
+    }
   });
 
   // 保存所有配置
@@ -1521,7 +1621,7 @@ function switchView(viewName, opts = {}) {
 function applySettingsScope(viewName) {
   const scope = viewName === 'project-settings' ? 'project' : viewName === 'system-settings' ? 'system' : 'personal';
   const labels = {
-    personal: ['个人中心', '飞书个人授权、各项目开发机与 Git、我的提示词和 Skill'],
+    personal: ['个人中心', '飞书个人授权、各项目开发机与 Git、我的提示词和 Skill、已归档会话'],
     project: ['项目管理', '维护项目基本信息、成员、菜单与默认工作区'],
     system: ['系统配置', '飞书企业应用、全局 AI 和工作台账号'],
   };
@@ -3000,14 +3100,20 @@ function openConvContextMenu(convId, x, y) {
   const menu = document.getElementById('convContextMenu');
   const action = document.getElementById('convContextPin');
   const label = document.getElementById('convContextPinLabel');
-  if (!menu || !action || !label || !convId) return;
+  const archiveAction = document.getElementById('convContextArchive');
+  const archiveLabel = document.getElementById('convContextArchiveLabel');
+  if (!menu || !action || !label || !archiveAction || !archiveLabel || !convId) return;
   // Don't trust a stale DOM row or arbitrary IDs. The user must have the
   // conversation in their currently visible, authorized list.
-  if (!(state.conversations || []).some(c => c.id === convId)) return;
+  const conv = (state.conversations || []).find(c => c.id === convId)
+    || (state.allConversations || []).find(c => c.id === convId);
+  if (!conv) return;
   closeConvContextMenu();
   menu.dataset.convId = convId;
   action.dataset.pinConv = convId;
   label.textContent = state.convPins?.[convId] ? '取消置顶' : '置顶会话';
+  archiveAction.dataset.archiveConv = convId;
+  archiveLabel.textContent = conv.archived ? '取消归档' : '归档会话';
   menu.hidden = false;
   menu.style.left = '0px';
   menu.style.top = '0px';
@@ -3123,6 +3229,130 @@ async function toggleConvPin(convId) {
   } catch (err) {
     showToast('置顶失败: ' + err.message, 'error');
   }
+}
+
+function applyArchiveLocal(convId, archived, archivedAt) {
+  const patch = (list) => {
+    (list || []).forEach((c) => {
+      if (c.id === convId) {
+        c.archived = !!archived;
+        c.archived_at = archived ? (archivedAt || Date.now()) : 0;
+      }
+    });
+  };
+  patch(state.allConversations);
+  patch(state.conversations);
+  if (archived && state.convPins && state.convPins[convId]) {
+    const next = { ...state.convPins };
+    delete next[convId];
+    state.convPins = next;
+  }
+}
+
+async function setConvArchive(convId, archived) {
+  const { json } = await apiFetch(`/api/conversations/${encodeURIComponent(convId)}/archive`, {
+    method: 'PUT',
+    body: JSON.stringify({ archived: !!archived }),
+  });
+  if (json.code !== 0) throw new Error(json.msg || '归档失败');
+  applyArchiveLocal(convId, !!archived, json.data?.archived_at || 0);
+  return json.data;
+}
+
+async function toggleConvArchive(convId) {
+  const conv = (state.allConversations || []).find(c => c.id === convId)
+    || (state.conversations || []).find(c => c.id === convId);
+  const archived = !(conv && conv.archived);
+  try {
+    await setConvArchive(convId, archived);
+    filterAndRenderConversations();
+    if (archived && state.selectedConvId === convId) {
+      const next = (state.conversations || []).find(c => c.id !== convId && !c.archived)
+        || (state.allConversations || []).find(c => c.id !== convId && !c.archived);
+      if (next) await selectConversation(next.id);
+      else showNoConversationState();
+    }
+    if (document.getElementById('settingsPaneArchives')?.classList.contains('active')) renderArchivesPane();
+    showToast(archived ? '会话已归档' : '已取消归档', 'info');
+  } catch (err) {
+    showToast('归档失败: ' + err.message, 'error');
+  }
+}
+
+function archivedConversations() {
+  return (state.allConversations || [])
+    .filter(c => c && c.archived)
+    .sort((a, b) => (Number(b.archived_at) || 0) - (Number(a.archived_at) || 0));
+}
+
+function syncArchivesBatchBtn() {
+  const btn = document.getElementById('archivesBatchUnarchive');
+  const boxes = [...document.querySelectorAll('#archivesList [data-archive-check]:checked')];
+  if (btn) btn.disabled = boxes.length === 0;
+  const all = document.getElementById('archivesSelectAll');
+  const total = document.querySelectorAll('#archivesList [data-archive-check]');
+  if (all) {
+    all.disabled = total.length === 0;
+    all.checked = total.length > 0 && boxes.length === total.length;
+    all.indeterminate = boxes.length > 0 && boxes.length < total.length;
+  }
+}
+
+function renderArchivesPane() {
+  const listEl = document.getElementById('archivesList');
+  if (!listEl) return;
+  const q = String(document.getElementById('archivesFilterInput')?.value || '').trim().toLowerCase();
+  let list = archivedConversations();
+  if (q) {
+    list = list.filter((c) => {
+      const title = String(convTitleOf(c) || '').toLowerCase();
+      const codes = convBoundCodes(c).join(' ').toLowerCase();
+      const src = convSourceItems(c).map(srcItemText).join(' ').toLowerCase();
+      return title.includes(q) || codes.includes(q) || src.includes(q) || String(c.id || '').toLowerCase().includes(q);
+    });
+  }
+  if (!list.length) {
+    listEl.innerHTML = `<div class="empty-state-sm"><div class="empty-title">${q ? '没有匹配的已归档会话' : '暂无已归档会话'}</div><div class="empty-desc">在会话列表右键可归档；被 @ 本人时会自动恢复</div></div>`;
+    syncArchivesBatchBtn();
+    return;
+  }
+  listEl.innerHTML = list.map((c) => {
+    const title = escapeHTML(convTitleOf(c));
+    const codes = convBoundCodes(c);
+    const codeText = codes.length ? escapeHTML(codes.join('、')) : '—';
+    const lastAt = escapeHTML(formatTime(c.last_message_at || c.updated_at || c.created_at));
+    const archivedAt = escapeHTML(formatTime(c.archived_at ? new Date(Number(c.archived_at)) : ''));
+    return `<div class="archives-row" data-archive-id="${escapeHTML(c.id)}">
+      <label class="archives-check"><input type="checkbox" data-archive-check="${escapeHTML(c.id)}" /></label>
+      <div class="archives-main">
+        <div class="archives-title" title="${title}">${title}</div>
+        <div class="archives-meta">编号 ${codeText} · 最后消息 ${lastAt} · 归档于 ${archivedAt}</div>
+      </div>
+      <div class="archives-actions">
+        <button type="button" class="btn btn-secondary btn-sm" data-archive-open="${escapeHTML(c.id)}">打开会话</button>
+        <button type="button" class="btn btn-secondary btn-sm" data-archive-unarchive="${escapeHTML(c.id)}">取消归档</button>
+      </div>
+    </div>`;
+  }).join('');
+  syncArchivesBatchBtn();
+}
+
+async function batchUnarchiveSelected() {
+  const ids = [...document.querySelectorAll('#archivesList [data-archive-check]:checked')].map((el) => el.dataset.archiveCheck).filter(Boolean);
+  if (!ids.length) return;
+  let ok = 0;
+  for (const id of ids) {
+    try {
+      await setConvArchive(id, false);
+      ok += 1;
+    } catch (err) {
+      showToast('取消归档失败: ' + err.message, 'error');
+      break;
+    }
+  }
+  filterAndRenderConversations();
+  renderArchivesPane();
+  if (ok) showToast(`已取消归档 ${ok} 个会话`, 'info');
 }
 
 // 会话关联的开发清单条目 record_id（source_items 里 list_id=dev 的条目，按关联顺序）
@@ -4027,6 +4257,9 @@ function filterAndRenderConversations() {
     state.conversations = state.conversations.filter(
       c => convMatchesLocalQuery(c, searchTokens) || !!(state.convSearchHits && state.convSearchHits[c.id])
     );
+  } else {
+    // 主列表默认隐藏已归档；搜索时仍可命中并展示（查看不自动取消归档）
+    state.conversations = state.conversations.filter(c => !c.archived);
   }
   state.conversations = sortConvsDesc(state.conversations);
 
@@ -4035,6 +4268,9 @@ function filterAndRenderConversations() {
   }
 
   renderConversationsList();
+  if (document.getElementById('settingsPaneArchives')?.classList.contains('active')) {
+    renderArchivesPane();
+  }
   const open = currentConv();
   const bindSig = convBindSig(open);
   if (bindSig !== state.openBindSig) renderTaskDetailSidebar();
@@ -4076,7 +4312,7 @@ function renderConversationsList(force = false) {
     state.convFilter, state.selectedConvId, state.selectedTaskId, state.tasks.length,
     state.convSearchQuery, hitEntries,
     Object.keys(state.userAvatars || {}).length, state.userAuth?.avatar_url, state.sessionUser?.avatar_url,
-    state.conversations.map(c => [c.id, convTitleOf(c), (state.convPins || {})[c.id] || 0, c.message_count, c.last_message_at, !!c.has_new, convBindSig(c), c.creator_name, c.creator_avatar]),
+    state.conversations.map(c => [c.id, convTitleOf(c), (state.convPins || {})[c.id] || 0, c.message_count, c.last_message_at, !!c.has_new, !!c.archived, c.archived_at || 0, convBindSig(c), c.creator_name, c.creator_avatar]),
   ]);
   if (!force && sig === state.convListSig) return;
   if (!force && hasSelectionIn(el.convThreadsList)) return;
@@ -4118,6 +4354,7 @@ function renderConversationsList(force = false) {
     // 新消息标记：后端低频检查（只比对话题最新一条消息）得出；当前打开的会话不显示
     const hasNew = !!c.has_new && c.id !== state.selectedConvId;
     const pinned = !!(state.convPins && state.convPins[c.id]);
+    const archived = !!c.archived;
 
     const { ownerName, ownerAvatar } = conversationOwner(c);
     const avatarHTML = avatarImgHTML(ownerAvatar, ownerName, 'thread-avatar-img', 'thread-avatar-fallback', 'div');
@@ -4125,6 +4362,7 @@ function renderConversationsList(force = false) {
     // 第一行红点 + 第二行「新消息」徽章（仅有新消息且非当前打开的会话）
     const unreadDotHTML = hasNew ? `<span class="thread-unread-dot" title="有新消息"></span>` : '';
     const newReplyBadgeHTML = hasNew ? `<span class="pill-new-reply">新消息</span>` : '';
+    const archivedMarkHTML = archived ? '<span class="thread-archived-mark" title="已归档">已归档</span>' : '';
 
     // 消息数（真实字段）
     const msgCount = Number(c.message_count) || 0;
@@ -4155,7 +4393,7 @@ function renderConversationsList(force = false) {
       ? `<div class="thread-search-snippet" title="${escapeHTML(bodyHit.snippet)}">命中 ${Number(bodyHit.match_count) || 1} 条消息：${highlightSearchHTML(bodyHit.snippet, searchTokens)}</div>`
       : '';
     return `
-      <div class="thread-item ${isActive}${hasNew ? ' has-new' : ''}${pinned ? ' is-pinned' : ''}" data-id="${escapeHTML(c.id)}" data-conv-id="${escapeHTML(c.id)}" role="button" tabindex="0" aria-label="${escapeHTML(rawTitle)}，右键或长按显示会话操作">
+      <div class="thread-item ${isActive}${hasNew ? ' has-new' : ''}${pinned ? ' is-pinned' : ''}${archived ? ' is-archived' : ''}" data-id="${escapeHTML(c.id)}" data-conv-id="${escapeHTML(c.id)}" role="button" tabindex="0" aria-label="${escapeHTML(rawTitle)}，右键或长按显示会话操作">
         <div class="thread-avatar-box">
           ${avatarHTML}
         </div>
@@ -4164,6 +4402,7 @@ function renderConversationsList(force = false) {
             <div class="thread-title-wrap">
               ${unreadDotHTML}
               ${pinned ? '<span class="thread-pinned-mark" title="已置顶">置顶</span>' : ''}
+              ${archivedMarkHTML}
               <span class="thread-title" title="${escapeHTML(rawTitle)}">${titleHTML}</span>
             </div>
           </div>
@@ -4233,6 +4472,16 @@ function setInputExpanded(on) {
   autoGrowChatInput();
   if (el.chatInput && !el.chatInput.disabled) el.chatInput.focus();
 }
+function observeChatScrollbar(stream) {
+  const wrapper = stream.closest('.chat-body-wrapper');
+  const observer = new ResizeObserver(() => {
+    if (!stream.offsetWidth) return;
+    const gutter = (stream.offsetWidth - stream.clientWidth) / 2;
+    wrapper.style.setProperty('--chat-scroll-gutter', gutter + 'px');
+  });
+  observer.observe(stream);
+}
+
 function autoGrowChatInput() {
   const ta = el.chatInput;
   if (!ta) return;
@@ -5131,7 +5380,7 @@ const COMM_CHECK = '<svg width="14" height="14" viewBox="0 0 24 24" fill="none" 
 const COMM_DOC = '<svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M14 2H6a2 2 0 0 0-2 2v16a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2V8z"/><polyline points="14 2 14 8 20 8"/></svg>';
 const COMM_REFRESH = '<svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><polyline points="23 4 23 10 17 10"/><polyline points="1 20 1 14 7 14"/><path d="M3.51 9a9 9 0 0 1 14.85-3.36L23 10M1 14l4.64 4.36A9 9 0 0 0 20.49 15"/></svg>';
 const COMM_CARET = '<svg class="comm-caret" width="12" height="12" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><polyline points="6 9 12 15 18 9"/></svg>';
-const commChat = { filesOnly: false, request: 0, listRequest: 0, chats: [], menu: '', forceBottom: false, pinnedBottom: false };
+const commChat = { filesOnly: false, request: 0, listRequest: 0, chats: [], menu: '', forceTop: false, pinnedTop: false };
 try { commChat.filesOnly = localStorage.getItem(COMM_FILES_ONLY_KEY) === '1'; } catch (e) { /* 忽略 */ }
 
 function commUnreadLabel(n) {
@@ -5185,19 +5434,12 @@ function decorateCommMentions(html) {
       name => '<span class="comm-at">' + name + '</span>');
   }).join('');
 }
-function commChronological(messages) {
+function commNewestFirst(messages) {
   return (messages || []).slice().sort((a, b) => {
-    const delta = (Date.parse(a.created_at) || 0) - (Date.parse(b.created_at) || 0);
+    const delta = (Date.parse(b.created_at) || 0) - (Date.parse(a.created_at) || 0);
     if (delta) return delta;
-    return String(a.message_id || '').localeCompare(String(b.message_id || ''));
+    return String(b.message_id || '').localeCompare(String(a.message_id || ''));
   });
-}
-function commBurst(prev, msg) {
-  if (!prev || commIsSystem(prev) || commIsSystem(msg)) return false;
-  const key = item => item.sender_id || item.sender_name || '';
-  if (!key(prev) || key(prev) !== key(msg)) return false;
-  const dt = Date.parse(msg.created_at) - Date.parse(prev.created_at);
-  return Number.isFinite(dt) && dt >= 0 && dt <= 2 * 60 * 1000;
 }
 function commFileTone(type) {
   if (type === 'pdf') return 'pdf';
@@ -5222,7 +5464,7 @@ function resetCommChats() {
 function selectCommChat(chatId) {
   Object.assign(commChat, {
     request: commChat.request + 1, chatId, messages: [], attachments: [], cursor: '',
-    hasMore: false, loading: false, eventPending: false, error: '', forceBottom: true, readMessageID: '', readPending: null,
+    hasMore: false, loading: false, eventPending: false, error: '', forceTop: true, hasNew: false, readMessageID: '', readPending: null,
   });
   renderCommChats();
 }
@@ -5247,7 +5489,7 @@ function commIsOpen() {
     !!panel && !panel.hidden && (!panel.getClientRects || panel.getClientRects().length > 0);
 }
 
-async function loadCommChats(refresh = false, background = false) {
+async function loadCommChats(refresh = false, background = false, resetScroll = refresh && !background) {
   if (!state.sessionUser || !state.currentProject) return;
   const projectId = currentEventProjectID();
   if (commChat.projectId !== projectId) resetCommChats();
@@ -5268,7 +5510,7 @@ async function loadCommChats(refresh = false, background = false) {
     applyCommChatList(json.data || []);
     commChat.listLoading = false;
     if (commTabActive() && commChat.chatId) {
-      await loadCommChatMessages({ replace: !background && !refresh });
+      await loadCommChatMessages({ replace: resetScroll || (!background && !refresh) });
     }
   } catch (err) {
     if (!active() || (background && (!err.needAuth || !commTabActive()))) return;
@@ -5295,9 +5537,8 @@ async function loadCommChatMessages({ cursor = '', refresh = false, replace = fa
   const current = (commChat.chats || []).find(c => c.chat_id === chatId);
   if (!chatId || current?.in_chat === false || projectId !== currentEventProjectID() || (commChat.loading && !replace)) return;
   const older = Boolean(cursor) && !replace;
-  if (replace) commChat.forceBottom = true;
-  const previous = document.getElementById('commStream');
-  const snapshot = older && previous ? { height: previous.scrollHeight, top: previous.scrollTop } : null;
+  if (replace) commChat.forceTop = true;
+  const knownIDs = new Set((commChat.messages || []).map(msg => msg.message_id));
   const request = ++commChat.request;
   const active = () => request === commChat.request && projectId === currentEventProjectID() && chatId === commChat.chatId;
   commChat.loading = true;
@@ -5310,6 +5551,7 @@ async function loadCommChatMessages({ cursor = '', refresh = false, replace = fa
     if (!active()) return;
     if (status === 403 || status === 404 || status === 503) {
       commChat.messages = [];
+      commChat.hasNew = false;
       commChat.cursor = '';
       commChat.hasMore = false;
       commChat.eventPending = false;
@@ -5326,7 +5568,13 @@ async function loadCommChatMessages({ cursor = '', refresh = false, replace = fa
     if (json.code !== 0) throw commRequestError(json, '读取沟通群消息失败');
     const chat = commChat.chats.find(item => item.chat_id === chatId);
     if (chat && Number.isFinite(json.data.unread)) chat.unread = json.data.unread;
-    commChat.messages = json.data.messages || [];
+    const messages = json.data.messages || [];
+    if (replace) commChat.forceTop = true;
+    if (!replace && !older && knownIDs.size &&
+        messages.some(msg => msg.message_id && !knownIDs.has(msg.message_id) && (!filesOnly || msg.files?.length))) {
+      commChat.hasNew = true;
+    }
+    commChat.messages = messages;
     commChat.cursor = json.data.next_cursor || '';
     commChat.hasMore = !!json.data.has_more;
   } catch (err) {
@@ -5337,9 +5585,7 @@ async function loadCommChatMessages({ cursor = '', refresh = false, replace = fa
   } finally {
     if (active()) {
       commChat.loading = false;
-      commChat.restoreOlder = snapshot;
       renderCommChats();
-      commChat.restoreOlder = null;
       if (!commChat.error) void markCommChatRead();
       if (commChat.eventPending) {
         commChat.eventPending = false;
@@ -5350,11 +5596,11 @@ async function loadCommChatMessages({ cursor = '', refresh = false, replace = fa
 }
 
 async function markCommChatRead() {
-  if (!commIsOpen() || !commChat.pinnedBottom || commChat.filesOnly || commChat.loading) return;
+  if (!commIsOpen() || !commChat.pinnedTop || commChat.filesOnly || commChat.loading) return;
   const { projectId, chatId } = commChat;
   const chat = commChat.chats.find(c => c.chat_id === chatId);
   if (!chat || chat.in_chat === false) return;
-  const id = commChronological(commChat.messages).at(-1)?.message_id;
+  const id = commNewestFirst(commChat.messages)[0]?.message_id;
   if (!id || commChat.readPending?.id === id || (commChat.readMessageID === id && !chat.unread)) return;
   const pending = { id };
   commChat.readPending = pending;
@@ -5364,7 +5610,7 @@ async function markCommChatRead() {
     });
     if (json.code !== 0 || commChat.readPending !== pending || commChat.projectId !== projectId || commChat.chatId !== chatId) return;
     const current = commChat.chats.find(c => c.chat_id === chatId);
-    if (current && commChronological(commChat.messages).at(-1)?.message_id === id) {
+    if (current && commNewestFirst(commChat.messages)[0]?.message_id === id) {
       commChat.readMessageID = id;
       current.unread = json.data.unread;
       renderCommChats();
@@ -5550,8 +5796,9 @@ function commAvatarHTML(msg) {
   return `<span class="comm-avatar comm-avatar-fallback" aria-hidden="true">${escapeHTML(Array.from(name)[0] || '群')}</span>`;
 }
 
-function commMessageHTML(msg, showHead) {
-  if (commIsSystem(msg)) return `<div class="comm-system">${escapeHTML(commDisplayText(msg)).replace(/\n/g, '<br>')}</div>`;
+function commMessageHTML(msg) {
+  const id = escapeHTML(msg.message_id || '');
+  if (commIsSystem(msg)) return `<div class="comm-system" data-comm-message-id="${id}">${escapeHTML(commDisplayText(msg)).replace(/\n/g, '<br>')}</div>`;
   const name = msg.sender_name || '飞书成员';
   let text = commTextWithoutFiles(commDisplayText(msg), msg.files);
   if (commChat.filesOnly) text = '';
@@ -5561,8 +5808,8 @@ function commMessageHTML(msg, showHead) {
     escapeHTML(parent ? (parent.sender_name || '飞书成员') + ': ' + (summary || '消息') : '回复了一条消息') + '</div>' : '';
   const body = text ? `<div class="comm-text">${decorateCommMentions(renderMarkdown(text))}</div>` : '';
   const files = msg.files?.length ? `<ul class="comm-files">${msg.files.map(commAttachmentHTML).join('')}</ul>` : '';
-  const head = showHead ? `<div class="comm-meta"><span class="comm-name">${escapeHTML(name)}</span><time datetime="${escapeHTML(msg.created_at || '')}">${escapeHTML(formatTime(msg.created_at))}</time></div>` : '';
-  return `<article class="comm-row${showHead ? '' : ' is-follow'}">${showHead ? commAvatarHTML(msg) : '<span class="comm-follow-gap"></span>'}<div class="comm-main">${head}${quote}${body}${files}</div></article>`;
+  const head = `<div class="comm-meta"><span class="comm-name">${escapeHTML(name)}</span><time datetime="${escapeHTML(msg.created_at || '')}">${escapeHTML(formatTime(msg.created_at))}</time></div>`;
+  return `<article class="comm-row" data-comm-message-id="${id}">${commAvatarHTML(msg)}<div class="comm-main">${head}${quote}${body}${files}</div></article>`;
 }
 
 function commMenuHTML(chats, chatId) {
@@ -5589,10 +5836,14 @@ function renderCommChats() {
   if (!panel) return;
   const { chats = [], chatId, filesOnly, loading, listLoading, error } = commChat;
   const current = chats.find(chat => chat.chat_id === chatId);
-  const visible = commChronological(filesOnly ? (commChat.messages || []).filter(msg => msg.files?.length) : commChat.messages);
-  const previous = typeof panel.querySelector === 'function' ? panel.querySelector('.comm-stream') : null;
-  const distance = previous ? previous.scrollHeight - previous.scrollTop - previous.clientHeight : 0;
-  const stick = commChat.forceBottom || !previous || distance <= 2;
+  const visible = commNewestFirst(filesOnly ? (commChat.messages || []).filter(msg => msg.files?.length) : commChat.messages);
+  const previous = panel.querySelector?.('.comm-stream');
+  const top = previous?.scrollTop || 0;
+  const stick = commChat.forceTop || top <= 2;
+  const anchor = stick || !previous?.querySelectorAll ? null : Array.from(previous.querySelectorAll('[data-comm-message-id]'))
+    .find(row => row.dataset.commMessageId && row.offsetTop + row.offsetHeight > top);
+  const anchorOffset = anchor ? anchor.offsetTop - top : 0;
+  if (stick) commChat.hasNew = false;
   const title = current ? (current.name || current.chat_id) : (chats.length ? '选择沟通群' : '沟通群');
   const other = commUnreadLabel(commOtherUnread());
   const head = `<div class="comm-head"><button type="button" class="comm-switch" data-comm-switch aria-haspopup="menu" aria-expanded="${commChat.menu === 'switch'}"><span class="comm-switch-name">${escapeHTML(title)}</span>${COMM_CARET}</button>${other ? `<span class="comm-other-unread">${other}</span>` : ''}<button type="button" class="comm-icon-btn${filesOnly ? ' is-on' : ''}" data-comm-files aria-pressed="${filesOnly ? 'true' : 'false'}" aria-label="仅查看文件" title="仅查看文件">${COMM_DOC}</button><button type="button" class="comm-icon-btn${listLoading || loading ? ' is-spin' : ''}" data-comm-refresh ${listLoading ? 'disabled' : ''} aria-label="刷新" title="刷新">${COMM_REFRESH}</button></div>`;
@@ -5604,20 +5855,15 @@ function renderCommChats() {
   else if (!chatId) body = '<div class="cf-empty">从上方选择一个沟通群</div>';
   else if (current && current.in_chat === false) body = '<div class="cf-empty">你已不在该群</div>';
   else if (!visible.length) body = `<div class="cf-empty">${filesOnly ? '已加载的消息中暂无文件' : '这个沟通群还没有消息'}</div>`;
-  else {
-    let prev = null;
-    body = visible.map(msg => {
-      const showHead = !commBurst(prev, msg);
-      prev = msg;
-      return commMessageHTML(msg, showHead);
-    }).join('');
-  }
+  else body = visible.map(commMessageHTML).join('');
   const older = commChat.hasMore && chatId && current?.in_chat !== false
-    ? '<button class="comm-more" type="button" data-comm-more>更早的消息</button>' : '';
+    ? '<button class="comm-more" type="button" data-comm-more>加载更早消息</button>' : '';
+  const notice = '<button class="comm-new" type="button" data-comm-new' +
+    (commChat.hasNew ? '' : ' hidden') + '>有新消息 · 回到顶部</button>';
   const searchInput = panel.querySelector?.('[data-comm-search]');
   const searchFocused = searchInput && document.activeElement === searchInput;
   const selection = searchFocused ? [searchInput.selectionStart, searchInput.selectionEnd] : null;
-  panel.innerHTML = head + commMenuHTML(chats, chatId) + `<div class="comm-stream" id="commStream">${older}${body}</div>`;
+  panel.innerHTML = head + commMenuHTML(chats, chatId) + notice + `<div class="comm-stream" id="commStream">${body}${older}</div>`;
   const newSearchInput = panel.querySelector?.('[data-comm-search]');
   if (searchInput && newSearchInput) {
     newSearchInput.replaceWith(searchInput);
@@ -5626,35 +5872,41 @@ function renderCommChats() {
       searchInput.setSelectionRange(...selection);
     }
   }
-  const next = typeof panel.querySelector === 'function' ? panel.querySelector('.comm-stream') : null;
-  commChat.pinnedBottom = false;
+  const next = panel.querySelector?.('.comm-stream');
+  commChat.pinnedTop = false;
   if (next) {
-    commChat.holdScroll = true;
-    if (commChat.restoreOlder) next.scrollTop = Math.max(0, next.scrollHeight - commChat.restoreOlder.height + commChat.restoreOlder.top);
-    else if (stick) next.scrollTop = next.scrollHeight;
-    else if (previous) next.scrollTop = previous.scrollTop;
-    commChat.pinnedBottom = visible.length > 0 && commAtBottom(next);
-    next.addEventListener('scroll', onCommScroll);
-    const release = () => { commChat.holdScroll = false; };
-    if (typeof setTimeout === 'function') setTimeout(release, 0);
-    else release();
+    const restored = anchor && Array.from(next.querySelectorAll('[data-comm-message-id]'))
+      .find(row => row.dataset.commMessageId === anchor.dataset.commMessageId);
+    next.scrollTop = stick ? 0 : (restored ? restored.offsetTop - anchorOffset : top);
+    commChat.pinnedTop = next.scrollTop <= 2;
+    let lastTop = next.scrollTop;
+    next.addEventListener('scroll', event => {
+      if (next.scrollTop === lastTop) return;
+      lastTop = next.scrollTop;
+      onCommScroll(event);
+    });
   }
-  if (stick && visible.length) commChat.forceBottom = false;
+  commChat.forceTop = false;
   renderCommUnreadBadge();
 }
 
-function commAtBottom(stream) {
-  return stream.scrollHeight - stream.scrollTop - stream.clientHeight <= 2;
+function clearCommNewMessages() {
+  commChat.hasNew = false;
+  const notice = document.getElementById('commPanel')?.querySelector?.('[data-comm-new]');
+  if (notice) notice.hidden = true;
 }
 
 function onCommScroll(event) {
-  if (commChat.holdScroll) return;
   const stream = event.currentTarget;
-  if (!stream) return;
-  const atBottom = commAtBottom(stream);
-  commChat.pinnedBottom = atBottom;
-  if (atBottom && !commChat.filesOnly) void markCommChatRead();
-  if (stream.scrollTop < 48 && commChat.hasMore && !commChat.loading) void loadCommChatMessages({ cursor: commChat.cursor });
+  commChat.pinnedTop = stream.scrollTop <= 2;
+  if (commChat.pinnedTop) {
+    clearCommNewMessages();
+    void markCommChatRead();
+  }
+  if (stream.scrollTop > 0 && stream.scrollHeight - stream.scrollTop - stream.clientHeight <= 48 &&
+      commChat.hasMore && commChat.cursor && !commChat.loading && !commChat.error) {
+    void loadCommChatMessages({ cursor: commChat.cursor });
+  }
 }
 
 async function addCommChatAttachment(file) {
@@ -5743,8 +5995,16 @@ function installCommChatHandlers() {
     if (commClosest(event.target, '[data-comm-files]')) {
       commChat.filesOnly = !commChat.filesOnly;
       try { localStorage.setItem(COMM_FILES_ONLY_KEY, commChat.filesOnly ? '1' : '0'); } catch (e) { /* 忽略 */ }
-      commChat.forceBottom = true;
+      commChat.forceTop = true;
       void loadCommChatMessages({ replace: true });
+      return;
+    }
+    if (commClosest(event.target, '[data-comm-new]')) {
+      const stream = panel.querySelector('.comm-stream');
+      stream.scrollTop = 0;
+      commChat.pinnedTop = true;
+      clearCommNewMessages();
+      void markCommChatRead();
       return;
     }
     const file = fileFor(event.target);
@@ -5850,27 +6110,17 @@ async function loadConvFiles(convId) {
   CF.loading = false;
   if (!json || json.code !== 0 || !Array.isArray(json.data)) { if (WS.tab === 'files') renderConvFiles(); return; }
   const sig = JSON.stringify(json.data.map(f => [f.kind, f.url, f.message_id, f.created_at, f.name]));
-  if (sig === CF.sig) return;
-  CF.sig = sig;
-  CF.items = json.data;
-  updateFilesTabCount();
-  if (WS.tab === 'files') renderConvFiles();
+  if (sig !== CF.sig) {
+    CF.sig = sig;
+    CF.items = json.data;
+    updateFilesTabCount();
+    if (WS.tab === 'files') renderConvFiles();
+  }
   resolveFileLinkTitles();
 }
 
-async function resolveFileLinkTitles() {
-  if (!state.linkTitles) state.linkTitles = {};
-  if (!state.linkTitleMiss) state.linkTitleMiss = {};
-  const urls = CF.items.filter(f => f.kind === 'link' && !state.linkTitles[f.url] && !state.linkTitleMiss[f.url]).map(f => f.url).slice(0, 50);
-  if (!urls.length) return;
-  try {
-    const { json } = await apiFetch('/api/link-titles', { method: 'POST', body: JSON.stringify({ urls }) });
-    const got = (json.code === 0 && json.data) || {};
-    urls.forEach(u => { if (got[u]) state.linkTitles[u] = got[u]; else state.linkTitleMiss[u] = true; });
-  } catch (e) {
-    urls.forEach(u => { state.linkTitleMiss[u] = true; });
-  }
-  if (WS.tab === 'files') renderConvFiles();
+function resolveFileLinkTitles() {
+  return requestLinkTitles(CF.items.filter(f => f.kind === 'link').map(f => f.url));
 }
 
 function renderConvFiles() {
@@ -6071,7 +6321,16 @@ function wsRowsHTML(ctx, nodes, depth, opts) {
     const arrow = isExpandable
       ? `<span class="ws-arrow" data-ws-toggle="${escapeHTML(key)}">${open ? '▾' : '▸'}</span>`
       : '<span class="ws-arrow ws-arrow-empty"></span>';
-    const label = wsLinkLabel(n);
+    const name = escapeHTML(n.name);
+    const ico = isExpandable
+      ? `<span class="ws-ico" data-ws-toggle="${escapeHTML(key)}">${wsIcon(n)}</span>`
+      : `<span class="ws-ico">${wsIcon(n)}</span>`;
+    const label = isExpandable
+      ? `<span class="ws-name ws-name-toggle" role="button" tabindex="0" data-ws-toggle="${escapeHTML(key)}" title="${name}">${name}</span>`
+      : wsLinkLabel(n);
+    const ext = (!opts.pick && isExpandable && n.url && isSafeUrl(n.url))
+      ? `<a class="ws-act ws-ext" href="${escapeHTML(n.url)}" target="_blank" rel="noopener noreferrer" aria-label="在飞书打开 ${name}" title="在飞书打开">↗</a>`
+      : '';
     const act = opts.pick
       ? `<button type="button" class="ws-act" data-ws-pick="${escapeHTML(key)}"${opts.saving ? ' disabled' : ''}>选择</button>`
       : (opts.removeId ? `<button type="button" class="ws-act ws-del" data-ws-del="${escapeHTML(opts.removeId)}" data-ws-del-scope="${escapeHTML(opts.scope)}" aria-label="取消关联 ${escapeHTML(n.name)}" title="取消关联">×</button>` : (opts.isGlobal ? wsGlobalTag() : ''));
@@ -6080,7 +6339,7 @@ function wsRowsHTML(ctx, nodes, depth, opts) {
     const busyBadge = busyInfo?.count > 0
       ? `<span class="ws-row-status" role="status"><span class="ws-mini-spin" aria-hidden="true"></span><span>${escapeHTML(busyInfo.label || '放入中…')}</span></span>`
       : '';
-    let html = `<div class="ws-row${busyInfo?.count > 0 ? ' is-busy' : ''}"${dragAttr} style="padding-left:${6 + depth * 14}px" data-ws-node="${escapeHTML(key)}">${arrow}<span class="ws-ico">${wsIcon(n)}</span>${label}${busyBadge}${depth === 0 && opts.scope === 'project' ? wsCloudTag() : ''}${act}</div>`;
+    let html = `<div class="ws-row${busyInfo?.count > 0 ? ' is-busy' : ''}"${dragAttr} style="padding-left:${6 + depth * 14}px" data-ws-node="${escapeHTML(key)}">${arrow}${ico}${label}${busyBadge}${ext}${depth === 0 && opts.scope === 'project' ? wsCloudTag() : ''}${act}</div>`;
     if (open && isExpandable) {
       const k = WS.kids[key];
       if (!k || k.loading && !k.items.length) html += `<div class="ws-hint" style="padding-left:${24 + depth * 14}px">加载中…</div>`;
@@ -6505,6 +6764,7 @@ function installWorkspaceHandlers() {
     }
     const more = e.target.closest('[data-ws-more]');
     if (more) { const key = more.dataset.wsMore; const n = WS.nodes[key] || (WS.picker ? wsPickerRootNode(WS.picker.src) : null); if (n) wsLoadKids(key, n, true); return; }
+    if (e.target.closest('a')) return;
     const tg = e.target.closest('[data-ws-toggle]');
     if (tg) {
       const key = tg.dataset.wsToggle;
@@ -6516,6 +6776,14 @@ function installWorkspaceHandlers() {
         wsLoadKids(key, n, false, !!page?.err);
       } else wsRefresh();
     }
+  });
+  document.addEventListener('keydown', (e) => {
+    if (e.key !== 'Enter' && e.key !== ' ') return;
+    if (e.target.closest('a')) return;
+    const btn = e.target.closest('[role="button"][data-ws-toggle]');
+    if (!btn) return;
+    e.preventDefault();
+    btn.click();
   });
 }
 
@@ -6840,7 +7108,7 @@ function connectWorkbenchEvents() {
   const align = () => {
     void loadConversationMessages(state.selectedConvId, true, true, false);
     void pollConversationList(true);
-    if (state.currentView === 'conversations' && WS.tab === 'comm') void loadCommChats(true);
+    if (state.currentView === 'conversations' && WS.tab === 'comm') void loadCommChats(true, true);
   };
   source.onopen = align;
   source.onerror = () => {
@@ -9162,7 +9430,8 @@ async function glOpen(id) {
     if (glEditState.draft && glEditState.listId !== id) glCloseEdit({scopeChanged: true});
     gl.manualSync = null; gl.revealRecord = ''; gl.renderedId = ''; gl.renderedSnap = '';
     gl.id = id; gl.data = glHydrateCache(id); gl.search = ''; gl.sel = new Set(); gl.page = 1;
-    gl.statusTab = 'all'; gl.filters = {}; gl.filterLogic = 'and'; gl.filterSearch = '';
+    gl.statusTab = 'all'; gl.filters = {}; gl.filterLogic = 'and';
+    glResetFilterSearch();
     const s = document.getElementById('glSearch'); if (s) s.value = '';
     const pop = document.getElementById('glFilterPop'); if (pop) pop.hidden = true;
   }
@@ -9531,6 +9800,12 @@ function glRenderActiveFilters(d) {
   box.innerHTML = `${logicLabel}${chips}<button type="button" class="btn-link" data-gl-filter-clear>清空筛选</button>`;
 }
 
+function glResetFilterSearch() {
+  gl.filterSearch = '';
+  const input = document.getElementById('glFilterSearchInput');
+  if (input) input.value = '';
+}
+
 function glRenderFilterPop(d) {
   const pop = document.getElementById('glFilterPop');
   if (!pop || pop.hidden) return;
@@ -9548,20 +9823,30 @@ function glRenderFilterPop(d) {
     }).join('')}</div></div>`;
   }).filter(Boolean).join('');
 
-  pop.innerHTML = `
-    <div class="gl-filter-head">
-      <div class="gl-logic-toggle" role="group" aria-label="多字段组合逻辑">
-        <button type="button" class="gl-logic-btn${gl.filterLogic !== 'or' ? ' is-active' : ''}" data-gl-filter-logic="and">交集 (AND)</button>
-        <button type="button" class="gl-logic-btn${gl.filterLogic === 'or' ? ' is-active' : ''}" data-gl-filter-logic="or">并集 (OR)</button>
+  let input = pop.querySelector('#glFilterSearchInput');
+  if (!input) {
+    pop.innerHTML = `
+      <div class="gl-filter-head">
+        <div class="gl-logic-toggle" role="group" aria-label="多字段组合逻辑">
+          <button type="button" class="gl-logic-btn" data-gl-filter-logic="and">交集 (AND)</button>
+          <button type="button" class="gl-logic-btn" data-gl-filter-logic="or">并集 (OR)</button>
+        </div>
+        <div style="display:flex;gap:8px;align-items:center">
+          <button type="button" class="btn-link" data-gl-filter-clear hidden>清空全部</button>
+          <button type="button" class="btn-link" data-gl-filter-close>完成</button>
+        </div>
       </div>
-      <div style="display:flex;gap:8px;align-items:center">
-        ${activeCount ? '<button type="button" class="btn-link" data-gl-filter-clear>清空全部</button>' : ''}
-        <button type="button" class="btn-link" data-gl-filter-close>完成</button>
-      </div>
-    </div>
-    <div class="gl-filter-search-row"><input type="text" id="glFilterSearchInput" placeholder="搜索字段或选项值…" value="${escapeHTML(gl.filterSearch || '')}"></div>
-    <div class="gl-filter-body">${groupsHTML || '<div class="text-weak" style="padding:8px 0">当前清单没有匹配的可筛选选项</div>'}</div>
-  `;
+      <div class="gl-filter-search-row"><input type="text" id="glFilterSearchInput" placeholder="搜索字段或选项值…"></div>
+      <div class="gl-filter-body"></div>
+    `;
+    input = pop.querySelector('#glFilterSearchInput');
+  }
+  if (document.activeElement !== input) input.value = gl.filterSearch || '';
+  pop.querySelector('[data-gl-filter-logic="and"]').classList.toggle('is-active', gl.filterLogic !== 'or');
+  pop.querySelector('[data-gl-filter-logic="or"]').classList.toggle('is-active', gl.filterLogic === 'or');
+  pop.querySelector('[data-gl-filter-clear]').hidden = !activeCount;
+  pop.querySelector('.gl-filter-body').innerHTML = groupsHTML ||
+    '<div class="text-weak" style="padding:8px 0">当前清单没有匹配的可筛选选项</div>';
 }
 
 function glRender(opts = {}) {
@@ -11302,12 +11587,7 @@ function bindGenericLists() {
   for (const type of ['input', 'change']) {
     editBody?.addEventListener(type, event => glConfirmTicketField(event.target.closest('[data-gledit-name]')));
   }
-  document.getElementById('glAssistText')?.addEventListener('keydown', event => {
-    if (event.key === 'Enter' && !event.shiftKey && !event.isComposing) {
-      event.preventDefault();
-      void glAssistEdit();
-    }
-  });
+  bindSendOnEnter(document.getElementById('glAssistText'), glAssistEdit);
   const inputFiles = document.getElementById('glAssistFiles');
   const drop = document.getElementById('glAssistBox');
   document.getElementById('glAssistBrowse')?.addEventListener('click', () => inputFiles.click());
@@ -11428,6 +11708,7 @@ function bindGenericLists() {
     }
     if (e.target.closest('[data-gl-filter-clear]')) {
       gl.filters = {};
+      glResetFilterSearch();
       gl.page = 1;
       glRender();
       return;
@@ -11457,14 +11738,8 @@ function bindGenericLists() {
   });
   filterPop?.addEventListener('input', (e) => {
     if (e.target.id !== 'glFilterSearchInput') return;
-    const pos = e.target.selectionStart || 0;
     gl.filterSearch = e.target.value;
     glRenderFilterPop(gl.data);
-    const nextInput = document.getElementById('glFilterSearchInput');
-    if (nextInput) {
-      nextInput.focus();
-      try { nextInput.setSelectionRange(pos, pos); } catch (_) {}
-    }
   });
   document.getElementById('glActiveFilters')?.addEventListener('click', (e) => {
     const rm = e.target.closest('[data-gl-filter-rm-field]');
@@ -11480,6 +11755,7 @@ function bindGenericLists() {
     }
     if (e.target.closest('[data-gl-filter-clear]')) {
       gl.filters = {};
+      glResetFilterSearch();
       gl.page = 1;
       glRender();
     }
@@ -11522,6 +11798,20 @@ function bindGenericLists() {
   document.getElementById('glFCancel')?.addEventListener('click', glCloseAdminForm);
   document.getElementById('glAdminForm')?.addEventListener('submit', (e) => { e.preventDefault(); glSaveForm(); });
   document.getElementById('glAdminTable')?.addEventListener('click', glAdminAction);
+
+  document.getElementById('proxyCfgForm')?.addEventListener('submit', (e) => {
+    e.preventDefault();
+    proxyCfgSave();
+  });
+  document.getElementById('proxyTestBtn')?.addEventListener('click', proxyCfgTest);
+  document.getElementById('aiProxySettings')?.addEventListener('click', () => {
+    document.querySelector('.settings-tab-btn[data-settings-scope="system"][data-tab="proxy"]')?.click();
+  });
+  document.getElementById('proxyAuthClear')?.addEventListener('click', () => {
+    const input = document.getElementById('proxyURL');
+    input.value = input.value.replace(/^(https?:\/\/)[^/]*@/i, '$1');
+    document.getElementById('proxyAuthClear').hidden = true;
+  });
 
   // AI 能力
   document.getElementById('aiCfgForm')?.addEventListener('submit', (e) => { e.preventDefault(); aiCfgSave(); });
@@ -11605,6 +11895,80 @@ async function aiCfgTest() {
   } catch (e) {
     box.className = 'ai-test-result fail';
     box.textContent = '网络异常：' + e.message;
+  } finally { btn.disabled = false; }
+}
+
+function proxyCfgStatus(d) {
+  if (d.effective_mode === 'custom') return d.scope === 'global' ? '自定义代理（全局）' : '自定义代理（仅 AI）';
+  if (d.effective_mode === 'env') return '容器环境代理' + (d.env_proxy_hint ? ' · ' + d.env_proxy_hint : '');
+  return '直连';
+}
+
+function proxyCfgFill(d, fillForm = true) {
+  const summary = '当前网络代理：' + proxyCfgStatus(d);
+  document.getElementById('aiProxyStatus').textContent = summary;
+  if (!fillForm) return;
+  document.getElementById('proxyEnabled').checked = !!d.enabled;
+  document.getElementById('proxyScope').value = d.scope || 'ai';
+  document.getElementById('proxyURL').value = d.proxy_url || '';
+  document.getElementById('proxyAuthClear').hidden = !d.has_auth;
+  document.getElementById('proxyNoProxy').value = d.no_proxy || '';
+  const updated = d.updated_at && !d.updated_at.startsWith('0001-')
+    ? ' · 更新于 ' + new Date(d.updated_at).toLocaleString() + (d.updated_by ? ' · ' + d.updated_by : '') : '';
+  document.getElementById('proxyCfgMeta').textContent = summary + updated;
+}
+
+function proxyCfgBody() {
+  return {
+    enabled: document.getElementById('proxyEnabled').checked,
+    scope: document.getElementById('proxyScope').value,
+    proxy_url: document.getElementById('proxyURL').value.trim(),
+    no_proxy: document.getElementById('proxyNoProxy').value.trim(),
+  };
+}
+
+async function proxyCfgLoad(fillForm) {
+  try {
+    const { json } = await apiFetch('/api/proxy-config');
+    if (json.code !== 0) throw new Error(json.msg || '读取失败');
+    proxyCfgFill(json.data, fillForm);
+  } catch (e) {
+    const id = fillForm ? 'proxyCfgMeta' : 'aiProxyStatus';
+    document.getElementById(id).textContent = '读取网络代理状态失败';
+  }
+}
+
+async function proxyCfgSave() {
+  const btn = document.getElementById('proxySaveBtn');
+  btn.disabled = true;
+  try {
+    const { json } = await apiFetch('/api/proxy-config', { method: 'PUT', body: JSON.stringify(proxyCfgBody()) });
+    if (json.code !== 0) throw new Error(json.msg || '保存失败');
+    proxyCfgFill(json.data);
+    showToast('网络代理配置已保存', 'success');
+  } catch (e) {
+    showToast(e.message, 'error');
+  } finally { btn.disabled = false; }
+}
+
+async function proxyCfgTest() {
+  const btn = document.getElementById('proxyTestBtn');
+  const box = document.getElementById('proxyTestResult');
+  btn.disabled = true;
+  box.hidden = false;
+  box.className = 'ai-test-result';
+  box.textContent = '正在测试…';
+  const body = { config: proxyCfgBody(), target_url: document.getElementById('proxyTargetURL').value.trim() };
+  try {
+    const { json } = await apiFetch('/api/proxy-config/test', { method: 'POST', body: JSON.stringify(body), timeout: 20000 });
+    if (json.code !== 0) throw new Error(json.msg || '测试失败');
+    const r = json.data;
+    box.className = 'ai-test-result ' + (r.ok ? 'ok' : 'fail');
+    box.textContent = (r.ok ? '连接成功' : '连接失败') + ' · 耗时 ' + r.elapsed_ms + ' ms'
+      + (r.http_status ? ' · HTTP ' + r.http_status : '') + (r.error ? ' · ' + r.error : '');
+  } catch (e) {
+    box.className = 'ai-test-result fail';
+    box.textContent = '测试失败：' + e.message;
   } finally { btn.disabled = false; }
 }
 
@@ -12812,14 +13176,9 @@ async function pcLoadWorkspace() {
   const personal = document.getElementById('pcWorkspacePersonal');
   const add = document.getElementById('pcWorkspaceAdd');
   const localAdd = document.getElementById('pcLocalWorkspaceAdd');
-  const empty = document.getElementById('pcWorkspaceEmpty');
-  let cloudEmpty = false;
-  let localEmpty = false;
-  const updateEmpty = () => { empty.hidden = !(cloudEmpty && localEmpty); };
-  updateEmpty();
   localWorkspace.mount(document.getElementById('pcLocalWorkspace'), pid, {
     mode: 'personal',
-    onStateChange(isEmpty) { localEmpty = isEmpty; updateEmpty(); },
+    statusBox: document.getElementById('pcLocalBridgeStatus'),
   });
   const loading = '<div class="ws-hint">加载中…</div>';
   defaults.innerHTML = pid ? loading : '<div class="ws-hint">请选择项目</div>';
@@ -12837,12 +13196,10 @@ async function pcLoadWorkspace() {
     const rows = (global) => links.filter(link => !!link.is_global === global).map(link => {
       const action = global ? wsGlobalTag()
         : `<button type="button" class="btn btn-sm btn-secondary" data-ws-del="${escapeHTML(link.id)}" data-ws-del-scope="project" data-ws-project="${escapeHTML(pid)}" aria-label="移除 ${escapeHTML(link.name)}">移除</button>`;
-      return `<div class="ws-row"><span class="ws-ico" aria-hidden="true">${wsIcon(link)}</span>${wsLinkLabel(link)}${global ? '' : wsCloudTag()}${action}</div>`;
+      return `<div class="ws-row"><span class="ws-ico" aria-hidden="true">${wsIcon(link)}</span>${wsLinkLabel(link)}${action}</div>`;
     }).join('');
     defaults.innerHTML = rows(true) || '<div class="ws-hint">暂无项目默认工作区</div>';
-    personal.innerHTML = rows(false);
-    cloudEmpty = !links.some(link => !link.is_global);
-    updateEmpty();
+    personal.innerHTML = rows(false) || '<div class="ws-hint">暂无个人关联。点击「＋ 关联工作区」添加。</div>';
   } catch (err) {
     if (!isCurrent()) return;
     defaults.innerHTML = `<div class="ws-hint ws-err" role="status">${escapeHTML(err.message)}</div>`;
@@ -13663,9 +14020,7 @@ function ccBind() {
   });
   new ResizeObserver(ccMeasureMessages).observe(box);
   box.addEventListener('load', ccMeasureMessages, true);
-  document.getElementById('ccText')?.addEventListener('keydown', e => {
-    if (e.key === 'Enter' && !e.shiftKey && !e.isComposing) { e.preventDefault(); document.getElementById('ccForm').requestSubmit(); }
-  });
+  bindSendOnEnter(document.getElementById('ccText'), () => document.getElementById('ccForm').requestSubmit());
   document.getElementById('ccRefresh')?.addEventListener('click', () => void ccLoadCatalog());
   document.getElementById('ccLogsBtn')?.addEventListener('click', () => void ccOpenLogs());
   document.getElementById('ccLogsClose')?.addEventListener('click', () => document.getElementById('ccLogsDialog').close());

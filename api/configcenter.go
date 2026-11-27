@@ -76,6 +76,25 @@ func (it *ccItem) projectScoped() bool {
 
 var ccItems = []*ccItem{
 	{
+		ID: "sys.proxy", Name: "网络代理", Group: "系统", Scope: "system", Risk: ccRiskHigh,
+		Desc:   "为 AI 模型请求配置网络代理，可扩展至飞书请求，保存后即时生效。",
+		Fields: "enabled=是否启用；scope=ai 或 global；proxy_url=http/https 地址（含凭据时为敏感字段）；no_proxy=逗号分隔的直连例外。其余字段只读。",
+		Get:    "/api/proxy-config", DataPath: []string{"data"},
+		Update:   &ccOp{Method: http.MethodPut, Path: "/api/proxy-config"},
+		Settings: "system:proxy",
+		Status: func(v any) (string, string) {
+			m, _ := v.(map[string]any)
+			switch m["effective_mode"] {
+			case "custom":
+				return "ok", "自定义代理"
+			case "env":
+				return "ok", "容器环境代理"
+			default:
+				return "ok", "直连"
+			}
+		},
+	},
+	{
 		ID: "sys.feishu", Name: "飞书应用", Group: "系统", Scope: "system", Risk: ccRiskHigh,
 		Desc:   "工作台所用飞书自建应用：App ID、App Secret、开放平台地址、OAuth 回调地址",
 		Fields: "app_id=应用 ID；app_secret=应用密钥（敏感）；base_url=开放平台地址；oauth_redirect_uri=OAuth 回调地址（须为 http(s) 且以 /api/feishu/oauth/callback 结尾）。其余字段只读。",
@@ -312,7 +331,7 @@ func listInputBody(o map[string]any, _ string) map[string]any {
 
 // ---------------- 敏感字段 ----------------
 
-var ccSensitiveRe = regexp.MustCompile(`(?i)(secret|password|token|ssh_key|api_key|apikey|private_key|connection_notes)$`)
+var ccSensitiveRe = regexp.MustCompile(`(?i)(secret|password|token|ssh_key|api_key|apikey|private_key|connection_notes|proxy_url)$`)
 
 func ccIsSensitive(path string) bool {
 	seg := path

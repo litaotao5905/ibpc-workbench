@@ -421,10 +421,11 @@ func (s *Store) CreateSession(openID string) (*model.Session, error) {
 		return nil, fmt.Errorf("生成会话失败: %w", err)
 	}
 	sess := &model.Session{
-		ID:        id,
-		OpenID:    openID,
-		CreatedAt: now,
-		ExpiresAt: now.Add(sessionTTL),
+		ID:           id,
+		OpenID:       openID,
+		CreatedAt:    now,
+		ExpiresAt:    now.Add(sessionTTL),
+		ScopeVersion: model.CurrentAuthScopeVersion,
 	}
 	s.data.Sessions[id] = sess
 	if err := s.save(); err != nil {
@@ -447,7 +448,7 @@ func (s *Store) SessionUser(sessionID string) *model.WorkbenchUser {
 	now := time.Now()
 	purged := s.purgeExpiredSessionsLocked(now)
 	sess := s.data.Sessions[sessionID]
-	if sess == nil || !now.Before(sess.ExpiresAt) {
+	if sess == nil || sess.ScopeVersion < model.CurrentAuthScopeVersion || !now.Before(sess.ExpiresAt) {
 		if sess != nil {
 			delete(s.data.Sessions, sessionID)
 			purged = true

@@ -6,6 +6,7 @@ import (
 	"io"
 	"mime"
 	"os"
+	"os/exec"
 	"path/filepath"
 	"runtime"
 	"sort"
@@ -16,6 +17,8 @@ import (
 
 const maxChunk = 512 * 1024
 const maxFile = 20 * 1024 * 1024
+
+var launchLocalFile = defaultOpenLocalFile
 
 type entry struct {
 	Name     string    `json:"name"`
@@ -135,6 +138,42 @@ func (b bridge) readFile(root savedRoot, req request) (response, error) {
 		"chunk_b64": base64.StdEncoding.EncodeToString(chunk[:n]), "eof": req.Offset+int64(n) == size}, nil
 }
 
+func (b bridge) openFile(root savedRoot, path string) (response, error) {
+	f, _, err := b.openTarget(root, path, false)
+	if err != nil {
+		return nil, err
+	}
+	target := f.Name()
+	f.Close()
+	if err := launchLocalFile(target); err != nil {
+		return nil, err
+	}
+	return response{"ok": true}, nil
+}
+
+func defaultOpenLocalFile(target string) error {
+	switch runtime.GOOS {
+	case "darwin":
+		return exec.Command("open", target).Run()
+	case "windows":
+		return exec.Command("powershell.exe", "-NoProfile", "-NonInteractive", "-Command",
+			"Start-Process -LiteralPath $args[0]", target).Run()
+	case "linux":
+		xdgPath, err := exec.LookPath("xdg-open")
+		if err != nil {
+			return errors.New("未找到 xdg-open，请安装 xdg-utils 后重试")
+		}
+		cmd := exec.Command(xdgPath, target)
+		if err := cmd.Start(); err != nil {
+			return err
+		}
+		go func() { _ = cmd.Wait() }()
+		return nil
+	default:
+		return errors.New("当前系统不支持用默认应用打开文件")
+	}
+}
+
 func failure(code, message string) response {
 	return response{"ok": false, "code": code, "message": message}
 }
@@ -165,11 +204,11 @@ func (b bridge) dispatch(req request) (response, error) {
 	switch req.Op {
 	case "ping":
 		return response{"ok": true, "version": version, "os": runtime.GOOS, "arch": runtime.GOARCH}, nil
-	case "list_roots", "pick_root", "remove_root", "list_dir", "read_file":
+	case "list_roots", "pick_root", "remove_root", "list_dir", "read_file", "open_file":
 	default:
 		return failure("UNKNOWN_OPERATION", "未知本地工作区操作"), nil
 	}
-	if len(req.Project) > 256 || (req.Project == "" && req.Op != "list_dir" && req.Op != "read_file") {
+	if len(req.Project) > 256 || (req.Project == "" && req.Op != "list_dir" && req.Op != "read_file" && req.Op != "open_file") {
 		return failure("INVALID_PROJECT", "请选择项目"), nil
 	}
 	switch req.Op {
@@ -204,6 +243,9 @@ func (b bridge) dispatch(req request) (response, error) {
 	if req.Op == "list_dir" {
 		children, err := b.listDir(root, req.Path)
 		return response{"ok": true, "entries": children}, err
+	}
+	if req.Op == "open_file" {
+		return b.openFile(root, req.Path)
 	}
 	return b.readFile(root, req)
 }

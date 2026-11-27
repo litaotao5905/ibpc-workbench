@@ -76,6 +76,15 @@ func main() {
 	}
 
 	// 初始化存储引擎
+	lock, err := lockDataDir(snap.Server.DataDir)
+	if err != nil {
+		log.Fatalf("数据目录锁定失败: %v", err)
+	}
+	defer lock.Close()
+	projects, err := storage.OpenProjectStore(snap.Server.DataDir)
+	if err != nil {
+		log.Fatalf("加载项目失败: %v", err)
+	}
 	store, err := storage.NewStore(snap.Server.DataDir)
 	if err != nil {
 		log.Fatalf("❌ 初始化本地数据存储失败: %v", err)
@@ -86,7 +95,7 @@ func main() {
 		log.Printf("⚠️ 清理旧版 AI 分析历史失败: %v", err)
 	}
 	// 初始化核心业务服务与控制器
-	workbenchSvc := service.NewWorkbenchService(cfg, store)
+	workbenchSvc := service.NewWorkbenchServiceWithProjects(cfg, store, projects)
 	bindIntegrationKnowledge(workbenchSvc)
 	handler := api.NewHandler(cfg, workbenchSvc)
 

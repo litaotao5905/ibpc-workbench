@@ -23,13 +23,12 @@ type PiAgentRequest struct {
 }
 
 func (s *WorkbenchService) getPiAgent() *piagent.Runner {
-	if s.piAgent != nil {
-		return s.piAgent
-	}
 	if s.rootService != nil {
 		return s.rootService.getPiAgent()
 	}
-	return nil
+	s.proxyMu.Lock()
+	defer s.proxyMu.Unlock()
+	return s.piAgent
 }
 
 // HasPiAgent reports whether the embedded Pi Agent runtime is initialized and active.
@@ -43,6 +42,8 @@ func (s *WorkbenchService) InitPiAgent(workDir string) error {
 	if s.rootService != nil {
 		target = s.rootService
 	}
+	target.proxyMu.Lock()
+	defer target.proxyMu.Unlock()
 	if target.piAgent != nil {
 		return nil
 	}
@@ -50,12 +51,15 @@ func (s *WorkbenchService) InitPiAgent(workDir string) error {
 	if err != nil {
 		return err
 	}
+	configurePiProxy(runner, configuredProxy(target.accountStore))
 	target.piAgent = runner
 	return nil
 }
 
 // ShutdownPiAgent stops the Pi Agent sidecar runner cleanly on service shutdown.
 func (s *WorkbenchService) ShutdownPiAgent() {
+	s.proxyMu.Lock()
+	defer s.proxyMu.Unlock()
 	if s.piAgent != nil {
 		s.piAgent.Shutdown()
 		s.piAgent = nil

@@ -6,6 +6,7 @@ import (
 	"errors"
 	"fmt"
 	"log"
+	"net/http"
 	"os"
 	"path/filepath"
 	"reflect"
@@ -159,6 +160,10 @@ type WorkbenchService struct {
 	listWriteFn         func(appToken, tableID, recordID string, fields map[string]interface{}) error
 	wikiResolveFn       func(node, openID string) (string, error)
 	piAgent             *piagent.Runner
+	proxyMu             sync.Mutex
+	aiHTTPOnce          sync.Once
+	aiHTTP              *http.Client
+	proxyTestHTTP       *http.Client
 	ticketSearch        ticketSearchState
 	driveCacheMu        sync.Mutex
 	driveCacheGranted   map[string]bool
@@ -167,7 +172,13 @@ type WorkbenchService struct {
 }
 
 func NewWorkbenchService(cfg *config.AppConfig, store *storage.Store) *WorkbenchService {
+	projects := storage.NewProjectStore(cfg.Snapshot().Server.DataDir)
+	return NewWorkbenchServiceWithProjects(cfg, store, projects)
+}
+
+func NewWorkbenchServiceWithProjects(cfg *config.AppConfig, store *storage.Store, projects *storage.ProjectStore) *WorkbenchService {
 	client := feishu.NewClient(cfg)
+	client.SetProxyFunc(dynamicProxy(store, false))
 	// 载入持久化的飞书个人身份凭据
 	if userAuth := store.GetUserAuth(); userAuth != nil && (userAuth.AccessToken != "" || userAuth.RefreshToken != "") {
 		// access_token 为空但 refresh_token 还在时（旧版刷新 bug 遗留），交给 client 首次请求时自动刷新
@@ -183,7 +194,7 @@ func NewWorkbenchService(cfg *config.AppConfig, store *storage.Store) *Workbench
 			log.Printf("⚠️ 刷新后的飞书个人授权落盘失败: %v", err)
 		}
 	})
-	return newWorkbenchService(cfg, store, store, storage.NewProjectStore(cfg.Snapshot().Server.DataDir), "", client, &sync.Mutex{})
+	return newWorkbenchService(cfg, store, store, projects, "", client, &sync.Mutex{})
 }
 
 func newWorkbenchService(cfg *config.AppConfig, store, accounts *storage.Store, projects *storage.ProjectStore, projectID string, client *feishu.Client, actorMu *sync.Mutex) *WorkbenchService {
@@ -329,11 +340,15 @@ func (s *WorkbenchService) GetConversation(convID string) *model.Conversation {
 }
 
 // GetConversationSnapshot 获取某会话发起时的关联条目 JSON 快照（只读本地存证）
-func (s *WorkbenchService) GetConversationSnapshot(convID string) (*model.ConversationSnapshot, error) {
+func (s *WorkbenchService) GetConversationSnapshot(convID, openID string, systemAdmin bool) (*model.ConversationSnapshot, error) {
 	if s.store.GetConversationByID(convID) == nil {
 		return nil, storage.ErrConversationNotFound
 	}
-	return s.store.GetConversationSnapshot(convID), nil
+	snap := s.store.GetConversationSnapshot(convID)
+	if snap == nil || s.ViewerScopeMockMode() {
+		return snap, nil
+	}
+	return s.filterConversationSnapshot(snap, openID, systemAdmin)
 }
 
 // ForceStartupSync 服务启动时强制刷新多维表格字段定义与任务记录
@@ -1623,6 +1638,15 @@ func (s *WorkbenchService) ResolveLinkTitles(actor Actor, urls []string) map[str
 	if len(urls) > 50 {
 		urls = urls[:50]
 	}
+	if s.accountStore != nil {
+		im, err := s.actorIMFor(actor.OpenID)
+		if err == nil {
+			return im.ResolveLinkTitles(actor.OpenID, urls)
+		}
+		if s.cfg == nil || !s.ViewerScopeMockMode() {
+			return map[string]string{}
+		}
+	}
 	return s.imService.ResolveLinkTitles(actor.OpenID, urls)
 }
 
@@ -1778,11 +1802,24 @@ type CopyToWorkspaceReq struct {
 
 // CopyToWorkspace 返回新文件名与链接。云文档/云盘文件走飞书复制接口；消息里的图片/文件先下载再上传。
 func (s *WorkbenchService) CopyToWorkspace(actor Actor, req CopyToWorkspaceReq) (string, string, error) {
-	if err := s.requireActor(actor); err != nil {
-		return "", "", err
+	if actor.OpenID == "" {
+		return "", "", ErrNoActor
+	}
+	if req.Kind != "link" {
+		if err := s.requireActor(actor); err != nil {
+			return "", "", err
+		}
 	}
 	if s.cfg.Snapshot().Server.Mock || s.imService == nil {
 		return "", "", fmt.Errorf("离线模式不能复制到飞书")
+	}
+	im := s.imService
+	if req.Kind == "link" {
+		var err error
+		im, err = s.actorIMFor(actor.OpenID)
+		if err != nil {
+			return "", "", feishu.ErrUserAuthRequired
+		}
 	}
 	name := strings.TrimSpace(req.Name)
 	// Wiki sources use Wiki node tokens (not the underlying document tokens).
@@ -1798,7 +1835,7 @@ func (s *WorkbenchService) CopyToWorkspace(actor Actor, req CopyToWorkspaceReq) 
 			return "", "", fmt.Errorf("目标知识库目录无效")
 		}
 		if wikiNode != "" {
-			return s.imService.CopyWikiNode(wikiNode, req.DestSpaceID, req.DestParentToken, name)
+			return im.CopyWikiNode(wikiNode, req.DestSpaceID, req.DestParentToken, name)
 		}
 		switch req.Kind {
 		case "im":
@@ -1806,17 +1843,17 @@ func (s *WorkbenchService) CopyToWorkspace(actor Actor, req CopyToWorkspaceReq) 
 			if err != nil {
 				return "", "", err
 			}
-			stageFolder, err := s.imService.EnsureWorkspaceStageFolder()
+			stageFolder, err := im.EnsureWorkspaceStageFolder()
 			if err != nil {
 				return "", "", err
 			}
-			stagedToken, err := s.imService.UploadDriveFile(stageFolder, fileName, res.Data)
+			stagedToken, err := im.UploadDriveFile(stageFolder, fileName, res.Data)
 			if err != nil {
 				return "", "", err
 			}
-			_, movedTitle, wikiURL, err := s.imService.MoveDocToWiki(req.DestSpaceID, req.DestParentToken, "file", stagedToken)
+			_, movedTitle, wikiURL, err := im.MoveDocToWiki(req.DestSpaceID, req.DestParentToken, "file", stagedToken)
 			if err != nil {
-				_ = s.imService.DeleteDriveFile(stagedToken, "file")
+				_ = im.DeleteDriveFile(stagedToken, "file")
 				return "", "", err
 			}
 			if movedTitle == "" {
@@ -1832,22 +1869,22 @@ func (s *WorkbenchService) CopyToWorkspace(actor Actor, req CopyToWorkspaceReq) 
 				return "", "", fmt.Errorf("暂不支持直接把「%s」类型移入知识库", l.Kind)
 			}
 			if name == "" {
-				name = s.imService.ResolveLinkTitles(actor.OpenID, []string{req.URL})[req.URL]
+				name = im.ResolveLinkTitles(actor.OpenID, []string{req.URL})[req.URL]
 			}
 			if name == "" {
 				return "", "", fmt.Errorf("取不到文档名称，请重试")
 			}
-			stageFolder, err := s.imService.EnsureWorkspaceStageFolder()
+			stageFolder, err := im.EnsureWorkspaceStageFolder()
 			if err != nil {
 				return "", "", err
 			}
-			stagedToken, _, err := s.imService.CopyDriveFile(l.Token, l.Kind, stageFolder, name)
+			stagedToken, _, err := im.CopyDriveFile(l.Token, l.Kind, stageFolder, name)
 			if err != nil {
 				return "", "", err
 			}
-			_, movedTitle, wikiURL, err := s.imService.MoveDocToWiki(req.DestSpaceID, req.DestParentToken, l.Kind, stagedToken)
+			_, movedTitle, wikiURL, err := im.MoveDocToWiki(req.DestSpaceID, req.DestParentToken, l.Kind, stagedToken)
 			if err != nil {
-				_ = s.imService.DeleteDriveFile(stagedToken, l.Kind)
+				_ = im.DeleteDriveFile(stagedToken, l.Kind)
 				return "", "", err
 			}
 			if movedTitle == "" {
@@ -1865,7 +1902,7 @@ func (s *WorkbenchService) CopyToWorkspace(actor Actor, req CopyToWorkspaceReq) 
 		return "", "", fmt.Errorf("目标云盘文件夹无效")
 	}
 	if wikiNode != "" {
-		origin, err := s.imService.GetWikiNode(wikiNode)
+		origin, err := im.GetWikiNode(wikiNode)
 		if err != nil {
 			return "", "", err
 		}
@@ -1875,7 +1912,7 @@ func (s *WorkbenchService) CopyToWorkspace(actor Actor, req CopyToWorkspaceReq) 
 		if name == "" {
 			name = origin.Title
 		}
-		_, url, err := s.imService.CopyDriveFile(origin.ObjToken, origin.ObjType, req.FolderID, name)
+		_, url, err := im.CopyDriveFile(origin.ObjToken, origin.ObjType, req.FolderID, name)
 		return name, url, err
 	}
 	switch req.Kind {
@@ -1891,23 +1928,23 @@ func (s *WorkbenchService) CopyToWorkspace(actor Actor, req CopyToWorkspaceReq) 
 			return "", "", fmt.Errorf("文件夹不支持复制")
 		}
 		if name == "" {
-			name = s.imService.ResolveLinkTitles(actor.OpenID, []string{req.URL})[req.URL]
+			name = im.ResolveLinkTitles(actor.OpenID, []string{req.URL})[req.URL]
 		}
 		if name == "" {
 			return "", "", fmt.Errorf("取不到文档名称，请重试")
 		}
-		_, u, err := s.imService.CopyDriveFile(l.Token, l.Kind, req.FolderID, name)
+		_, u, err := im.CopyDriveFile(l.Token, l.Kind, req.FolderID, name)
 		return name, u, err
 	case "im":
 		res, fileName, err := s.fetchChatResourceForWorkspace(actor, req)
 		if err != nil {
 			return "", "", err
 		}
-		tok, err := s.imService.UploadDriveFile(req.FolderID, fileName, res.Data)
+		tok, err := im.UploadDriveFile(req.FolderID, fileName, res.Data)
 		if err != nil {
 			return "", "", err
 		}
-		u, _ := s.imService.DriveFileURL(tok)
+		u, _ := im.DriveFileURL(tok)
 		return fileName, u, nil
 	}
 	return "", "", fmt.Errorf("类型无效")
@@ -1970,6 +2007,39 @@ func (s *WorkbenchService) SetConversationPin(actor Actor, convID string, pinned
 // GetConversationPins 某人的置顶表：conversation_id → 置顶时间(毫秒)
 func (s *WorkbenchService) GetConversationPins(actor Actor) map[string]int64 {
 	return s.store.GetConvPins(actor.OpenID)
+}
+
+// SetConversationArchive 归档 / 取消归档（每人独立；归档时同步取消置顶）
+func (s *WorkbenchService) SetConversationArchive(actor Actor, convID string, archived bool) error {
+	if actor.OpenID == "" {
+		return ErrNoActor
+	}
+	return s.store.SetConvArchive(actor.OpenID, convID, archived)
+}
+
+// GetConversationArchives 某人的归档表：conversation_id → 归档时间(毫秒)
+func (s *WorkbenchService) GetConversationArchives(actor Actor) map[string]int64 {
+	return s.store.GetConvArchives(actor.OpenID)
+}
+
+// ApplyConversationArchives 按当前登录人为会话列表填充 Archived / ArchivedAt 视图字段。
+func (s *WorkbenchService) ApplyConversationArchives(actor Actor, convs []*model.Conversation) {
+	if actor.OpenID == "" || len(convs) == 0 {
+		return
+	}
+	archives := s.store.GetConvArchives(actor.OpenID)
+	for _, c := range convs {
+		if c == nil {
+			continue
+		}
+		if t, ok := archives[c.ID]; ok {
+			c.Archived = true
+			c.ArchivedAt = t
+		} else {
+			c.Archived = false
+			c.ArchivedAt = 0
+		}
+	}
 }
 
 // GetUserAuth 获取当前用户的飞书个人身份授权状态

@@ -7,11 +7,13 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"net"
 	"net/http"
 	"net/url"
 	"strings"
 	"time"
 
+	"ibpc-workbench/internal/netproxy"
 	"ibpc-workbench/model"
 	"ibpc-workbench/piagent"
 )
@@ -146,6 +148,30 @@ func normalizeBaseURL(raw string) (string, error) {
 	return u, nil
 }
 
+// aiOrigin compares HTTP origins including their effective port.
+func aiOrigin(raw string) string {
+	u, err := url.Parse(raw)
+	if err != nil || u.Host == "" {
+		return ""
+	}
+	port := u.Port()
+	if port == "" {
+		if u.Scheme == "https" {
+			port = "443"
+		} else {
+			port = "80"
+		}
+	}
+	// DNS labels are ASCII case-insensitive. Keep non-ASCII input distinct.
+	host := strings.Map(func(r rune) rune {
+		if r >= 'A' && r <= 'Z' {
+			return r + 'a' - 'A'
+		}
+		return r
+	}, u.Hostname())
+	return u.Scheme + "://" + net.JoinHostPort(host, port)
+}
+
 // mergeAIInput 把入参合并到已存配置上（不落盘）
 func (s *WorkbenchService) mergeAIInput(in AIConfigInput) (model.AIConfig, error) {
 	var c model.AIConfig
@@ -156,10 +182,14 @@ func (s *WorkbenchService) mergeAIInput(in AIConfigInput) (model.AIConfig, error
 	if err != nil {
 		return c, err
 	}
+	previousBase := c.BaseURL
 	c.BaseURL = base
 	c.Model = strings.TrimSpace(in.Model)
 	switch k := strings.TrimSpace(in.APIKey); k {
-	case "":
+	case "", keyHint(c.APIKey), "****":
+		if aiOrigin(previousBase) != aiOrigin(base) {
+			c.APIKey = ""
+		}
 	case "-":
 		c.APIKey = ""
 	default:
@@ -327,9 +357,12 @@ func (s *WorkbenchService) aiCompletion(ctx context.Context, messages any, tools
 	}
 	req.Header.Set("Content-Type", "application/json")
 	req.Header.Set("Authorization", "Bearer "+key)
-	resp, err := http.DefaultClient.Do(req)
+	req, scrubProxy := netproxy.Track(req)
+	redact := func(msg string) string { return scrub(scrubProxy(msg)) }
+	client, _ := s.proxyClients()
+	resp, err := client.Do(req)
 	if err != nil {
-		return none, 0, errors.New(scrub("请求失败: " + err.Error()))
+		return none, 0, errors.New(redact("请求失败: " + err.Error()))
 	}
 	defer resp.Body.Close()
 	raw, _ := io.ReadAll(io.LimitReader(resp.Body, 4<<20))
@@ -354,13 +387,13 @@ func (s *WorkbenchService) aiCompletion(ctx context.Context, messages any, tools
 			}
 		}
 		if msg == "" {
-			r := []rune(strings.TrimSpace(string(raw)))
+			r := []rune(strings.TrimSpace(redact(string(raw))))
 			if len(r) > 300 {
 				r = r[:300]
 			}
 			msg = string(r)
 		}
-		return none, resp.StatusCode, errors.New(scrub(fmt.Sprintf("HTTP %d: %s", resp.StatusCode, msg)))
+		return none, resp.StatusCode, errors.New(redact(fmt.Sprintf("HTTP %d: %s", resp.StatusCode, msg)))
 	}
 	if len(out.Choices) == 0 {
 		return none, resp.StatusCode, errors.New("返回内容中没有 choices")

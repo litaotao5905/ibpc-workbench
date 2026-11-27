@@ -453,3 +453,22 @@ func TestServiceError_MissingImageScopeReturnsNeedAuth(t *testing.T) {
 		t.Fatalf("expected 401 need_auth for missing im:resource scope, got %d %s", w.Code, w.Body.String())
 	}
 }
+
+func TestLogoutReportsRevocationFailure(t *testing.T) {
+	h, mux, cfg, _ := newAuthStack(t, true)
+	sess, err := h.svc.CreateSession(model.SeedAdminOpenID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	path := filepath.Join(cfg.Server.DataDir, "workbench_store.json")
+	if err := os.Rename(path, path+".saved"); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Mkdir(path, 0700); err != nil {
+		t.Fatal(err)
+	}
+	res := do(mux, http.MethodPost, "/api/auth/logout", "{}", &http.Cookie{Name: sessionCookieName, Value: sess.ID})
+	if res.Code != 500 || h.svc.SessionUser(sess.ID) == nil || len(res.Result().Cookies()) > 0 {
+		t.Fatalf("failed logout: %d %s", res.Code, res.Body.String())
+	}
+}

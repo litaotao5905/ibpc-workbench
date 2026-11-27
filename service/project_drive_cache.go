@@ -3,6 +3,7 @@ package service
 import (
 	"errors"
 	"log"
+	"strconv"
 	"strings"
 
 	"ibpc-workbench/feishu"
@@ -104,7 +105,7 @@ func (s *WorkbenchService) ensureDriveFolderViewer(folderToken, chatID, fallback
 	root.driveCacheMu.Unlock()
 }
 
-// EnsureProjectDriveCacheFolder creates/reuses `AI开发工作台-项目缓存/<项目名>` inside the app Drive space
+// EnsureProjectDriveCacheFolder creates/reuses `AI开发工作台-项目缓存/<项目名 (项目 ID)>` inside the app Drive space
 // and grants view access to the project's Feishu group chat automatically.
 func (s *WorkbenchService) EnsureProjectDriveCacheFolder() (string, string, error) {
 	if s.cfg.Snapshot().Server.Mock {
@@ -133,7 +134,7 @@ func (s *WorkbenchService) ensureProjectDriveCacheFolderLocked() (string, string
 	}
 	chatID := s.projectGroupChatID(proj.GroupChatID)
 
-	if tok := strings.TrimSpace(proj.DriveCacheFolderToken); tok != "" {
+	if tok := strings.TrimSpace(proj.DriveCacheFolderToken); tok != "" && proj.DriveCacheProjectID == projID {
 		return tok, strings.TrimSpace(proj.DriveCacheFolderURL), chatID, nil
 	}
 
@@ -153,8 +154,9 @@ func (s *WorkbenchService) ensureProjectDriveCacheFolderLocked() (string, string
 		}
 	}
 
-	folderName := sanitizeDriveFolderName(proj.Name, proj.ID)
-	projToken, projURL, err := s.imService.EnsureAppDriveFolder(rootToken, folderName)
+	// Only reuse a token saved after creating a folder for this immutable project ID.
+	folderName := sanitizeDriveFolderName(proj.Name, proj.ID) + " (" + sanitizeDriveFolderName(projID, "") + ")"
+	projToken, projURL, err := s.imService.CreateAppDriveFolder(rootToken, folderName)
 	if err != nil && !errors.Is(err, feishu.ErrDrivePermission) {
 		// 根目录若在飞书侧被手工删掉，清缓存后重建一次根目录
 		appRoot, rootErr := s.imService.GetAppDriveRootFolderToken()
@@ -162,7 +164,7 @@ func (s *WorkbenchService) ensureProjectDriveCacheFolderLocked() (string, string
 			if rt, _, eErr := s.imService.EnsureAppDriveFolder(appRoot, feishu.ProjectCacheRootFolderName); eErr == nil && rt != "" {
 				rootToken = rt
 				_ = s.accountStore.SetDriveCacheFolder(appProjectCacheRootKey, rootToken)
-				projToken, projURL, err = s.imService.EnsureAppDriveFolder(rootToken, folderName)
+				projToken, projURL, err = s.imService.CreateAppDriveFolder(rootToken, folderName)
 			}
 		}
 	}
@@ -170,7 +172,7 @@ func (s *WorkbenchService) ensureProjectDriveCacheFolderLocked() (string, string
 		return "", "", "", err
 	}
 	if err := s.projectStore.SetProjectDriveCacheFolder(proj.ID, projToken, projURL); err != nil {
-		log.Printf("⚠️ 保存项目云盘缓存目录失败 (%s): %v", proj.ID, err)
+		return "", "", "", err
 	}
 	return projToken, projURL, chatID, nil
 }
@@ -207,6 +209,8 @@ func (s *WorkbenchService) UploadToProjectDriveCache(openID string, f UploadFile
 }
 
 func (s *WorkbenchService) runDriveUploadOnce(cacheKey string, uploadFn func() (string, error)) (string, error) {
+	// Both persisted mirrors and in-flight uploads must belong to this project.
+	cacheKey = "project:" + strconv.Quote(s.activeProjectID()) + ":" + cacheKey
 	if cached := s.store.GetFileDriveURL(cacheKey); cached != "" {
 		return cached, nil
 	}

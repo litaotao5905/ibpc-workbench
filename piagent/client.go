@@ -15,12 +15,15 @@ import (
 	"log"
 	"net"
 	"net/http"
+	"net/url"
 	"os"
 	"os/exec"
 	"path/filepath"
 	"strings"
 	"sync"
 	"time"
+
+	"ibpc-workbench/internal/netproxy"
 )
 
 //go:embed sidecar/server.mjs
@@ -92,12 +95,18 @@ type RunResult struct {
 
 // Runner manages a persistent local Pi Agent Node sidecar and Go tool-callback bridge.
 type Runner struct {
-	mu           sync.Mutex
-	workDir      string
-	scriptPath   string
-	sidecarURL   string
-	sidecarToken string
-	cmd          *exec.Cmd
+	mu             sync.Mutex
+	workDir        string
+	scriptPath     string
+	sidecarURL     string
+	sidecarToken   string
+	cmd            *exec.Cmd
+	proxyEnabled   bool
+	proxyURL       string
+	noProxy        string
+	sidecarDone    chan struct{}
+	sidecarStdout  io.Closer
+	sidecarProxies []*url.URL
 
 	cbOnce   sync.Once
 	cbServer *http.Server
@@ -239,64 +248,156 @@ func (r *Runner) handleToolCallback(w http.ResponseWriter, req *http.Request) {
 	_, _ = io.WriteString(w, out)
 }
 
-func (r *Runner) ensureSidecar(ctx context.Context) (string, string, error) {
+// SetProxy configures the environment used by the next sidecar process.
+func (r *Runner) SetProxy(enabled bool, proxyURL, noProxy string) {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	r.proxyEnabled, r.proxyURL, r.noProxy = enabled, proxyURL, noProxy
+}
+
+// Reset stops the sidecar. The callback listener remains available.
+func (r *Runner) Reset() {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	r.resetLocked()
+}
+
+func (r *Runner) resetLocked() {
+	if r.cmd != nil {
+		_ = r.cmd.Process.Kill()
+		_ = r.sidecarStdout.Close()
+		<-r.sidecarDone
+	}
+	r.cmd, r.sidecarDone, r.sidecarStdout = nil, nil, nil
+	r.sidecarURL, r.sidecarToken = "", ""
+	r.sidecarProxies = nil
+}
+
+func (r *Runner) sidecarEnv(inherited []string) []string {
+	var env []string
+	enable := r.proxyEnabled
+	for _, entry := range inherited {
+		name, value, _ := strings.Cut(entry, "=")
+		switch strings.ToUpper(name) {
+		case "HTTP_PROXY", "HTTPS_PROXY":
+			if r.proxyEnabled {
+				continue
+			}
+			enable = enable || value != ""
+		case "NO_PROXY", "NODE_USE_ENV_PROXY":
+			if r.proxyEnabled {
+				continue
+			}
+		}
+		env = append(env, entry)
+	}
+	if r.proxyEnabled {
+		noProxy := "127.0.0.1,localhost"
+		if r.noProxy != "" {
+			noProxy += "," + r.noProxy
+		}
+		env = append(env, "HTTP_PROXY="+r.proxyURL, "HTTPS_PROXY="+r.proxyURL, "NO_PROXY="+noProxy)
+	}
+	if enable {
+		env = append(env, "NODE_USE_ENV_PROXY=1")
+	}
+	return env
+}
+
+func proxyURLs(env []string) []*url.URL {
+	var proxies []*url.URL
+	for _, entry := range env {
+		name, raw, _ := strings.Cut(entry, "=")
+		switch strings.ToUpper(name) {
+		case "HTTP_PROXY", "HTTPS_PROXY":
+			if !strings.Contains(raw, "://") {
+				raw = "http://" + raw
+			}
+			if u, err := url.Parse(raw); err == nil && u.User != nil {
+				proxies = append(proxies, u)
+			}
+		}
+	}
+	return proxies
+}
+
+func scrubProxyError(message string, proxies []*url.URL) string {
+	for _, proxy := range proxies {
+		message = netproxy.Scrub(message, proxy)
+	}
+	return message
+}
+
+func (r *Runner) ensureSidecar(ctx context.Context) (string, string, []*url.URL, error) {
 	if err := r.ensureCallbackServer(); err != nil {
-		return "", "", err
+		return "", "", nil, err
 	}
 	r.mu.Lock()
 	defer r.mu.Unlock()
 
+	if err := ctx.Err(); err != nil {
+		return "", "", nil, err
+	}
+
 	if r.sidecarURL != "" && r.cmd != nil && r.cmd.Process != nil {
 		// Quick health probe without blocking.
-		hctx, cancel := context.WithTimeout(ctx, 1500*time.Millisecond)
+		hctx, cancel := context.WithTimeout(context.Background(), 1500*time.Millisecond)
 		defer cancel()
 		req, _ := http.NewRequestWithContext(hctx, http.MethodGet, r.sidecarURL+"/health", nil)
 		req.Header.Set("X-Sidecar-Token", r.sidecarToken)
 		if resp, err := http.DefaultClient.Do(req); err == nil {
 			_ = resp.Body.Close()
 			if resp.StatusCode == http.StatusOK {
-				return r.sidecarURL, r.sidecarToken, nil
+				if err := ctx.Err(); err != nil {
+					return "", "", nil, err
+				}
+				return r.sidecarURL, r.sidecarToken, r.sidecarProxies, nil
 			}
 		}
-		_ = r.cmd.Process.Kill()
-		r.cmd = nil
-		r.sidecarURL = ""
+		r.resetLocked()
 	}
 
+	if err := ctx.Err(); err != nil {
+		return "", "", nil, err
+	}
 	piRoot, err := findPiPackageRoot()
 	if err != nil {
-		return "", "", err
+		return "", "", nil, err
 	}
 	token, err := randomHex(24)
 	if err != nil {
-		return "", "", err
+		return "", "", nil, err
 	}
 	nodePath, err := exec.LookPath("node")
 	if err != nil {
-		return "", "", fmt.Errorf("node binary not found: %w", err)
+		return "", "", nil, fmt.Errorf("node binary not found: %w", err)
 	}
 
 	cmd := exec.Command(nodePath, r.scriptPath)
 	cmd.Dir = r.workDir
-	cmd.Env = append(os.Environ(),
+	cmd.WaitDelay = 2 * time.Second
+	cmd.Env = append(r.sidecarEnv(os.Environ()),
 		"PI_SIDECAR_TOKEN="+token,
 		"PI_SIDECAR_PORT=0",
 		"PI_PACKAGE_ROOT="+piRoot,
 		"PI_OFFLINE=1",
 	)
+	proxies := proxyURLs(cmd.Env)
 	stdout, err := cmd.StdoutPipe()
 	if err != nil {
-		return "", "", err
+		return "", "", nil, err
 	}
 	stderrBuf := &lockedBuffer{}
 	cmd.Stderr = stderrBuf
 	if err := cmd.Start(); err != nil {
-		return "", "", fmt.Errorf("start pi sidecar: %w", err)
+		return "", "", nil, fmt.Errorf("start pi sidecar: %w", err)
 	}
 
 	readyCh := make(chan string, 1)
 	errCh := make(chan error, 1)
+	stdoutDone := make(chan struct{})
 	go func() {
+		defer close(stdoutDone)
 		scanner := bufio.NewScanner(stdout)
 		for scanner.Scan() {
 			line := scanner.Text()
@@ -312,34 +413,43 @@ func (r *Runner) ensureSidecar(ctx context.Context) (string, string, error) {
 				}
 			}
 		}
-		errCh <- fmt.Errorf("pi sidecar exited before ready: %s", strings.TrimSpace(stderrBuf.String()))
+		errCh <- fmt.Errorf("pi sidecar exited before ready: %s", scrubProxyError(strings.TrimSpace(stderrBuf.String()), proxies))
 	}()
 
+	done := make(chan struct{})
 	go func(c *exec.Cmd) {
+		defer close(done)
+		<-stdoutDone
 		_ = c.Wait()
 	}(cmd)
 
 	select {
 	case sidecarURL := <-readyCh:
-		r.cmd = cmd
+		r.cmd, r.sidecarDone, r.sidecarStdout, r.sidecarProxies = cmd, done, stdout, proxies
 		r.sidecarURL = sidecarURL
 		r.sidecarToken = token
-		return sidecarURL, token, nil
+		return sidecarURL, token, proxies, nil
 	case err := <-errCh:
 		_ = cmd.Process.Kill()
-		return "", "", err
+		_ = stdout.Close()
+		<-done
+		return "", "", nil, err
 	case <-time.After(15 * time.Second):
 		_ = cmd.Process.Kill()
-		return "", "", fmt.Errorf("pi sidecar start timeout: %s", strings.TrimSpace(stderrBuf.String()))
+		_ = stdout.Close()
+		<-done
+		return "", "", nil, fmt.Errorf("pi sidecar start timeout: %s", scrubProxyError(strings.TrimSpace(stderrBuf.String()), proxies))
 	case <-ctx.Done():
 		_ = cmd.Process.Kill()
-		return "", "", ctx.Err()
+		_ = stdout.Close()
+		<-done
+		return "", "", nil, ctx.Err()
 	}
 }
 
 // Run executes one ephemeral Pi Agent session with optional custom tools bridged back to Go.
 func (r *Runner) Run(ctx context.Context, req RunRequest) (RunResult, error) {
-	sidecarURL, sidecarToken, err := r.ensureSidecar(ctx)
+	sidecarURL, sidecarToken, proxies, err := r.ensureSidecar(ctx)
 	if err != nil {
 		return RunResult{}, err
 	}
@@ -418,7 +528,7 @@ func (r *Runner) Run(ctx context.Context, req RunRequest) (RunResult, error) {
 	defer resp.Body.Close()
 
 	if req.OnEvent != nil && resp.StatusCode < http.StatusBadRequest {
-		return readRunStream(resp.Body, req.OnEvent, req.ModelConfig.APIKey)
+		return readRunStream(resp.Body, req.OnEvent, req.ModelConfig.APIKey, proxies...)
 	}
 
 	bodyBytes, err := io.ReadAll(io.LimitReader(resp.Body, 8<<20))
@@ -445,7 +555,7 @@ func (r *Runner) Run(ctx context.Context, req RunRequest) (RunResult, error) {
 		if req.ModelConfig.APIKey != "" {
 			msg = strings.ReplaceAll(msg, req.ModelConfig.APIKey, "***")
 		}
-		return RunResult{}, errors.New(msg)
+		return RunResult{}, errors.New(scrubProxyError(msg, proxies))
 	}
 	return RunResult{
 		Text:           out.Text,
@@ -455,7 +565,7 @@ func (r *Runner) Run(ctx context.Context, req RunRequest) (RunResult, error) {
 	}, nil
 }
 
-func readRunStream(body io.Reader, onEvent func(StreamEvent), apiKey string) (RunResult, error) {
+func readRunStream(body io.Reader, onEvent func(StreamEvent), apiKey string, proxies ...*url.URL) (RunResult, error) {
 	reader := bufio.NewReader(body)
 	for {
 		raw, err := reader.ReadBytes('\n')
@@ -480,7 +590,7 @@ func readRunStream(body io.Reader, onEvent func(StreamEvent), apiKey string) (Ru
 					if line.Error == "" {
 						line.Error = "pi agent stream reported a failure"
 					}
-					return RunResult{}, redactKeyError(errors.New(line.Error), apiKey)
+					return RunResult{}, redactKeyError(errors.New(scrubProxyError(line.Error, proxies)), apiKey)
 				}
 				return RunResult{
 					Text:           line.Text,
@@ -501,14 +611,7 @@ func readRunStream(body io.Reader, onEvent func(StreamEvent), apiKey string) (Ru
 
 // Shutdown cleanly terminates the Node sidecar and callback listener.
 func (r *Runner) Shutdown() {
-	r.mu.Lock()
-	cmd := r.cmd
-	r.cmd = nil
-	r.sidecarURL = ""
-	r.mu.Unlock()
-	if cmd != nil && cmd.Process != nil {
-		_ = cmd.Process.Kill()
-	}
+	r.Reset()
 	if r.cbServer != nil {
 		ctx, cancel := context.WithTimeout(context.Background(), 2*time.Second)
 		defer cancel()

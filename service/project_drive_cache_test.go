@@ -2,6 +2,7 @@ package service
 
 import (
 	"encoding/json"
+	"fmt"
 	"net/http"
 	"net/http/httptest"
 	"strings"
@@ -162,5 +163,58 @@ func TestProjectDriveCache_SingleSharedFolderAndDeduplicatedLazyMirror(t *testin
 	}
 	if userUploadCalls != 1 {
 		t.Fatalf("expected 1 fallback user Drive upload, got %d", userUploadCalls)
+	}
+}
+
+func TestSameNameProjectsUseDistinctDriveFolders(t *testing.T) {
+	svc, _, cfg := newMockServiceWithCfg(t)
+	folders := map[string]string{}
+	upstream := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		var data any
+		switch r.URL.Path {
+		case "/open-apis/auth/v3/tenant_access_token/internal":
+			w.Write([]byte(`{"code":0,"tenant_access_token":"bot","expire":7200}`))
+			return
+		case "/open-apis/drive/v1/files":
+			files := []map[string]string{}
+			for name, token := range folders {
+				files = append(files, map[string]string{"name": name, "token": token, "type": "folder"})
+			}
+			data = map[string]any{"files": files}
+		case "/open-apis/drive/v1/files/create_folder":
+			var body map[string]string
+			json.NewDecoder(r.Body).Decode(&body)
+			tok := fmt.Sprintf("folder_%d", len(folders)+1)
+			folders[body["name"]] = tok
+			data = map[string]string{"token": tok, "url": "https://example.feishu.cn/drive/folder/" + tok}
+		default:
+			t.Errorf("unexpected request %s", r.URL.Path)
+		}
+		json.NewEncoder(w).Encode(map[string]any{"code": 0, "data": data})
+	}))
+	defer upstream.Close()
+	cfg.Server.Mock = false
+	cfg.Feishu.BaseURL = upstream.URL
+	cfg.Feishu.AppSecret = "secret"
+	if err := svc.accountStore.SetDriveCacheFolder(appProjectCacheRootKey, "cache_root"); err != nil {
+		t.Fatal(err)
+	}
+	tokens := map[string]bool{}
+	for _, id := range []string{"proj_first", "proj_second"} {
+		if err := svc.projectStore.SaveProject(&model.Project{ID: id, Name: "same"}); err != nil {
+			t.Fatal(err)
+		}
+		child, _, err := svc.ProjectService(id)
+		if err != nil {
+			t.Fatal(err)
+		}
+		tok, _, err := child.EnsureProjectDriveCacheFolder()
+		if err != nil || tok == "" || tokens[tok] {
+			t.Fatalf("project %s folder %q: %v", id, tok, err)
+		}
+		tokens[tok] = true
+		if again, _, err := child.EnsureProjectDriveCacheFolder(); err != nil || again != tok {
+			t.Fatal("folder mapping lost", err)
+		}
 	}
 }

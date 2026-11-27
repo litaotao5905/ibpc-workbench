@@ -50,10 +50,20 @@ func TestGenerateOAuthURL_ContainsAllScopes(t *testing.T) {
 	if got := u.Query().Get("scope"); got != OAuthScopes {
 		t.Fatalf("scope = %q, want %q", got, OAuthScopes)
 	}
-	for _, sc := range []string{"offline_access", "im:message", "im:message.send_as_user", "im:resource", "im:message:readonly", "im:chat:read", "docx:document", "docs:permission.setting:write_only", "bitable:app", "wiki:wiki:readonly"} {
+	for _, sc := range []string{"offline_access", "im:message", "im:message.send_as_user", "im:resource", "im:message:readonly", "im:chat:read", "docx:document", "docs:permission.setting:write_only", "bitable:app", "wiki:wiki:readonly", "drive:drive.metadata:readonly"} {
 		if !strings.Contains(" "+OAuthScopes+" ", " "+sc+" ") {
 			t.Fatalf("OAuthScopes missing %s", sc)
 		}
+	}
+}
+
+func TestCombinedDevDocOAuthScopesAreUnique(t *testing.T) {
+	seen := map[string]bool{}
+	for _, scope := range strings.Fields(OAuthScopes + " " + DevDocOAuthScopes) {
+		if seen[scope] {
+			t.Errorf("duplicate OAuth scope %s", scope)
+		}
+		seen[scope] = true
 	}
 }
 

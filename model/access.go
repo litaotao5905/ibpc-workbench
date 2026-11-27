@@ -48,10 +48,14 @@ type WorkbenchUser struct {
 	LastLoginAt time.Time `json:"last_login_at,omitempty"`
 }
 
+// CurrentAuthScopeVersion is the OAuth scope version required for active sessions.
+const CurrentAuthScopeVersion = 1
+
 // Session 登录会话。ID 写入 HttpOnly cookie，服务端按 ID 解析到 open_id。
 type Session struct {
-	ID        string    `json:"id"`
-	OpenID    string    `json:"open_id"`
-	CreatedAt time.Time `json:"created_at"`
-	ExpiresAt time.Time `json:"expires_at"`
+	ID           string    `json:"id"`
+	OpenID       string    `json:"open_id"`
+	CreatedAt    time.Time `json:"created_at"`
+	ExpiresAt    time.Time `json:"expires_at"`
+	ScopeVersion int       `json:"scope_version,omitempty"`
 }

@@ -1,110 +1,100 @@
 package api
 
 import (
-	"archive/zip"
 	"bytes"
-	"crypto/rsa"
-	"crypto/sha256"
-	"crypto/x509"
-	"encoding/base64"
 	"encoding/json"
-	"ibpc-workbench/internal/bridgeidentity"
+	"image/png"
 	"io"
 	"net/http"
 	"net/http/httptest"
-	"slices"
 	"strings"
 	"testing"
 	"testing/fstest"
 )
 
-func TestLocalBridgeExtensionZIP(t *testing.T) {
+func TestLocalBridgeIcon(t *testing.T) {
 	mux := http.NewServeMux()
 	registerLocalBridgeRoutes(mux, nil, nil)
 	w := httptest.NewRecorder()
-	mux.ServeHTTP(w, httptest.NewRequest("GET", localBridgePrefix+"extension.zip", nil))
-	if w.Code != 200 || w.Header().Get("Content-Type") != "application/zip" {
-		t.Fatalf("ZIP response: %d %v", w.Code, w.Header())
+	mux.ServeHTTP(w, httptest.NewRequest("GET", localBridgePrefix+"icon.png", nil))
+	if w.Code != 200 || w.Header().Get("Content-Type") != "image/png" {
+		t.Fatalf("icon response: %d %v", w.Code, w.Header())
 	}
-	z, err := zip.NewReader(bytes.NewReader(w.Body.Bytes()), int64(w.Body.Len()))
-	if err != nil {
-		t.Fatal(err)
-	}
-	var names []string
-	for _, file := range z.File {
-		names = append(names, file.Name)
-	}
-	if !slices.Equal(names, []string{"content.js", "manifest.json", "sw.js"}) {
-		t.Fatalf("ZIP entries: %v", names)
-	}
-	file, err := z.Open("manifest.json")
-	if err != nil {
-		t.Fatal(err)
-	}
-	defer file.Close()
-	var manifest struct {
-		Version     int      `json:"manifest_version"`
-		Key         string   `json:"key"`
-		Permissions []string `json:"permissions"`
-	}
-	if err := json.NewDecoder(file).Decode(&manifest); err != nil {
-		t.Fatal(err)
-	}
-	if manifest.Version != 3 || !slices.Equal(manifest.Permissions, []string{"nativeMessaging"}) {
-		t.Fatalf("unexpected manifest: %+v", manifest)
-	}
-	der, err := base64.StdEncoding.DecodeString(manifest.Key)
-	if err != nil {
-		t.Fatal(err)
-	}
-	key, err := x509.ParsePKIXPublicKey(der)
-	if err != nil {
-		t.Fatal(err)
-	}
-	rsaKey, ok := key.(*rsa.PublicKey)
-	if !ok || rsaKey.N.BitLen() != 2048 {
-		t.Fatal("manifest does not have an RSA-2048 public key")
-	}
-	hash := sha256.Sum256(der)
-	var id strings.Builder
-	for _, b := range hash[:16] {
-		id.WriteByte('a' + b>>4)
-		id.WriteByte('a' + b&15)
-	}
-	if id.String() != bridgeidentity.ExtensionID {
-		t.Fatalf("extension ID %s does not match native host", id.String())
+	icon, err := png.DecodeConfig(bytes.NewReader(w.Body.Bytes()))
+	if err != nil || icon.Width != 128 || icon.Height != 128 {
+		t.Fatalf("icon dimensions: %+v (%v)", icon, err)
 	}
 }
 
 func TestLocalBridgeInstallers(t *testing.T) {
 	mux := http.NewServeMux()
 	registerLocalBridgeRoutes(mux, nil, nil)
+	origin := "http://localhost:18080"
+	token := strings.Repeat("ab", 32)
 	for _, tc := range []struct {
 		name     string
 		contains []string
+		absent   []string
 	}{
-		{"install.sh", []string{"#!/usr/bin/env bash", "uname -m", "curl --noproxy '*' -fsS", "binary?os=$os&arch=$arch", `"$bin" install`}},
-		{"install.ps1", []string{"Invoke-WebRequest", "binary?os=windows&arch=$Arch", "& $Bin install"}},
+		{"install.sh", []string{"#!/usr/bin/env bash", "uname -m", "curl --noproxy '*' -fsS", "binary?os=$os&arch=$arch",
+			`"$bin" install`, "install_args+=(--origin", "install_args+=(--token", "origin='" + origin + "'", "token='" + token + "'"},
+			[]string{"extension.zip", "chrome://extensions", "pbcopy", "setup_ext"}},
+		{"install.ps1", []string{"Invoke-WebRequest", "binary?os=windows&arch=$Arch", "& $Download @InstallArgs",
+			"$Origin = '" + origin + "'", "$Token = '" + token + "'", "--origin", "--token"},
+			[]string{"extension.zip", "chrome://extensions", "Expand-Archive", "Set-Clipboard"}},
 	} {
-		req := httptest.NewRequest("GET", "http://localhost:18080"+localBridgePrefix+tc.name, nil)
-		req.Header.Set("X-Forwarded-Proto", "https")
-		w := httptest.NewRecorder()
-		mux.ServeHTTP(w, req)
-		if w.Code != 200 || w.Header().Get("Content-Disposition") != "attachment; filename="+tc.name {
-			t.Fatalf("%s response: %d %v", tc.name, w.Code, w.Header())
-		}
-		for _, substr := range append(tc.contains, "https://localhost:18080"+localBridgePrefix, bridgeidentity.ExtensionID) {
-			if !strings.Contains(w.Body.String(), substr) {
-				t.Errorf("%s missing %q", tc.name, substr)
+		t.Run(tc.name, func(t *testing.T) {
+			req := httptest.NewRequest("GET", "http://localhost:18080"+localBridgePrefix+tc.name+"?origin="+origin+"&token="+token, nil)
+			req.Header.Set("X-Forwarded-Proto", "https")
+			w := httptest.NewRecorder()
+			mux.ServeHTTP(w, req)
+			if w.Code != 200 || w.Header().Get("Content-Disposition") != "attachment; filename="+tc.name {
+				t.Fatalf("response: %d %v", w.Code, w.Header())
 			}
-		}
+			body := w.Body.String()
+			if !strings.Contains(body, "https://localhost:18080"+localBridgePrefix) {
+				t.Errorf("missing base URL")
+			}
+			for _, substr := range tc.contains {
+				if !strings.Contains(body, substr) {
+					t.Errorf("missing %q", substr)
+				}
+			}
+			for _, substr := range tc.absent {
+				if strings.Contains(body, substr) {
+					t.Errorf("unexpected %q", substr)
+				}
+			}
+		})
 	}
+
 	req := httptest.NewRequest("GET", localBridgePrefix+"install.sh", nil)
 	req.Host = "local'bad"
 	w := httptest.NewRecorder()
 	mux.ServeHTTP(w, req)
 	if w.Code != 400 {
 		t.Fatalf("unsafe host returned %d", w.Code)
+	}
+
+	for _, bad := range []string{
+		"?origin=javascript:alert(1)",
+		"?origin=http://evil.com/path",
+		"?token=ZZZ",
+		"?token=abcd",
+	} {
+		req := httptest.NewRequest("GET", "http://localhost:18080"+localBridgePrefix+"install.sh"+bad, nil)
+		w := httptest.NewRecorder()
+		mux.ServeHTTP(w, req)
+		if w.Code != 400 {
+			t.Fatalf("%s returned %d", bad, w.Code)
+		}
+	}
+
+	req = httptest.NewRequest("GET", "http://localhost:18080"+localBridgePrefix+"install.sh", nil)
+	w = httptest.NewRecorder()
+	mux.ServeHTTP(w, req)
+	if w.Code != 200 || !strings.Contains(w.Body.String(), "origin=''") || !strings.Contains(w.Body.String(), "token=''") {
+		t.Fatalf("empty query install.sh: %d %s", w.Code, w.Body.String())
 	}
 }
 
@@ -133,4 +123,16 @@ func TestLocalBridgeBinary(t *testing.T) {
 			t.Fatalf("binary%s returned wrong filename: %v", tc.query, w.Header())
 		}
 	}
+}
+
+func TestLocalBridgeExtensionZIPRemoved(t *testing.T) {
+	mux := http.NewServeMux()
+	registerLocalBridgeRoutes(mux, nil, nil)
+	w := httptest.NewRecorder()
+	mux.ServeHTTP(w, httptest.NewRequest("GET", localBridgePrefix+"extension.zip", nil))
+	if w.Code != 404 {
+		t.Fatalf("extension.zip should be removed, got %d", w.Code)
+	}
+	var payload map[string]any
+	_ = json.Unmarshal(w.Body.Bytes(), &payload)
 }

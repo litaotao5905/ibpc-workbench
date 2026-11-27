@@ -1,4 +1,5 @@
 import http from "node:http";
+import { isIPv4 } from "node:net";
 import fs from "node:fs";
 import path from "node:path";
 import crypto from "node:crypto";
@@ -58,11 +59,102 @@ const {
 } = piCodingAgent;
 const { InMemoryCredentialStore } = piAi;
 
+const proxyEnabled = ["http_proxy", "HTTP_PROXY", "https_proxy", "HTTPS_PROXY"]
+  .some((key) => Boolean(process.env[key]));
+const noProxy = (process.env.no_proxy ?? process.env.NO_PROXY ?? "").toLowerCase().split(/[\s,]+/);
+const dispatcherOptions = {
+  bodyTimeout: 300_000,
+  headersTimeout: 300_000,
+  connect: { autoSelectFamilyAttemptTimeout: 2_000 },
+};
+let proxyDispatcher;
+if (proxyEnabled) {
+  // Pi's CLI normally installs its npm Undici fetch and dispatcher. Do this
+  // before wrapping fetch, while Pi can still replace the original.
+  const dispatcherPath = path.join(piPkgRoot, "dist", "core", "http-dispatcher.js");
+  const hasPiDispatcher = fs.existsSync(dispatcherPath);
+  if (hasPiDispatcher) {
+    const { configureHttpDispatcher } = await import(pathToFileURL(dispatcherPath).href);
+    configureHttpDispatcher();
+  }
+
+  const require = createRequire(path.resolve(piPkgRoot, "package.json"));
+  const undici = require("undici");
+  if (!hasPiDispatcher) {
+    undici.setGlobalDispatcher(new undici.EnvHttpProxyAgent(dispatcherOptions));
+    undici.install?.();
+  }
+  const envDispatcher = undici.getGlobalDispatcher();
+  let directAgent;
+  proxyDispatcher = {
+    dispatch(options, handler) {
+      // Check each origin separately, including redirects followed by fetch.
+      const dispatcher = matchesNoProxy(new URL(options.origin), noProxy)
+        ? (directAgent ??= new undici.Agent(dispatcherOptions))
+        : envDispatcher;
+      return dispatcher.dispatch(options, handler);
+    },
+  };
+}
+
+function ipv4Number(ip) {
+  return ip.split(".").reduce((value, octet) => value * 256 + Number(octet), 0);
+}
+
+function matchesNoProxy(url, entries) {
+  const host = url.hostname.toLowerCase();
+  const port = url.port || (url.protocol === "https:" ? "443" : "80");
+  if (host === "localhost" || host === "[::1]" || (isIPv4(host) && host.startsWith("127."))) {
+    return true;
+  }
+  return entries.some((entry) => {
+    if (entry === "*") return true;
+    if (entry.includes("/")) {
+      const [network, prefix, extra] = entry.split("/");
+      if (extra !== undefined || !isIPv4(host) || !isIPv4(network) ||
+          !/^\d{1,2}$/.test(prefix) || Number(prefix) > 32) return false;
+      const size = 2 ** (32 - Number(prefix));
+      return Math.floor(ipv4Number(host) / size) === Math.floor(ipv4Number(network) / size);
+    }
+    const [, pattern, entryPort] = /^(\[[^\]]+\]|[^:]+)(?::(\d+))?$/.exec(entry) || [];
+    if (!pattern || (entryPort && entryPort !== port)) return false;
+    if (pattern.startsWith("*.")) return host.endsWith(pattern.slice(1));
+    if (pattern.startsWith(".")) return host.endsWith(pattern);
+    return host === pattern || (!isIPv4(pattern) && host.endsWith("." + pattern));
+  });
+}
+
+// Tool calls go directly to the Go loopback listener, even when the container
+// sets an environment proxy without a localhost exception.
+function postToolCallback(url, token, payload, signal) {
+  return new Promise((resolve, reject) => {
+    const request = http.request(url, {
+      agent: false,
+      method: "POST",
+      headers: { "content-type": "application/json", "x-callback-token": token },
+      signal,
+    }, async (response) => {
+      try {
+        response.setEncoding("utf8");
+        let text = "";
+        for await (const chunk of response) text += chunk;
+        resolve({ status: response.statusCode, text });
+      } catch (error) {
+        reject(error);
+      }
+    });
+    request.on("error", reject);
+    request.end(JSON.stringify(payload));
+  });
+}
+
 // Support upstream OpenAI-compatible proxies that return non-streaming application/json
 // even when pi-ai sends stream: true. Passes streaming responses through untouched.
 const origFetch = globalThis.fetch.bind(globalThis);
 globalThis.fetch = async (input, init) => {
-  const res = await origFetch(input, init);
+  const res = await origFetch(input, proxyDispatcher && !init?.dispatcher
+    ? { ...init, dispatcher: proxyDispatcher }
+    : init);
   const url = typeof input === "string" ? input : (input && input.url) || "";
   if (!url.includes("/chat/completions")) {
     return res;
@@ -389,24 +481,15 @@ async function handleRun(req, res, body) {
           };
         }
         toolCallsCount++;
-        const resp = await origFetch(callbackUrl, {
-          method: "POST",
-          headers: {
-            "content-type": "application/json",
-            "x-callback-token": callbackToken,
-          },
-          body: JSON.stringify({
-            run_id: runID,
-            tool_call_id: toolCallId,
-            name: t.name,
-            arguments: params ?? {},
-          }),
-          signal,
-        });
-        const text = await resp.text();
-        if (!resp.ok) {
+        const { status, text } = await postToolCallback(callbackUrl, callbackToken, {
+          run_id: runID,
+          tool_call_id: toolCallId,
+          name: t.name,
+          arguments: params ?? {},
+        }, signal);
+        if (status < 200 || status >= 300) {
           return {
-            content: [{ type: "text", text: text || `tool callback HTTP ${resp.status}` }],
+            content: [{ type: "text", text: text || `tool callback HTTP ${status}` }],
             details: {},
             isError: true,
           };

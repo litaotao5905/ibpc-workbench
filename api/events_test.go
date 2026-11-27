@@ -69,3 +69,36 @@ func TestEventsRequireLoginAndStreamWhileActorLocked(t *testing.T) {
 		t.Fatalf("Mock 模式应保留快速轮询: %q %v", line, err)
 	}
 }
+
+func TestEventsForMemberOutsideDefaultProject(t *testing.T) {
+	h, mux, _, _ := newAuthStack(t, true)
+	admin := cookieFrom(do(mux, http.MethodPost, "/api/auth/mock-login", "{}", nil))
+	const id = "ou_11111111111111111111111111111111"
+	for _, req := range []struct{ path, body string }{
+		{"/api/admin/users", `{"open_id":"` + id + `","name":"member","role":"member"}`},
+		{"/api/projects", `{"id":"default","name":"default","member_ids":[]}`},
+		{"/api/projects", `{"name":"other","group_chat_id":"oc_other","member_ids":["` + id + `"]}`},
+	} {
+		res := do(mux, http.MethodPost, req.path, req.body, admin)
+		if res.Code != 200 {
+			t.Fatal(res.Body.String())
+		}
+	}
+	session, err := h.svc.CreateSession(id)
+	if err != nil {
+		t.Fatal(err)
+	}
+	cookie := &http.Cookie{Name: sessionCookieName, Value: session.ID}
+	if res := do(mux, http.MethodGet, "/api/conversations", "", cookie); res.Code != http.StatusForbidden {
+		t.Fatalf("fixture has default access: %d", res.Code)
+	}
+	ctx, cancel := context.WithCancel(context.Background())
+	cancel()
+	req := httptest.NewRequest(http.MethodGet, "/api/events", nil).WithContext(ctx)
+	req.AddCookie(cookie)
+	res := httptest.NewRecorder()
+	mux.ServeHTTP(res, req)
+	if res.Code != http.StatusOK || !strings.Contains(res.Body.String(), "event: status") {
+		t.Fatalf("stream denied: %d %s", res.Code, res.Body.String())
+	}
+}

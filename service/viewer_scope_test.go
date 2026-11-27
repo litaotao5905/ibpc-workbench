@@ -39,7 +39,7 @@ func TestViewerScopeIsolatesFeishuActorsAndCachesOnlyUserResults(t *testing.T) {
 			case "token-A":
 				fmt.Fprint(w, "{\"code\":0,\"data\":{\"items\":[{\"field_name\":\"标题\",\"type\":1}]}}")
 			case "token-B":
-				fmt.Fprint(w, "{\"code\":0,\"data\":{\"items\":[{\"field_name\":\"标题\",\"type\":1},{\"field_name\":\"状态\",\"type\":1}]}}")
+				fmt.Fprint(w, "{\"code\":0,\"data\":{\"items\":[{\"field_name\":\"标题\",\"type\":1},{\"field_name\":\"状态\",\"type\":1},{\"field_name\":\"row-only\",\"type\":1}]}}")
 			default:
 				w.WriteHeader(403)
 				fmt.Fprint(w, "{\"code\":1254302,\"msg\":\"unknown identity\"}")
@@ -91,8 +91,31 @@ func TestViewerScopeIsolatesFeishuActorsAndCachesOnlyUserResults(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if len(b.Records) != 1 || b.Records[0].RecordID != "recB" || len(b.Fields) != 2 {
+	if len(b.Records) != 1 || b.Records[0].RecordID != "recB" || len(b.Fields) != 3 {
 		t.Fatalf("B access scope mismatch: %+v", b)
+	}
+	// A historical snapshot contains both records and a column unavailable to B.
+	const convID = "snapshot-for-B"
+	if err := store.AddConversation(&model.Conversation{ID: convID}); err != nil {
+		t.Fatal(err)
+	}
+	snap := &model.ConversationSnapshot{ConversationID: convID, CreatedBy: "ou_scope_A", Items: []model.SnapshotItem{
+		{ListID: def.ID, AppToken: def.AppToken, TableID: def.TableID, RecordID: "recA", Title: "hidden record"},
+		{ListID: def.ID, AppToken: def.AppToken, TableID: def.TableID, RecordID: "recB", Title: "hidden title", Code: "hidden code", Fields: map[string]string{"标题": "historical", "secret": "hidden", "row-only": "hidden cell"}, Links: map[string]string{"secret": "hidden"}, Images: map[string][]model.ListImage{"secret": {{}}}},
+	}}
+	if err := store.SaveConversationSnapshot(convID, snap); err != nil {
+		t.Fatal(err)
+	}
+	filtered, err := svc.GetConversationSnapshot(convID, "ou_scope_B", false)
+	if err != nil || len(filtered.Items) != 1 {
+		t.Fatalf("filtered snapshot %+v, %v", filtered, err)
+	}
+	item := filtered.Items[0]
+	if item.RecordID != "recB" || item.Title != "historical" || item.Code != "" || len(item.Fields) != 1 || len(item.Links) != 0 || len(item.Images) != 0 || item.AppToken != "" || filtered.AppToken != "" {
+		t.Fatalf("unexpected snapshot disclosure: %+v", filtered)
+	}
+	if saved := store.GetConversationSnapshot(convID); len(saved.Items) != 2 || len(saved.Items[1].Fields) != 3 {
+		t.Fatal("redaction changed stored evidence")
 	}
 	var scoped []model.SourceItem
 	var summary *model.Task

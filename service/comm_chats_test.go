@@ -320,3 +320,30 @@ func TestPersonalCommChatSearchSaveSyncAndDownload(t *testing.T) {
 		t.Fatalf("resource %+v, %v", res, err)
 	}
 }
+
+func TestCommChatRefreshRemovesWithdrawnMessage(t *testing.T) {
+	svc, _, cfg := newMockServiceWithCfg(t)
+	var state atomic.Int32
+	upstream := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if strings.HasSuffix(r.URL.Path, "/internal") {
+			io.WriteString(w, `{"code":0,"tenant_access_token":"bot","expire":7200}`)
+			return
+		}
+		if state.Load() == 3 {
+			io.WriteString(w, `{"code":0,"data":{"items":[]}}`)
+			return
+		}
+		fmt.Fprintf(w, `{"code":0,"data":{"items":[{"message_id":"om_msg","chat_id":"oc_chat","msg_type":"text","create_time":"1700000000000","deleted":%t,"body":{"content":"{\"text\":\"withdrawn\"}"}}]}}`, state.Load() == 1)
+	}))
+	defer upstream.Close()
+	cfg.Server.Mock = false
+	cfg.Feishu.AppSecret = "secret"
+	cfg.Feishu.BaseURL = upstream.URL
+	for i, want := range []int{1, 0, 1, 0} {
+		state.Store(int32(i))
+		page, err := svc.CommChatMessages("oc_chat", "", false, true)
+		if err != nil || len(page.Messages) != want {
+			t.Fatalf("got %+v, %v; want %d messages", page, err, want)
+		}
+	}
+}

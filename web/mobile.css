@@ -377,7 +377,8 @@
     text-overflow: ellipsis;
   }
 
-  .message-stream { padding: 12px 12px 8px; }
+  .chat-body-wrapper { --chat-inline-padding: 12px; }
+  .message-stream { padding-top: 12px; }
   .msg-row { min-width: 0; max-width: 100%; }
   .msg-body { max-width: min(100%, 88%); min-width: 0; }
   .msg-bubble,
@@ -389,7 +390,7 @@
   .code-block-wrapper pre,
   .md-table-wrap { overflow: hidden; }
 
-  .chat-input-panel { padding: 6px 12px calc(10px + var(--kb, 0px)); }
+  .chat-input-panel { padding-bottom: calc(10px + var(--kb, 0px)); }
   .input-form textarea {
     font-size: 16px;
     min-height: 44px;
@@ -447,6 +448,9 @@
   .preset-link .mono { white-space: normal; word-break: break-all; }
   .settings-tabs { gap: 16px; overflow-x: auto; }
   .settings-tab-btn { height: 44px; flex: 0 0 auto; }
+  .archives-toolbar { align-items: stretch; }
+  .archives-filter-input { flex: 1 1 100%; height: 40px; }
+  .archives-actions .btn { min-height: 40px; }
   .settings-tabs .admin-only,
   #settingsPaneMapping,
   #settingsPaneMembers { display: none !important; }

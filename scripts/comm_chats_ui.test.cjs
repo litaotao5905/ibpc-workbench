@@ -156,7 +156,7 @@ test('沟通群 tab isolates delayed group requests, toggles file filtering, pre
   }
 });
 
-test('沟通群按时间升序显示头像、系统消息和提及，未读不跟文件过滤走', () => {
+test('沟通群按时间倒序显示独立头像与时间、系统消息和提及，未读不跟文件过滤走', () => {
   assert.doesNotMatch(app, /btn-bubble-copy/);
   assert.match(app, /btn-copy-code/);
   const panel = node();
@@ -202,8 +202,8 @@ test('沟通群按时间升序显示头像、系统消息和提及，未读不�
   assert.equal(ctx.commDisplayText({ content: '<p>泛型 <T><br>HTML <div></p>' }), '泛型 <T>\nHTML <div>');
   assert.equal(ctx.commTextWithoutFiles('见 [说明](https://example.com)', []), '见 [说明](https://example.com)');
   const html = panel.innerHTML;
-  assert.ok(html.indexOf('先一条') < html.indexOf('后一条'));
-  assert.ok(html.indexOf('加入了群聊') < html.indexOf('先一条'));
+  assert.deepEqual([...html.matchAll(/data-comm-message-id="([^"]+)"/g)].map(([, id]) => id),
+    ['m3', 'm2', 'm1', 'm0']);
   assert.match(html, /comm-system/);
   assert.match(html, /comm-at">@所有人</);
   assert.match(html, /comm-other-unread">14</);
@@ -212,9 +212,10 @@ test('沟通群按时间升序显示头像、系统消息和提及，未读不�
   assert.doesNotMatch(html, />9</);
   assert.match(html, /a\.pdf/);
   assert.doesNotMatch(html, /<p>1<\/p>/);
-  assert.equal((html.match(/class="comm-name"/g) || []).length, 2);
-  assert.equal((html.match(/comm-avatar-fallback/g) || []).length, 1);
-  assert.match(html, /comm-follow-gap/);
+  assert.equal((html.match(/class="comm-name"/g) || []).length, 3);
+  assert.equal((html.match(/comm-avatar-fallback/g) || []).length, 2);
+  assert.equal((html.match(/<time /g) || []).length, 3);
+  assert.doesNotMatch(html, /comm-follow-gap/);
   assert.match(html, /comm-quote">李: 先一条/);
   assert.match(html, /comm-quote">回复了一条消息/);
 });
@@ -354,7 +355,7 @@ test('个人中心与右侧管理保存同一项目清单，可排序、清空�
   assert.deepEqual(navigation, ['personal:feishuAuth']);
 });
 
-test('仅当前可见沟通群贴底后推进已读，数量取服务端结果', async () => {
+test('仅当前可见沟通群置顶后推进已读，数量取服务端结果', async () => {
   const stream = node({ scrollHeight: 300, clientHeight: 100, scrollTop: 150 });
   const panel = node();
   const calls = [];
@@ -373,7 +374,7 @@ test('仅当前可见沟通群贴底后推进已读，数量取服务端结果',
     renderCommChats = () => {};
   `, ctx);
   ctx.onCommScroll({ currentTarget: stream });
-  stream.scrollTop = 200;
+  stream.scrollTop = 2;
   panel.hidden = true;
   ctx.onCommScroll({ currentTarget: stream });
   panel.hidden = false;
@@ -475,4 +476,127 @@ test('沟通群搜索防抖并忽略过期响应，个人中心保留输入框�
   await cleared;
   assert.equal(results.innerHTML, emptyResults);
   assert.deepEqual(queries, [firstURL, latestURL, firstURL]);
+});
+
+test('沟通群新消息保持阅读位置，回顶已读，底部追加更早消息', async () => {
+  let stream;
+  let notice;
+  let markup;
+  const panel = node({
+    querySelector(selector) {
+      return { '.comm-stream': stream, '[data-comm-new]': notice }[selector];
+    },
+  });
+  Object.defineProperty(panel, 'innerHTML', {
+    get: () => markup,
+    set(html) {
+      markup = html;
+      notice = { hidden: /data-comm-new hidden/.test(html) };
+      const rows = [...html.matchAll(/data-comm-message-id="([^"]+)"/g)].map(([, id], i) => ({
+        dataset: { commMessageId: id }, offsetTop: i * 50, offsetHeight: 50,
+      }));
+      stream = node({ scrollHeight: rows.length * 50 + 30, clientHeight: 100, querySelectorAll: () => rows });
+    },
+  });
+  const msg = n => ({
+    message_id: 'm' + n, content: '消息' + n,
+    created_at: new Date(Date.UTC(2026, 10, 27, 10, n)).toISOString(),
+    files: n % 2 ? [] : [{ kind: 'file', name: '附件' + n, url: 'https://example.test/' + n }],
+  });
+  let messages = [1, 2, 3, 4, 5, 6].map(msg);
+  let cursor = 'older';
+  const reads = [];
+  const requests = [];
+  const ctx = vm.createContext({
+    WS: { tab: 'comm' },
+    state: { currentView: 'conversations', currentProject: {}, sessionUser: {} },
+    el: {}, document: { getElementById: id => id === 'commPanel' ? panel : null },
+    localStorage: { getItem() {}, setItem() {} },
+    currentEventProjectID: () => 'p',
+    escapeHTML, URLSearchParams, renderMarkdown: escapeHTML, formatTime: () => '',
+    isSafeUrl: () => true, cfIcon: () => [''], filePreviewKind: () => '', feishuOpenURL: url => url,
+    async apiFetch(url, opts) {
+      const ok = data => ({ status: 200, json: { code: 0, data } });
+      if (url.endsWith('/read')) {
+        reads.push(JSON.parse(opts.body).message_id);
+        return ok({ unread: 0 });
+      }
+      requests.push(url);
+      if (url.startsWith('/api/comm-chats?')) return ok([{ chat_id: 'oc' }]);
+      return ok({ messages, has_more: !!cursor, next_cursor: cursor });
+    },
+  });
+  vm.runInContext(slice('const DETAIL_TAB_KEY', '// ================= 文件页签') + `
+    commChat.projectId = 'p';
+    commChat.chats = [{ chat_id: 'oc' }];
+    installCommChatHandlers();
+    selectCommChat('oc');
+  `, ctx);
+
+  const scroll = top => {
+    stream.scrollTop = top;
+    stream.fire('scroll', { currentTarget: stream });
+  };
+  const click = attr => panel.fire('click', { target: { closest: sel => sel === attr ? {} : null } });
+  const renderedIDs = () => stream.querySelectorAll().map(row => row.dataset.commMessageId);
+  await ctx.loadCommChatMessages();
+  assert.equal(stream.scrollTop, 0);
+  assert.deepEqual(renderedIDs(), ['m6', 'm5', 'm4', 'm3', 'm2', 'm1']);
+  assert.deepEqual(reads, ['m6']);
+
+  scroll(2);
+  messages = [...messages, msg(7)];
+  await ctx.loadCommChatMessages({ refresh: true });
+  assert.equal(stream.scrollTop, 0);
+  assert.equal(notice.hidden, true);
+  assert.deepEqual(reads, ['m6', 'm7']);
+
+  scroll(110);
+  await ctx.loadCommChatMessages({ refresh: true });
+  assert.equal(stream.scrollTop, 110);
+  assert.equal(notice.hidden, true);
+  messages = [...messages, msg(8)];
+  await ctx.loadCommChatMessages({ refresh: true });
+  assert.equal(stream.scrollTop, 160);
+  assert.equal(notice.hidden, false);
+  assert.match(markup, /有新消息 · 回到顶部/);
+  assert.deepEqual(reads, ['m6', 'm7']);
+  click('[data-comm-new]');
+  await tick();
+  assert.equal(stream.scrollTop, 0);
+  assert.equal(notice.hidden, true);
+  assert.deepEqual(reads, ['m6', 'm7', 'm8']);
+
+  const original = renderedIDs();
+  messages = [msg(0), ...messages];
+  cursor = 'last';
+  const bottom = stream.scrollHeight - stream.clientHeight - 30;
+  scroll(bottom);
+  await tick();
+  assert.match(requests.at(-1), /cursor=older/);
+  assert.equal(stream.scrollTop, bottom);
+  assert.deepEqual(renderedIDs(), [...original, 'm0']);
+  assert.ok(markup.indexOf('data-comm-more') > markup.indexOf('data-comm-message-id="m0"'));
+  assert.deepEqual(reads, ['m6', 'm7', 'm8']);
+  click('[data-comm-more]');
+  await tick();
+  assert.match(requests.at(-1), /cursor=last/);
+  assert.equal(stream.scrollTop, bottom);
+
+  click('[data-comm-files]');
+  await tick();
+  assert.equal(stream.scrollTop, 0);
+  assert.deepEqual(renderedIDs(), ['m8', 'm6', 'm4', 'm2', 'm0']);
+  assert.deepEqual(reads, ['m6', 'm7', 'm8']);
+  scroll(80);
+  click('[data-comm-refresh]');
+  await tick();
+  assert.equal(stream.scrollTop, 0);
+  assert.match(requests.at(-2), /sync=force/);
+
+  scroll(60);
+  vm.runInContext("commChat.chats.push({ chat_id: 'other' })", ctx);
+  panel.fire('click', { target: { closest: sel => sel === '[data-comm-pick]' ? { dataset: { commPick: 'other' } } : null } });
+  await tick();
+  assert.equal(stream.scrollTop, 0);
 });

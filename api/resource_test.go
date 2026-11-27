@@ -21,6 +21,12 @@ import (
 // conv_a 含图片消息 om_img（图片 img_ok）与文件消息 om_file；conv_b 为另一个会话
 func newResourceTestServer(t *testing.T, feishuURL string) (*http.ServeMux, string) {
 	t.Helper()
+	mux, dir, _ := newResourceStack(t, feishuURL)
+	return mux, dir
+}
+
+func newResourceStack(t *testing.T, feishuURL string) (*http.ServeMux, string, *Handler) {
+	t.Helper()
 	tempDir := t.TempDir()
 	cfg := &config.AppConfig{
 		Server: config.ServerConfig{Addr: "127.0.0.1:8099", DataDir: tempDir},
@@ -69,14 +75,14 @@ func newResourceTestServer(t *testing.T, feishuURL string) (*http.ServeMux, stri
 	}
 	svc := service.NewWorkbenchService(cfg, store)
 	h := NewHandler(cfg, svc)
-	h.checkChatMember=func(string,string)error{return nil} // resource-proxy tests do not test group membership
+	h.checkChatMember = func(string, string) error { return nil } // resource-proxy tests do not test group membership
 	grantTestAdmin(h, &model.FeishuUserAuth{
 		AccessToken: "u-test", ExpiresAt: time.Now().Add(time.Hour),
 		RefreshToken: "u-rt", RefreshExpireAt: time.Now().Add(24 * time.Hour), AuthType: "oauth", AuthorizedAt: time.Now(),
 	})
 	mux := http.NewServeMux()
 	h.RegisterRoutes(mux)
-	return mux, tempDir
+	return mux, tempDir, h
 }
 
 func TestMessageResourceProxy(t *testing.T) {
@@ -256,7 +262,7 @@ func TestCachedMessageResource_NotBlockedByActorLock(t *testing.T) {
 	}
 	svc := service.NewWorkbenchService(cfg, store)
 	h := NewHandler(cfg, svc)
-	h.checkChatMember=func(string,string)error{return nil} // resource-proxy tests do not test group membership
+	h.checkChatMember = func(string, string) error { return nil } // resource-proxy tests do not test group membership
 	grantTestAdmin(h, &model.FeishuUserAuth{
 		AccessToken: "u-test", ExpiresAt: time.Now().Add(time.Hour),
 		RefreshToken: "u-rt", RefreshExpireAt: time.Now().Add(24 * time.Hour), AuthType: "oauth", AuthorizedAt: time.Now(),
@@ -305,4 +311,34 @@ func TestCachedMessageResource_NotBlockedByActorLock(t *testing.T) {
 		t.Fatal("已缓存图片被飞书令牌锁堵住")
 	}
 	unlock()
+}
+
+func TestColdMediaHEADReleasesActor(t *testing.T) {
+	var calls atomic.Int32
+	upstream := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		calls.Add(1)
+		w.Write([]byte("content"))
+	}))
+	defer upstream.Close()
+	mux, _, h := newResourceStack(t, upstream.URL)
+	for _, path := range []string{"/api/media-proxy?url=https://open.feishu.cn/open-apis/drive/v1/files/headtest/download", "/api/conversations/conv_a/messages/om_img/resources/img_ok?type=image"} {
+		done := make(chan struct{})
+		w := httptest.NewRecorder()
+		go func() {
+			mux.ServeHTTP(w, httptest.NewRequest(http.MethodHead, path, nil))
+			h.svc.WithActor(model.SeedAdminOpenID, func() {})
+			close(done)
+		}()
+		select {
+		case <-done:
+		case <-time.After(3 * time.Second):
+			t.Fatalf("HEAD or following WithActor blocked: %s", path)
+		}
+		if w.Code != 200 || w.Body.Len() != 0 || w.Header().Get("Content-Length") != "7" {
+			t.Fatalf("HEAD %s: %d %s %v", path, w.Code, w.Body.String(), w.Header())
+		}
+	}
+	if calls.Load() != 2 {
+		t.Fatalf("downloads = %d", calls.Load())
+	}
 }

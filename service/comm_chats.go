@@ -30,11 +30,13 @@ const (
 
 type commChatCache struct {
 	sync.Mutex
-	messages   map[string]model.CommChatMessage
-	headID     string
-	nextCursor string
-	hasMore    bool
-	lastSync   time.Time
+	messages    map[string]model.CommChatMessage
+	historyIDs  map[string]bool
+	loadedPages int
+	headID      string
+	nextCursor  string
+	hasMore     bool
+	lastSync    time.Time
 }
 
 type CommChatPage struct {
@@ -151,7 +153,7 @@ func (s *WorkbenchService) RefreshCommChat(chatID string, force bool, actor ...s
 	c.Lock()
 	defer c.Unlock()
 	if force || time.Since(c.lastSync) > commChatSyncInterval {
-		return s.syncCommChatHead(c, chatID, actor)
+		return s.syncCommChatHead(c, chatID, actor, force)
 	}
 	return nil
 }
@@ -179,6 +181,10 @@ func (c *commChatCache) merge(chatID string, messages []model.CommChatMessage) i
 		if msg.ChatID != chatID || msg.MessageID == "" {
 			continue
 		}
+		if msg.Deleted {
+			delete(c.messages, msg.MessageID)
+			continue
+		}
 		old := c.messages[msg.MessageID]
 		if len(old.Files) == 0 && len(msg.Files) > 0 {
 			newFiles++
@@ -188,7 +194,23 @@ func (c *commChatCache) merge(chatID string, messages []model.CommChatMessage) i
 	return newFiles
 }
 
-func (s *WorkbenchService) syncCommChatHead(c *commChatCache, chatID string, actor []string) error {
+func (c *commChatCache) mergeHistory(chatID string, page []model.CommChatMessage) int {
+	if c.historyIDs == nil {
+		c.historyIDs = make(map[string]bool)
+	}
+	for _, msg := range page {
+		if msg.Deleted {
+			delete(c.historyIDs, msg.MessageID)
+		} else {
+			c.historyIDs[msg.MessageID] = true
+		}
+	}
+	return c.merge(chatID, page)
+}
+
+func (s *WorkbenchService) syncCommChatHead(c *commChatCache, chatID string, actor []string, refresh bool) error {
+	pages := 0
+	remainingHistoryPages := c.loadedPages
 	var headID string
 	var fetched []model.CommChatMessage
 	for cursor := ""; ; {
@@ -196,12 +218,35 @@ func (s *WorkbenchService) syncCommChatHead(c *commChatCache, chatID string, act
 		if err != nil {
 			return err
 		}
+		pages++
 		if headID == "" && len(page) != 0 {
 			headID = page[0].MessageID
 		}
 		fetched = append(fetched, page...)
-		if c.lastSync.IsZero() {
-			c.nextCursor, c.hasMore = next, more && next != ""
+		if refresh || c.lastSync.IsZero() {
+			// Retain the already loaded history even if new arrivals push it back.
+			if remainingHistoryPages == c.loadedPages && c.headID != "" {
+				for _, msg := range page {
+					if msg.MessageID == c.headID {
+						remainingHistoryPages--
+						break
+					}
+				}
+			} else {
+				remainingHistoryPages--
+			}
+			if more && next != "" && next != cursor && remainingHistoryPages > 0 {
+				cursor = next
+				continue
+			}
+			// Replace the verified history window only after every requested page
+			// succeeds. WebSocket messages may arrive before the history endpoint catches up.
+			for id := range c.historyIDs {
+				delete(c.messages, id)
+			}
+			clear(c.historyIDs)
+			c.loadedPages = pages
+			c.nextCursor, c.hasMore = next, more && next != "" && next != cursor
 			break
 		}
 		// Fill the gap between the refreshed head and the previously synced history.
@@ -213,15 +258,17 @@ func (s *WorkbenchService) syncCommChatHead(c *commChatCache, chatID string, act
 			}
 		}
 		if overlap {
+			c.loadedPages += pages - 1
 			break
 		}
 		if !more || next == "" || next == cursor {
+			c.loadedPages = pages
 			c.nextCursor, c.hasMore = "", false
 			break
 		}
 		cursor = next
 	}
-	c.merge(chatID, fetched)
+	c.mergeHistory(chatID, fetched)
 	if err := s.commAccounts().ReconcileCommUnread(chatID, c.messages); err != nil {
 		return err
 	}
@@ -241,7 +288,7 @@ func (s *WorkbenchService) CommChatMessages(chatID, cursor string, filesOnly, re
 		}
 	}()
 	if c.lastSync.IsZero() || refresh || (cursor == "" && time.Since(c.lastSync) > commChatSyncInterval) {
-		if err := s.syncCommChatHead(c, chatID, actor); err != nil {
+		if err := s.syncCommChatHead(c, chatID, actor, refresh); err != nil {
 			return CommChatPage{}, err
 		}
 	}
@@ -306,7 +353,8 @@ func (s *WorkbenchService) extendCommChat(c *commChatCache, chatID string, actor
 	}
 	c.hasMore = more && next != "" && next != c.nextCursor
 	c.nextCursor = next
-	count := c.merge(chatID, page)
+	c.loadedPages++
+	count := c.mergeHistory(chatID, page)
 	return count, s.commAccounts().ReconcileCommUnread(chatID, c.messages)
 }
 

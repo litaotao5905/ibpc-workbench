@@ -81,6 +81,7 @@ func viewerScopeErrorReason(err error) string {
 		return "飞书同步临时异常"
 	}
 }
+
 type viewerScopeCall struct {
 	Done      chan struct{}
 	FirstPage chan struct{}
@@ -93,6 +94,7 @@ func (c *viewerScopeCall) markFirstPage() {
 		c.firstOnce.Do(func() { close(c.FirstPage) })
 	}
 }
+
 type viewerListVisEntry struct {
 	Source      string
 	Auth        [32]byte
@@ -218,7 +220,7 @@ func (s *WorkbenchService) RequestViewerScopeRefresh(openID, listID string) {
 // Normal reads return a verified user snapshot instantly after the first success;
 // a single background fetch refreshes it after 2m. After 30m without successful
 // validation, transient failures preserve the old user snapshot and alert admins.
-// force=true is exclusively for real-time diagnostics: NEVER fall back to stale.
+// force=true requests a fresh verification and never falls back to stale data.
 func (s *WorkbenchService) ListDataForViewer(listID, openID string, systemAdmin, force bool) (*model.ListCache, error) {
 	_ = systemAdmin
 	if openID == "" {
@@ -1089,3 +1091,71 @@ func buildScopedSnapshotItem(def *model.ListDef, rec *model.ListRecord, seq int,
 
 // Prevent a slow remote request for one user from preventing service writes for everyone.
 var _ sync.Locker = (*sync.Mutex)(nil)
+
+// filterConversationSnapshot projects historical values through the same Feishu
+// record and field scope used by the list endpoint, including for administrators.
+func (s *WorkbenchService) filterConversationSnapshot(snap *model.ConversationSnapshot, openID string, systemAdmin bool) (*model.ConversationSnapshot, error) {
+	type listScope struct {
+		def        *model.ListDef
+		titleField string
+		fields     map[string]bool
+		records    map[string]int
+		cache      *model.ListCache
+	}
+	scopes := map[string]*listScope{}
+	items := make([]model.SnapshotItem, 0, len(snap.Items))
+	for _, item := range snap.Items {
+		scope, loaded := scopes[item.ListID]
+		if !loaded {
+			def := s.store.GetListDef(item.ListID)
+			if def == nil {
+				continue
+			}
+			cache, err := s.ListDataForViewer(def.ID, openID, systemAdmin, true)
+			if err != nil {
+				return nil, err
+			}
+			if cache == nil {
+				return nil, ErrViewerDataUnavailable
+			}
+			scope = &listScope{cache: cache, def: def, titleField: listTitleField(def, cache.Fields), fields: make(map[string]bool), records: make(map[string]int)}
+			for _, field := range cache.Fields {
+				scope.fields[field.Name] = true
+			}
+			for i, rec := range cache.Records {
+				scope.records[rec.RecordID] = i + 1
+			}
+			scopes[def.ID] = scope
+		}
+		seq := scope.records[item.RecordID]
+		if seq == 0 || item.AppToken != scope.def.AppToken || item.TableID != scope.def.TableID {
+			continue
+		}
+		// The table schema can include fields omitted from this viewer's row.
+		current := scope.cache.Records[seq-1]
+		allowed := make(map[string]bool)
+		for field := range scope.fields {
+			_, value := current.Fields[field]
+			if value || current.Links[field] != "" || len(current.Images[field]) > 0 {
+				allowed[field] = true
+			}
+		}
+		record := model.ListRecord{RecordID: item.RecordID, Fields: item.Fields, Links: item.Links, Images: item.Images, LastModifiedTime: item.LastModifiedTime}
+		title := ""
+		if allowed[scope.titleField] {
+			title = item.Fields[scope.titleField]
+		}
+		visible := buildScopedSnapshotItem(scope.def, &record, seq, title, allowed, s.devCodeFromFields(scope.def, item.Fields, allowed))
+		if !systemAdmin {
+			visible.AppToken, visible.TableID = "", ""
+		}
+		items = append(items, visible)
+	}
+	snap.Items = items
+	snap.ListID, snap.ListName, snap.AppToken, snap.TableID = "", "", "", ""
+	if len(items) > 0 {
+		first := items[0]
+		snap.ListID, snap.ListName, snap.AppToken, snap.TableID = first.ListID, first.ListName, first.AppToken, first.TableID
+	}
+	return snap, nil
+}
